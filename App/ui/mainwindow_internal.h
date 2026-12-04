@@ -149,6 +149,9 @@
 #include "../settings/settingsmanager.h"
 #include "panels/spliteditorcontainer.h"
 
+// Child object of a terminal that follows its launch; deleting it stops that.
+inline const char *const kLaunchChainName = "lightpadLaunchChain";
+
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Wunused-function"
 #endif

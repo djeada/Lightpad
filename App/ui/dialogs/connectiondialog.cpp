@@ -1629,7 +1629,12 @@ void ConnectionDialog::applyTheme(const Theme &theme) {
                    .name(),
                theme.borderColor.name()));
   QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-  mono.setPointSizeF(m_url->font().pointSizeF());
+  const QFont urlFont = m_url->font();
+  if (urlFont.pointSizeF() > 0) {
+    mono.setPointSizeF(urlFont.pointSizeF());
+  } else if (urlFont.pixelSize() > 0) {
+    mono.setPixelSize(urlFont.pixelSize());
+  }
   m_url->setFont(mono);
   stylePrimaryButton(m_continueButton);
   stylePrimaryButton(m_saveConnectButton);

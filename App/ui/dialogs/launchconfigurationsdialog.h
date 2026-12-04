@@ -58,6 +58,8 @@ public:
   void applyTheme(const Theme &theme) override;
 
 public slots:
+  // Cancel, Escape and the close button ask before dropping edits.
+  void reject() override;
   // Validates and writes everything; returns false and shows the problem
   // when something cannot be saved.
   bool save();
@@ -118,6 +120,8 @@ private:
   bool nameInUse(const QString &name, EntryKind except, int exceptIndex) const;
   QString uniqueName(const QString &baseName) const;
   void launchSelected(LaunchMode mode);
+  // What the shown entry's form holds, to tell whether it was edited.
+  QByteArray formState() const;
 
   Context m_context;
   QList<DebugConfiguration> m_configurations;
@@ -126,6 +130,9 @@ private:
   EntryKind m_currentKind = EntryKind::None;
   int m_currentIndex = -1;
   bool m_loadingForm = false;
+  QByteArray m_loadedState;
+  // Something was added, removed or changed on an entry no longer shown.
+  bool m_edited = false;
   std::optional<LaunchMode> m_requestedLaunch;
 
   // Layout

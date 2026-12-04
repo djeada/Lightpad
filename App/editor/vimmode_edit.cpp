@@ -362,7 +362,6 @@ void VimMode::operatorFormat(const Range &range, bool keepCursor) {
   const int width = m_textWidth > 0 ? m_textWidth : 79;
   int l = range.startLine;
   int lastLine = range.endLine;
-  int lastFormatted = range.endLine;
   struct Leader {
     QString text;
     bool first = false;

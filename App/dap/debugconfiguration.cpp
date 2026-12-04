@@ -292,7 +292,46 @@ QString DebugConfigurationManager::joinCommandLineArguments(
 
 QStringList DebugConfigurationManager::splitCommandLineArguments(
     const QString &commandLine) {
-  return QProcess::splitCommand(commandLine);
+  // QProcess::splitCommand's quoting rules ("a b", and """ for a quote), but
+  // keeping "" as an empty argument, which it drops.
+  QStringList arguments;
+  QString current;
+  int quotes = 0;
+  bool quoted = false;
+  bool emptyQuotes = false;
+  const auto closeQuotes = [&]() {
+    if (quotes == 1) {
+      quoted = !quoted;
+    } else if (quotes == 2 && !quoted) {
+      emptyQuotes = true;
+    }
+    quotes = 0;
+  };
+  const auto finish = [&]() {
+    if (!current.isEmpty() || emptyQuotes) {
+      arguments.append(current);
+    }
+    current.clear();
+    emptyQuotes = false;
+  };
+  for (const QChar ch : commandLine) {
+    if (ch == QLatin1Char('"')) {
+      if (++quotes == 3) {
+        quotes = 0;
+        current += ch;
+      }
+      continue;
+    }
+    closeQuotes();
+    if (!quoted && ch.isSpace()) {
+      finish();
+    } else {
+      current += ch;
+    }
+  }
+  closeQuotes();
+  finish();
+  return arguments;
 }
 
 DebugConfiguration

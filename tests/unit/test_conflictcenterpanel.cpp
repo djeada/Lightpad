@@ -30,6 +30,8 @@ private slots:
   void testProgressFollowsResolvedFiles();
   void testActivatingAFileAsksForItToBeOpened();
   void testAttentionIsRaisedOnce();
+  void testContinueAndAbortFollowTheOperation_data();
+  void testContinueAndAbortFollowTheOperation();
 
 private:
   QTemporaryDir m_tempDir;
@@ -106,6 +108,53 @@ void TestConflictCenterPanel::makeConflicts() {
   git({"merge", "feature"});
   m_git->refresh();
   QVERIFY(m_git->hasMergeConflicts());
+}
+
+void TestConflictCenterPanel::testContinueAndAbortFollowTheOperation_data() {
+  QTest::addColumn<QStringList>("command");
+  QTest::addColumn<QString>("name");
+  QTest::newRow("rebase") << QStringList{"rebase", "feature"} << "rebase";
+  QTest::newRow("cherry-pick")
+      << QStringList{"cherry-pick", "feature"} << "cherry-pick";
+}
+
+void TestConflictCenterPanel::testContinueAndAbortFollowTheOperation() {
+  QFETCH(QStringList, command);
+  QFETCH(QString, name);
+  makeConflicts();
+  QVERIFY(git({"merge", "--abort"}));
+
+  const auto head = [this]() {
+    QFile file(QDir(m_repoPath).filePath("a.txt"));
+    return file.open(QIODevice::ReadOnly) ? file.readLine().trimmed()
+                                          : QByteArray();
+  };
+
+  git(command);
+  m_git->refresh();
+  QVERIFY(m_git->hasMergeConflicts());
+  {
+    ConflictCenterPanel panel;
+    panel.applyTheme(m_theme);
+    panel.setGitIntegration(m_git);
+    auto *finish = panel.findChild<QPushButton *>("conflictCenterFinishButton");
+    auto *abort = panel.findChild<QPushButton *>("conflictCenterAbortButton");
+    QVERIFY(finish);
+    QVERIFY(abort);
+    QCOMPARE(finish->text(), QString("Continue the %1").arg(name));
+    QCOMPARE(abort->text(), QString("Undo the whole %1").arg(name));
+  }
+  QVERIFY(m_git->abortCurrentOperation());
+  QCOMPARE(m_git->repositoryState().operation, GitOperation::None);
+  QCOMPARE(head(), QByteArray("MINE1"));
+
+  git(command);
+  m_git->refresh();
+  QVERIFY(m_git->resolveConflictTheirs("a.txt"));
+  QVERIFY(m_git->resolveConflictOurs("b.txt"));
+  QVERIFY(m_git->continueCurrentOperation());
+  QCOMPARE(m_git->repositoryState().operation, GitOperation::None);
+  QVERIFY(git({"diff", "--quiet", "HEAD"}));
 }
 
 void TestConflictCenterPanel::testStaysQuietWhenNothingIsWrong() {

@@ -74,10 +74,12 @@ before every launch).
 | `runtimeExecutable`, `runtimeArgs` | Node.js: the runtime (`node`, `npm`, `npx`) and its arguments. |
 | `mode` | Go: `debug` (default), `test`, or `exec` for a prebuilt binary. |
 | `preLaunchTask` | Shell command that must succeed before the launch (a build, a migration). Shown as *Before launch*. |
-| `postDebugTask` | Shell command run after the program or debug session ends. Shown as *After stop*. |
+| `postDebugTask` | Shell command run after the program or debug session ends. Shown as *After stop*. Both commands see the configuration's `env` and Python environment, whether you run or debug. |
 | `pythonMode`, `pythonVenvPath`, `pythonInterpreter` | The Python environment, as in the Python environment panel. |
 | `cmakeBinaryDir` | C/C++: build directory used when the program is a CMake target. |
 | anything else | Passed to the debugger unchanged (`justMyCode`, `django`, `pathMappings`, `setupCommands`, ...). |
+
+Closing the dialog with unsaved edits asks before discarding them.
 
 **Run** starts a configuration without a debugger, in its own terminal tab
 that is reused when it runs again. The command comes from the configuration:
@@ -158,6 +160,10 @@ OCaml).
   bars when conditional), diamonds for logpoints, squares for function
   breakpoints, hexagons for data breakpoints. A ring means the debugger has
   not bound the breakpoint yet; the tooltip says why.
+* Breakpoints can be changed while the program runs. GDB only accepts changes
+  while the program is stopped, so Lightpad interrupts it for a moment and
+  resumes it; during a step or a console function call the change is applied
+  at the stop that follows.
 * The process and thread selectors appear only when there is more than one;
   **Program I/O** opens the program's terminal.
 

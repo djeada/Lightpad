@@ -104,6 +104,9 @@ QJsonObject g_caps = []() {
 int g_nextSeq = 1;
 bool g_stopOnLaunch = false;
 bool g_hugeVariables = false;
+// Like GDB: some requests only work while the program is stopped.
+bool g_gdbLike = false;
+bool g_programStopped = false;
 QString g_stopReason = QStringLiteral("breakpoint");
 QStringList g_hangOn;
 QStringList g_crashOn;
@@ -248,6 +251,13 @@ void handleRequest(Channel *channel, const QJsonObject &request) {
     return;
   }
 
+  if (g_gdbLike && !g_programStopped &&
+      (command == "threads" || command == "setBreakpoints" ||
+       command == "setExceptionBreakpoints")) {
+    sendResponse(channel, seq, command, false, {}, "notStopped");
+    return;
+  }
+
   if (command == "initialize") {
     sendResponse(channel, seq, command, true, g_caps);
     sendEvent(channel, "initialized");
@@ -274,6 +284,17 @@ void handleRequest(Channel *channel, const QJsonObject &request) {
       stoppedBody["allThreadsStopped"] = true;
       sendEvent(channel, "stopped", stoppedBody);
     }
+    if (g_gdbLike) {
+      sendEvent(channel, "thread",
+                QJsonObject{{"reason", "started"}, {"threadId", 1}});
+    }
+  } else if (command == "pause") {
+    sendResponse(channel, seq, command, true);
+    g_programStopped = true;
+    sendEvent(channel, "stopped",
+              QJsonObject{{"reason", "pause"},
+                          {"threadId", 1},
+                          {"allThreadsStopped", true}});
   } else if (command == "configurationDone") {
     sendResponse(channel, seq, command, true);
   } else if (command == "setBreakpoints") {
@@ -503,6 +524,7 @@ void handleRequest(Channel *channel, const QJsonObject &request) {
     body["instructions"] = instructions;
     sendResponse(channel, seq, command, true, body);
   } else if (command == "continue") {
+    g_programStopped = false;
     QJsonObject body;
     body["allThreadsContinued"] = true;
     sendResponse(channel, seq, command, true, body);
@@ -614,6 +636,8 @@ int main(int argc, char **argv) {
       g_failOn.append(args[++i]);
     } else if (args[i] == "--run-in-terminal" && i + 1 < args.size()) {
       g_runInTerminalKind = args[++i];
+    } else if (args[i] == "--gdb-like") {
+      g_gdbLike = true;
     } else if (args[i] == "--huge-variables") {
       g_hugeVariables = true;
     } else if (args[i] == "--listen-any") {

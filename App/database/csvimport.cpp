@@ -158,8 +158,6 @@ Table parse(const QString &textIn, QChar delimiter, bool hasHeader) {
   return t;
 }
 
-static bool isNullish(const QString &v) { return v.trimmed().isEmpty(); }
-
 QVector<Column> inferColumns(const Table &table) {
   static const QRegularExpression intRe(QStringLiteral("^[-+]?\\d+$"));
   static const QRegularExpression realRe(

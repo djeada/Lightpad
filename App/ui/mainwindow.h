@@ -490,6 +490,7 @@ private:
                          const QStringList &arguments,
                          const PythonBackendProject &project);
   QPointer<Terminal> m_backendTerminal;
+  QPointer<Terminal> m_buildTerminal;
   QString m_backendTerminalRoot;
   // Terminal tabs owned by saved configurations, reused when they run again.
   QHash<QString, QPointer<Terminal>> m_launchTerminals;
@@ -573,6 +574,8 @@ private:
   void prepareLaunchWorkspace(const QString &filePath);
   Terminal *launchTerminal(const QString &title,
                            const QString &workingDirectory, bool dedicated);
+  // Taking a busy terminal over would kill what it is doing.
+  bool isTerminalBusy(Terminal *terminal) const;
   void startTerminalLaunch(Terminal *terminal, const TerminalLaunch &launch);
   void stopFollowingLaunches();
 
@@ -602,10 +605,11 @@ private:
   void showBuildFailure(const QString &title, const QString &text,
                         const QString &informativeText, const QString &details);
   void showDebugBuildFailure(const QString &details);
-  bool runBuildProcessWithProgress(const QString &title,
-                                   const QStringList &command,
-                                   const QString &workingDirectory,
-                                   QString *output, QString *errorMessage);
+  bool
+  runBuildProcessWithProgress(const QString &title, const QStringList &command,
+                              const QString &workingDirectory, QString *output,
+                              QString *errorMessage,
+                              const QMap<QString, QString> &environment = {});
   bool debugConfiguration(const QString &name);
   bool debugRequestForConfiguration(const DebugConfiguration &config,
                                     const QString &currentFile,

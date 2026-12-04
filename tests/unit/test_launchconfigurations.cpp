@@ -62,6 +62,8 @@ private slots:
   void testLegacySamplesAreHidden();
   void testConfigurationsKeepFileOrder();
 
+  void testArgumentsRoundTripThroughText();
+  void testDialogAsksBeforeDiscardingEdits();
   void testDialogEditsStayLocalUntilSave();
   void testDialogSavesSelectedArguments();
   void testDialogDebouncesDebuggerProbe();
@@ -573,7 +575,83 @@ void TestLaunchConfigurations::testConfigurationsKeepFileOrder() {
            QStringList({"Zulu", "Alpha"}));
 }
 
+void TestLaunchConfigurations::testArgumentsRoundTripThroughText() {
+  const QStringList arguments = {"--sep",      "",   "two words", "say \"hi\"",
+                                 "C:\\tmp\\x", "\"", "a \"\" b",  "it's",
+                                 "\"\"",       " ",  "last",      ""};
+  const QString text =
+      DebugConfigurationManager::joinCommandLineArguments(arguments);
+  QCOMPARE(DebugConfigurationManager::splitCommandLineArguments(text),
+           arguments);
+  QCOMPARE(DebugConfigurationManager::splitCommandLineArguments(
+               "  a  \"b c\"d \"\" "),
+           QStringList({"a", "b cd", ""}));
+  QVERIFY(
+      DebugConfigurationManager::splitCommandLineArguments("   ").isEmpty());
+}
+
 // ---------------------------------------------------------------- dialog --
+
+void TestLaunchConfigurations::testDialogAsksBeforeDiscardingEdits() {
+  DebugConfigurationManager &manager = DebugConfigurationManager::instance();
+  DebugConfiguration a;
+  a.name = "Discard A";
+  a.type = "debugpy";
+  a.request = "launch";
+  a.program = "/a.py";
+  a.args = {"--flag", ""};
+  DebugConfiguration b = a;
+  b.name = "Discard B";
+  manager.replaceConfigurations({a, b});
+  CompoundDebugConfiguration both;
+  both.name = "Both";
+  both.configurations = {a.name, b.name};
+  manager.replaceCompoundConfigurations({both});
+
+  LaunchConfigurationsDialog::Context context;
+  context.workspaceFolder = m_workspace->path();
+  context.selection = LaunchTarget::configuration(a.name);
+
+  // Answers the question, if one is asked, and says whether it was.
+  bool asked = false;
+  const auto closeAnswering = [&asked](LaunchConfigurationsDialog &dialog) {
+    asked = false;
+    QTimer::singleShot(100, &dialog, [&asked]() {
+      if (auto *box = qobject_cast<QDialog *>(qApp->activeModalWidget())) {
+        asked = true;
+        box->reject();
+      }
+    });
+    dialog.reject();
+    QTest::qWait(200);
+  };
+
+  {
+    // Looking at every kind of entry is not an edit.
+    LaunchConfigurationsDialog dialog(context);
+    dialog.show();
+    for (const QString &name : {b.name, QString("Both"), a.name}) {
+      dialog.m_tree->setCurrentItem(
+          dialog.m_tree->findItems(name, Qt::MatchExactly | Qt::MatchRecursive)
+              .value(0));
+    }
+    closeAnswering(dialog);
+    QVERIFY(!asked);
+    QVERIFY(!dialog.isVisible());
+  }
+  {
+    // An edit made on an entry that is no longer shown still counts.
+    LaunchConfigurationsDialog dialog(context);
+    dialog.show();
+    dialog.m_programEdit->setText("/changed.py");
+    dialog.m_tree->setCurrentItem(
+        dialog.m_tree->findItems(b.name, Qt::MatchExactly | Qt::MatchRecursive)
+            .value(0));
+    closeAnswering(dialog);
+    QVERIFY(asked);
+    QVERIFY(dialog.isVisible());
+  }
+}
 
 void TestLaunchConfigurations::testDialogEditsStayLocalUntilSave() {
   DebugConfigurationManager &manager = DebugConfigurationManager::instance();

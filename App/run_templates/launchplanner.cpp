@@ -2,6 +2,7 @@
 
 #include "../dap/debugadapterregistry.h"
 #include "../language/languagecatalog.h"
+#include "../python/pythonprojectenvironment.h"
 #include "../test_templates/testconfiguration.h"
 #include "runtemplatemanager.h"
 
@@ -14,23 +15,6 @@ const QLatin1String kCompoundPrefix("compound:");
 
 QString tr(const char *text) {
   return QCoreApplication::translate("LaunchPlanner", text);
-}
-
-QString quoteForDisplay(const QString &value) {
-  if (value.isEmpty()) {
-    return QStringLiteral("''");
-  }
-  static const QString safe = QStringLiteral(
-      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-      "_-./=:,+@%");
-  for (const QChar ch : value) {
-    if (!safe.contains(ch)) {
-      QString escaped = value;
-      escaped.replace(QLatin1Char('\''), QLatin1String("'\\''"));
-      return QLatin1Char('\'') + escaped + QLatin1Char('\'');
-    }
-  }
-  return value;
 }
 
 bool isCLike(const QString &languageId) {
@@ -353,9 +337,9 @@ QString LaunchPlanner::commandLine(const QString &program,
   }
   QStringList parts;
   parts.reserve(arguments.size() + 1);
-  parts << quoteForDisplay(program);
+  parts << PythonProjectEnvironment::quoteForDisplay(program);
   for (const QString &argument : arguments) {
-    parts << quoteForDisplay(argument);
+    parts << PythonProjectEnvironment::quoteForDisplay(argument);
   }
   return parts.join(QLatin1Char(' '));
 }

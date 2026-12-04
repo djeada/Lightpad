@@ -3,6 +3,7 @@
 #include "../build/cmakeproject.h"
 #include "../language/languagecatalog.h"
 #include "../python/pythonbackendproject.h"
+#include "../python/pythonprojectenvironment.h"
 #include "runtemplatemanager.h"
 
 #include <QCoreApplication>
@@ -12,16 +13,6 @@
 #include <QSet>
 
 namespace {
-
-QString quoteIfNeeded(const QString &value) {
-  if (value.isEmpty()) {
-    return QStringLiteral("\"\"");
-  }
-  if (!value.contains(QLatin1Char(' ')) && !value.contains(QLatin1Char('\t'))) {
-    return value;
-  }
-  return QLatin1Char('"') + value + QLatin1Char('"');
-}
 
 bool isCMakeListsFile(const QString &filePath) {
   return QFileInfo(filePath).fileName().compare(
@@ -115,9 +106,9 @@ QString RunTarget::commandLine() const {
   }
   QStringList parts;
   parts.reserve(arguments.size() + 1);
-  parts << quoteIfNeeded(program);
+  parts << PythonProjectEnvironment::quoteForDisplay(program);
   for (const QString &argument : arguments) {
-    parts << quoteIfNeeded(argument);
+    parts << PythonProjectEnvironment::quoteForDisplay(argument);
   }
   return parts.join(QLatin1Char(' '));
 }

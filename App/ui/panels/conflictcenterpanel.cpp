@@ -39,6 +39,8 @@ QString operationName(GitOperation operation) {
     return QObject::tr("revert");
   case GitOperation::Bisect:
     return QObject::tr("bisect");
+  case GitOperation::ApplyMailbox:
+    return QObject::tr("patch apply");
   case GitOperation::None:
     break;
   }
@@ -332,6 +334,20 @@ void ConflictCenterPanel::updateFromContext() {
   m_keepAllTheirsButton->setEnabled(active && remaining > 0);
   m_abortButton->setEnabled(active);
 
+  // A merge ends with one commit; the others may stop again further on.
+  const QString name = operationName(m_context.operation);
+  const bool merging = m_context.operation == GitOperation::Merge;
+  m_abortButton->setText(tr("Undo the whole %1").arg(name));
+  m_abortButton->setToolTip(
+      tr("Put the branch back exactly as it was before the %1 started")
+          .arg(name));
+  m_finishButton->setText(merging ? tr("Finish the merge")
+                                  : tr("Continue the %1").arg(name));
+  m_finishButton->setToolTip(
+      merging ? tr("Make the merge commit, once every file has been decided")
+              : tr("Carry on with the %1, once every file has been decided")
+                    .arg(name));
+
   m_finishButton->setEnabled(active && remaining == 0);
   for (auto *button : {m_openButton, m_keepAllOursButton, m_keepAllTheirsButton,
                        m_abortButton, m_finishButton})
@@ -500,15 +516,19 @@ void ConflictCenterPanel::onKeepAllTheirs() {
 }
 
 void ConflictCenterPanel::onAbort() {
-  if (!m_git ||
-      !confirm(tr("Undo the whole merge"),
+  if (!m_git) {
+    return;
+  }
+  const QString name = operationName(m_context.operation);
+  if (!confirm(tr("Undo the whole %1").arg(name),
                tr("Your branch goes back to exactly where it was before the "
-                  "merge started, and every decision you have made since then "
-                  "is thrown away.\n\nUndo it?"))) {
+                  "%1 started, and every decision you have made since then "
+                  "is thrown away.\n\nUndo it?")
+                   .arg(name))) {
     return;
   }
 
-  if (m_git->abortMerge()) {
+  if (m_git->abortCurrentOperation()) {
     refresh();
     emit repositoryChanged();
   }
@@ -526,10 +546,10 @@ void ConflictCenterPanel::onFinish() {
     return;
   }
 
-  if (m_git->continueMerge()) {
-    refresh();
-    emit repositoryChanged();
-  }
+  // Even a failed continue can move on to the next conflicting commit.
+  m_git->continueCurrentOperation();
+  refresh();
+  emit repositoryChanged();
 }
 
 void ConflictCenterPanel::applyTheme(const Theme &theme) {

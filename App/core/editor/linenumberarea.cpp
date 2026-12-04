@@ -396,7 +396,6 @@ bool LineNumberArea::event(QEvent *event) {
     qreal top = blockRect.top();
     qreal bottom = top + m_editor->blockBoundingRect(block).height();
     int blockNumber = block.blockNumber();
-    const int fontHeight = QFontMetrics(m_font).height();
     const int numArea = numberAreaWidth();
 
     while (block.isValid() && top <= height()) {

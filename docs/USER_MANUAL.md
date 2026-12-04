@@ -292,6 +292,11 @@ answer, why each one clashed, and how far along you are. It stays up until the
 merge is finished, so the **Finish the merge** button is where you left it once
 the last file is settled.
 
+A rebase, cherry-pick, revert or patch series that stops on conflicts uses the
+same panel. Its buttons follow the operation — **Continue the rebase** and
+**Undo the whole rebase**, for example — and continuing may stop again at a
+later commit.
+
 Opening a conflicted file does not show you raw `<<<<<<<` markers. Instead the
 file becomes a list of numbered cards, one per disagreement, showing:
 

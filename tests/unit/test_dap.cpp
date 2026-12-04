@@ -215,6 +215,7 @@ private slots:
   void testGdbDebuggeeLaunchesWithoutTerminal();
   void testFailedLaunchRecoversControls_data();
   void testFailedLaunchRecoversControls();
+  void testGdbStyleRequestsWhileRunning();
   void testGdbConfiguredLaunchSupportsStepping();
   void testProgramIoButtonFollowsSelectedClient();
   void testDebugToolbarCollapsesToIconsWhenNarrow();
@@ -1748,6 +1749,54 @@ void TestDap::testExpressionTranslatorLocalsFallbackRequest() {
   const DebugEvaluateRequest lldbRequest =
       DebugExpressionTranslator::localsFallbackRequest("cppdbg-lldb", "cppdbg");
   QVERIFY(lldbRequest.expression.isEmpty());
+}
+
+void TestDap::testGdbStyleRequestsWhileRunning() {
+  QTemporaryDir dir;
+  const QString tracePath = dir.filePath("trace.jsonl");
+  DapClient client;
+  QSignalSpy ready(&client, &DapClient::initialized);
+  QSignalSpy stopped(&client, &DapClient::stopped);
+  QSignalSpy errors(&client, &DapClient::error);
+  QSignalSpy threadEvents(&client, &DapClient::threadEvent);
+  QVERIFY(
+      client.start(fakeAdapterPath(), {"--gdb-like", "--trace", tracePath}));
+  QTRY_COMPARE(ready.count(), 1);
+  client.launch(QJsonObject{{"program", "program"}});
+  client.configurationDone();
+  QTRY_COMPARE(threadEvents.count(), 1);
+  QTRY_COMPARE(client.state(), DapClient::State::Running);
+
+  const auto commands = [&tracePath]() {
+    QStringList result;
+    QFile trace(tracePath);
+    if (!trace.open(QIODevice::ReadOnly))
+      return result;
+    for (const QByteArray &line : trace.readAll().split('\n')) {
+      const QString command =
+          QJsonDocument::fromJson(line).object()["command"].toString();
+      if (command == "setBreakpoints" || command == "pause" ||
+          command == "continue")
+        result << command;
+    }
+    return result;
+  };
+  // Refused while running: interrupt, apply and resume without showing a stop.
+  DapSourceBreakpoint breakpoint;
+  breakpoint.line = 3;
+  client.setBreakpoints("/tmp/main.cpp", {breakpoint});
+  QTRY_COMPARE(commands(), QStringList({"setBreakpoints", "pause",
+                                        "setBreakpoints", "continue"}));
+  QTest::qWait(100);
+  QCOMPARE(stopped.count(), 0);
+  QCOMPARE(errors.count(), 0);
+  QCOMPARE(client.state(), DapClient::State::Running);
+
+  // Pause works although GDB will not list threads while running.
+  client.pause();
+  QTRY_COMPARE(stopped.count(), 1);
+  QCOMPARE(errors.count(), 0);
+  client.stop(true);
 }
 
 QString TestDap::fakeAdapterPath() const {

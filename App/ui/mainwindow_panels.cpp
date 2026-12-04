@@ -84,7 +84,6 @@ void MainWindow::showProblemsPanel() {
 }
 
 void MainWindow::ensureStatusLabels() {
-  Theme theme = getTheme();
   if (!problemsStatusLabel) {
     problemsStatusLabel = new QLabel(this);
     problemsStatusLabel->setText("✓ No problems");

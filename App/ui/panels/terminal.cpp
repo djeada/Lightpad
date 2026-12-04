@@ -13,6 +13,7 @@
 #include <QColor>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetrics>
@@ -30,6 +31,7 @@
 #include <QTextFragment>
 #include <QUrl>
 #include <QWheelEvent>
+#include <utility>
 
 #ifndef Q_OS_WIN
 #include <signal.h>
@@ -770,6 +772,7 @@ void Terminal::writeToShell(const QByteArray &data) {
   if (data.isEmpty()) {
     return;
   }
+  m_shellUsed = m_shellUsed || data.contains('\r') || data.contains('\n');
 #ifndef Q_OS_WIN
   if (m_shellPty && m_shellPty->isRunning()) {
     m_shellPty->writeData(data);
@@ -1209,6 +1212,7 @@ bool Terminal::startShell(const QString &workingDirectory) {
   if (!workingDirectory.isEmpty()) {
     m_workingDirectory = workingDirectory;
   }
+  m_shellUsed = false;
 
   if (m_workingDirectory.isEmpty()) {
     m_workingDirectory = QDir::homePath();
@@ -1372,6 +1376,10 @@ bool Terminal::hasActiveRunProcess() const {
   return m_runProcess && m_runProcess->state() != QProcess::NotRunning;
 }
 
+bool Terminal::hasShellJob() const {
+  return m_shellUsed && isRunning() && !isShellInForeground();
+}
+
 bool Terminal::canInterruptActiveProcess() const {
   return hasActiveRunProcess() || isRunning();
 }
@@ -1500,7 +1508,8 @@ void Terminal::executeCommand(const QString &command, const QStringList &args,
   if (wasShellRunning) {
     stopShell();
   }
-  m_restartShellAfterRun = wasShellRunning;
+  // Stays set when one run follows another without a shell in between.
+  m_restartShellAfterRun = m_restartShellAfterRun || wasShellRunning;
 
   if (!workingDirectory.isEmpty()) {
     m_workingDirectory = workingDirectory;
@@ -1555,13 +1564,17 @@ void Terminal::executeCommand(const QString &command, const QStringList &args,
   }
   appendOutput("\n");
 
-  m_runProcess->start(command, args);
-  if (m_runProcess->state() == QProcess::NotRunning) {
+  // start() can report a failure before it returns, and the error handler
+  // then discards the process.
+  QProcess *process = m_runProcess;
+  process->start(command, args);
+  if (m_runProcess == process && process->state() == QProcess::NotRunning) {
+    const QString error = process->errorString();
     appendOutput(QString("\nError: Failed to start process '%1': %2\n")
-                     .arg(command, m_runProcess->errorString()),
+                     .arg(command, error),
                  true);
-    emit processError(m_runProcess->errorString());
     cleanupRunProcess(true);
+    emit processError(error);
   }
 }
 
@@ -1625,19 +1638,19 @@ void Terminal::cleanupRunProcess(bool restartShell) {
   }
   m_lastRunProcessOutput.clear();
 
-  if (m_runProcess) {
+  if (QProcess *process = std::exchange(m_runProcess, nullptr)) {
+    disconnect(process, nullptr, this, nullptr);
 
-    disconnect(m_runProcess, nullptr, this, nullptr);
-
-    if (m_runProcess->state() != QProcess::NotRunning) {
-      m_runProcess->terminate();
-      if (!m_runProcess->waitForFinished(3000)) {
-        m_runProcess->kill();
-        m_runProcess->waitForFinished(1000);
+    if (process->error() != QProcess::FailedToStart &&
+        process->state() != QProcess::NotRunning) {
+      process->terminate();
+      if (!process->waitForFinished(3000)) {
+        process->kill();
+        process->waitForFinished(1000);
       }
     }
-    delete m_runProcess;
-    m_runProcess = nullptr;
+    // This can run from inside one of the process's own signals.
+    process->deleteLater();
   }
 
   ui->textEdit->setReadOnly(false);
@@ -1881,17 +1894,31 @@ void Terminal::onRunProcessFinished(int exitCode,
   syncAnsiCursorToDocumentEnd();
   scrollToBottom();
 
+  // A listener may start the next command in this terminal right away; that
+  // run must not be cleaned up with the one that just finished.
+  const QProcess *finished = m_runProcess;
   emit processFinished(exitCode);
-  cleanupRunProcess(true);
+  if (m_runProcess == finished) {
+    cleanupRunProcess(true);
+  }
 }
 
 void Terminal::onRunProcessError(QProcess::ProcessError error) {
   QString errorMessage;
   switch (error) {
-  case QProcess::FailedToStart:
+  case QProcess::FailedToStart: {
+    const QString directory =
+        m_runProcess ? m_runProcess->workingDirectory() : QString();
     errorMessage =
-        "Failed to start. The program may not be installed or not in PATH.";
+        !directory.isEmpty() && !QFileInfo(directory).isDir()
+            ? QString("Failed to start. The working directory %1 does not "
+                      "exist.")
+                  .arg(QDir::toNativeSeparators(directory))
+            : QString("Failed to start '%1'. The program may not be installed "
+                      "or not in PATH.")
+                  .arg(m_runProcess ? m_runProcess->program() : QString());
     break;
+  }
   case QProcess::Crashed:
     errorMessage = "The process crashed.";
     break;
@@ -1910,11 +1937,13 @@ void Terminal::onRunProcessError(QProcess::ProcessError error) {
   }
 
   appendOutput(QString("\nError: %1\n").arg(errorMessage), true);
-  emit processError(errorMessage);
 
+  // No finished() follows a failed start, so leave the terminal idle before
+  // telling anyone.
   if (error == QProcess::FailedToStart) {
     cleanupRunProcess(true);
   }
+  emit processError(errorMessage);
 }
 
 void Terminal::onReadyReadStandardOutput() {

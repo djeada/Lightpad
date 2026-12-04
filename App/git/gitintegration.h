@@ -299,6 +299,9 @@ public:
   QString executeWordDiff(const QStringList &args) const;
 
   QList<GitBlameLineInfo> getBlameInfo(const QString &filePath) const;
+  // "2 authors (A, B) | 3 days ago" for the committed lines among these, with
+  // the age of the newest one; empty when none is committed.
+  static QString summarizeBlame(const QList<GitBlameLineInfo> &lines);
 
   QString blameCommitForLine(const QString &filePath, int line,
                              bool detectMoves) const;
@@ -442,6 +445,11 @@ public:
   bool abortMerge();
 
   bool continueMerge();
+
+  // Finish or undo whatever repositoryState() says is half done: a merge,
+  // rebase, cherry-pick, revert, patch series or bisect.
+  bool continueCurrentOperation();
+  bool abortCurrentOperation();
 
   bool isMergeInProgress() const;
 

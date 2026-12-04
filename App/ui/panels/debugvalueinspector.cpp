@@ -172,7 +172,7 @@ DebugValueInspector::DebugValueInspector(QWidget *parent) : QWidget(parent) {
   m_elementType->setObjectName("debugArrayElementType");
   m_elementType->setEditable(true);
   m_elementType->addItem(tr("Declared type"), QString());
-  for (const QString &type :
+  for (const char *type :
        {"char *", "const char *", "char", "signed char", "unsigned char",
         "short", "unsigned short", "int", "unsigned int", "long",
         "unsigned long", "long long", "unsigned long long", "float", "double"})

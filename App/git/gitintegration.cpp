@@ -1488,6 +1488,41 @@ GitIntegration::getBlameInfo(const QString &filePath) const {
   return result;
 }
 
+QString GitIntegration::summarizeBlame(const QList<GitBlameLineInfo> &lines) {
+  QStringList authors;
+  QString latestAge;
+  qint64 latest = 0;
+  for (const GitBlameLineInfo &line : lines) {
+    // Uncommitted lines are blamed on a hash of zeros.
+    if (line.commitHash.count(QLatin1Char('0')) == line.commitHash.size()) {
+      continue;
+    }
+    if (!authors.contains(line.author)) {
+      authors.append(line.author);
+    }
+    // The fallback blame format only has a yyyy-MM-dd date in relativeDate.
+    const QString date = line.date.isEmpty() ? line.relativeDate : line.date;
+    const qint64 time =
+        QDateTime::fromString(date, Qt::ISODate).toSecsSinceEpoch();
+    if (latestAge.isEmpty() || time > latest) {
+      latest = time;
+      latestAge = line.relativeDate;
+    }
+  }
+  if (authors.isEmpty()) {
+    return {};
+  }
+  authors.sort(Qt::CaseInsensitive);
+  const QString names =
+      authors.size() <= 3
+          ? authors.join(QStringLiteral(", "))
+          : authors.mid(0, 2).join(QStringLiteral(", ")) + ", ...";
+  return QStringLiteral("%1 author%2 (%3) | %4")
+      .arg(authors.size())
+      .arg(authors.size() > 1 ? QStringLiteral("s") : QString())
+      .arg(names, latestAge);
+}
+
 void GitIntegration::refresh() {
   if (!m_isValid) {
     return;
@@ -2308,6 +2343,108 @@ bool GitIntegration::continueMerge() {
     emit errorOccurred("Failed to complete merge");
   }
 
+  return success;
+}
+
+bool GitIntegration::continueCurrentOperation() {
+  if (!m_isValid) {
+    emit errorOccurred("Not in a git repository");
+    return false;
+  }
+
+  const GitOperation operation = repositoryState().operation;
+  QStringList args;
+  switch (operation) {
+  case GitOperation::Merge:
+    return continueMerge();
+  case GitOperation::Rebase:
+    args = {"rebase", "--continue"};
+    break;
+  case GitOperation::CherryPick:
+    args = {"cherry-pick", "--continue"};
+    break;
+  case GitOperation::Revert:
+    args = {"revert", "--continue"};
+    break;
+  case GitOperation::ApplyMailbox:
+    args = {"am", "--continue"};
+    break;
+  case GitOperation::Bisect:
+  case GitOperation::None:
+    emit errorOccurred("There is nothing to continue");
+    return false;
+  }
+
+  if (hasMergeConflicts()) {
+    emit errorOccurred("Cannot continue: unresolved conflicts remain");
+    return false;
+  }
+
+  QMap<QString, QString> env;
+  if (operation == GitOperation::Rebase) {
+    env = rebaseHelperEnvironment();
+  }
+  // Keep the message git prepared; there is no terminal for an editor.
+  if (!env.contains("GIT_EDITOR")) {
+    env.insert("GIT_EDITOR", "true");
+  }
+
+  bool success = false;
+  QString error;
+  executeGitCommandWithEnv(args, env, &success, &error);
+  updateCurrentBranch();
+  // Stopping on the next commit's conflicts is progress, not a failure.
+  if (!success && !hasMergeConflicts()) {
+    emit errorOccurred(error.isEmpty() ? QStringLiteral("Could not continue")
+                                       : error);
+  } else if (success) {
+    emit operationCompleted(gitOperationName(operation) + " continued");
+  }
+  emit statusChanged();
+  return success;
+}
+
+bool GitIntegration::abortCurrentOperation() {
+  if (!m_isValid) {
+    emit errorOccurred("Not in a git repository");
+    return false;
+  }
+
+  const GitOperation operation = repositoryState().operation;
+  QStringList args;
+  switch (operation) {
+  case GitOperation::Merge:
+    return abortMerge();
+  case GitOperation::Rebase:
+    args = {"rebase", "--abort"};
+    break;
+  case GitOperation::CherryPick:
+    args = {"cherry-pick", "--abort"};
+    break;
+  case GitOperation::Revert:
+    args = {"revert", "--abort"};
+    break;
+  case GitOperation::ApplyMailbox:
+    args = {"am", "--abort"};
+    break;
+  case GitOperation::Bisect:
+    args = {"bisect", "reset"};
+    break;
+  case GitOperation::None:
+    emit errorOccurred("There is nothing to abort");
+    return false;
+  }
+
+  bool success = false;
+  QString error;
+  executeGitCommand(args, &success);
+  updateCurrentBranch();
+  if (success) {
+    emit operationCompleted(gitOperationName(operation) + " aborted");
+  } else {
+    emit errorOccurred("Failed to abort: git " + args.join(' '));
+  }
+  emit statusChanged();
   return success;
 }
 
@@ -4258,10 +4395,13 @@ bool GitIntegration::rebaseContinue() {
   if (!m_isValid) {
     return false;
   }
+  QMap<QString, QString> env = rebaseHelperEnvironment();
+  if (!env.contains("GIT_EDITOR")) {
+    env.insert("GIT_EDITOR", "true");
+  }
   bool success = false;
   QString error;
-  executeGitCommandWithEnv({"rebase", "--continue"}, rebaseHelperEnvironment(),
-                           &success, &error);
+  executeGitCommandWithEnv({"rebase", "--continue"}, env, &success, &error);
   if (!success && !isRebaseInProgress()) {
     emit errorOccurred(error.isEmpty() ? QStringLiteral("Could not continue")
                                        : error);

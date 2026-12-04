@@ -89,6 +89,9 @@ public:
             const PythonEnvironmentPreference &preference = {});
 
   static QString shellQuote(const QString &value);
+  // For command lines that are shown and copied: quotes only where a shell
+  // needs it, in the most readable form that stays correct.
+  static QString quoteForDisplay(const QString &value);
   static QString
   substituteShellVariables(const QString &script,
                            const QMap<QString, QString> &variables);

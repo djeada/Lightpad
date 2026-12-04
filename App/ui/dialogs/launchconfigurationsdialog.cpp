@@ -8,7 +8,9 @@
 #include "../widgets/keyvaluetable.h"
 #include "../widgets/pythonenvironmentwidget.h"
 #include "launchtemplategallery.h"
+#include "themedmessagebox.h"
 
+#include <QDataStream>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -709,9 +711,13 @@ void LaunchConfigurationsDialog::rebuildTree(EntryKind kind, int index) {
       auto *section = new QTreeWidgetItem(m_tree, {title});
       section->setFlags(Qt::ItemIsEnabled);
       section->setData(0, KindRole, int(EntryKind::Section));
-      QFont font = section->font(0);
+      QFont font = m_tree->font();
       font.setBold(true);
-      font.setPointSizeF(font.pointSizeF() * 0.92);
+      if (font.pointSizeF() > 0) {
+        font.setPointSizeF(font.pointSizeF() * 0.92);
+      } else if (font.pixelSize() > 0) {
+        font.setPixelSize(qRound(font.pixelSize() * 0.92));
+      }
       section->setFont(0, font);
       section->setExpanded(true);
       return section;
@@ -832,9 +838,57 @@ void LaunchConfigurationsDialog::showEntry(EntryKind kind, int index) {
     break;
   }
   updateButtons();
+  m_loadedState = formState();
+}
+
+QByteArray LaunchConfigurationsDialog::formState() const {
+  switch (m_currentKind) {
+  case EntryKind::File: {
+    const FileTemplateAssignment a = fileAssignmentFromForm();
+    QByteArray state;
+    QDataStream stream(&state, QIODevice::WriteOnly);
+    stream << a.templateId << a.customArgs << a.customEnv << a.sourceFiles
+           << a.workingDirectory << a.compilerFlags << a.preRunCommand
+           << a.postRunCommand << a.pythonMode << a.pythonInterpreter
+           << a.pythonVenvPath << a.pythonRequirementsFile;
+    return state;
+  }
+  case EntryKind::Configuration: {
+    DebugConfiguration config;
+    QString error;
+    if (!configurationFromForm(&config, &error)) {
+      return m_advancedEdit->toPlainText().toUtf8();
+    }
+    return QJsonDocument(config.toJson()).toJson();
+  }
+  case EntryKind::Compound:
+    return QJsonDocument(compoundFromForm().toJson()).toJson();
+  case EntryKind::None:
+  case EntryKind::Section:
+    break;
+  }
+  return {};
+}
+
+void LaunchConfigurationsDialog::reject() {
+  if (isVisible() && (m_edited || formState() != m_loadedState)) {
+    ThemedMessageBox box(this);
+    box.setIcon(ThemedMessageBox::Question);
+    box.setWindowTitle(tr("Discard Changes"));
+    box.setText(tr("Close without saving your changes?"));
+    box.setStandardButtons(ThemedMessageBox::Yes | ThemedMessageBox::No);
+    box.setButtonText(ThemedMessageBox::Yes, tr("Discard"));
+    box.setButtonText(ThemedMessageBox::No, tr("Keep Editing"));
+    box.setDefaultButton(ThemedMessageBox::No);
+    if (box.exec() != ThemedMessageBox::Yes) {
+      return;
+    }
+  }
+  StyledDialog::reject();
 }
 
 bool LaunchConfigurationsDialog::commitCurrentEntry() {
+  const bool changed = formState() != m_loadedState;
   switch (m_currentKind) {
   case EntryKind::File:
     m_fileAssignment = fileAssignmentFromForm();
@@ -896,6 +950,7 @@ bool LaunchConfigurationsDialog::commitCurrentEntry() {
   case EntryKind::Section:
     break;
   }
+  m_edited = m_edited || changed;
   showValidationError(QString());
   return true;
 }
@@ -1631,6 +1686,7 @@ void LaunchConfigurationsDialog::addConfiguration(
   DebugConfiguration added = config;
   added.name = uniqueName(config.name);
   m_configurations << added;
+  m_edited = true;
   rebuildTree(EntryKind::Configuration, m_configurations.size() - 1);
   m_nameEdit->setFocus();
   m_nameEdit->selectAll();
@@ -1734,11 +1790,14 @@ void LaunchConfigurationsDialog::duplicateCurrent() {
     CompoundDebugConfiguration copy = m_compounds.at(m_currentIndex);
     copy.name = uniqueName(tr("%1 (copy)").arg(copy.name));
     m_compounds << copy;
+    m_edited = true;
     rebuildTree(EntryKind::Compound, m_compounds.size() - 1);
   }
 }
 
 void LaunchConfigurationsDialog::removeCurrent() {
+  m_edited = m_edited || m_currentKind == EntryKind::Configuration ||
+             m_currentKind == EntryKind::Compound;
   if (m_currentKind == EntryKind::Configuration) {
     const QString name = m_configurations.at(m_currentIndex).name;
     m_configurations.removeAt(m_currentIndex);
@@ -1769,6 +1828,7 @@ void LaunchConfigurationsDialog::addCompound() {
     compound.configurations << config.name;
   }
   m_compounds << compound;
+  m_edited = true;
   rebuildTree(EntryKind::Compound, m_compounds.size() - 1);
   m_compoundNameEdit->setFocus();
   m_compoundNameEdit->selectAll();

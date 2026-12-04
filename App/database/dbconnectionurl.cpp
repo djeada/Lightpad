@@ -121,6 +121,91 @@ bool applyOption(const QString &rawKey, const QString &value,
   return true;
 }
 
+QList<QPair<QString, QString>> splitKeyValues(const QString &text,
+                                              bool semicolons) {
+  QList<QPair<QString, QString>> pairs;
+  if (semicolons) {
+    // Values may be quoted to hold a ';' (Password="a;b"), or braced as in
+    // ODBC and JDBC (Pwd={a;b}, where }} stands for }).
+    QString key;
+    QString value;
+    bool inValue = false;
+    QChar quote;
+    bool braced = false;
+    auto flush = [&]() {
+      if (!key.trimmed().isEmpty()) {
+        pairs.append({key.trimmed(), braced ? value : unquote(value)});
+      }
+      braced = false;
+      key.clear();
+      value.clear();
+      inValue = false;
+    };
+    bool inBraces = false;
+    for (int i = 0; i < text.size(); ++i) {
+      const QChar c = text.at(i);
+      if (inBraces) {
+        if (c != '}') {
+          value += c;
+        } else if (i + 1 < text.size() && text.at(i + 1) == '}') {
+          value += c;
+          ++i;
+        } else {
+          inBraces = false;
+        }
+        continue;
+      }
+      if (!inValue) {
+        if (c == '=') {
+          inValue = true;
+        } else if (c == ';') {
+          flush();
+        } else {
+          key += c;
+        }
+        continue;
+      }
+      if (braced && c != ';') {
+        continue;
+      }
+      if (!quote.isNull()) {
+        value += c;
+        if (c == quote) {
+          quote = QChar();
+        }
+      } else if (c == '{' && value.trimmed().isEmpty()) {
+        value.clear();
+        inBraces = true;
+        braced = true;
+      } else if ((c == '"' || c == '\'') && value.trimmed().isEmpty()) {
+        quote = c;
+        value += c;
+      } else if (c == ';') {
+        flush();
+      } else {
+        value += c;
+      }
+    }
+    flush();
+    return pairs;
+  }
+  // libpq: key=value separated by spaces, values optionally single-quoted.
+  static const QRegularExpression token(
+      QStringLiteral("([A-Za-z_]+)\\s*=\\s*('(?:[^'\\\\]|\\\\.)*'|\\S*)"));
+  auto it = token.globalMatch(text);
+  while (it.hasNext()) {
+    const auto m = it.next();
+    QString value = m.captured(2);
+    if (value.startsWith('\'')) {
+      static const QRegularExpression escaped(QStringLiteral("\\\\(.)"));
+      value = value.mid(1, value.size() - 2)
+                  .replace(escaped, QStringLiteral("\\1"));
+    }
+    pairs.append({m.captured(1), value});
+  }
+  return pairs;
+}
+
 void splitHostPort(const QString &hostPort, QString *host, int *port) {
   QString value = hostPort;
   if (value.contains(',') && !value.startsWith('[')) {
@@ -190,32 +275,40 @@ bool parseAuthorityUrl(DbEngine engine, const QString &rest,
   DbConnectionProfile &p = out->profile;
   p.engine = engine;
   QString remainder = rest.mid(2);
-  const int fragment = remainder.indexOf('#');
-  if (fragment >= 0) {
-    remainder = remainder.left(fragment);
-  }
 
-  const int lastAt = remainder.lastIndexOf('@');
   // JDBC SQL Server: //host\instance:1433;databaseName=db;user=sa;...
-  const int semicolon = remainder.indexOf(';', qMax(lastAt, 0));
-  const int slashOrQuery = remainder.indexOf(
-      QRegularExpression(QStringLiteral("[/?]")), qMax(lastAt, 0));
-  if (engine == DbEngine::SqlServer && semicolon >= 0 &&
-      (slashOrQuery < 0 || semicolon < slashOrQuery)) {
-    const QStringList parts = remainder.split(';', Qt::SkipEmptyParts);
+  // Its values are taken literally, so '@' and '#' mean nothing there.
+  static const QRegularExpression properties(
+      QStringLiteral("^[^;/?@]*;\\s*(?:$|[A-Za-z][A-Za-z ]*=)"));
+  if (engine == DbEngine::SqlServer && properties.match(remainder).hasMatch()) {
+    const int semicolon = remainder.indexOf(';');
     QString host;
     int port = 0;
-    splitHostPort(parts.value(0), &host, &port);
+    splitHostPort(remainder.left(semicolon), &host, &port);
     p.host = host.isEmpty() ? QStringLiteral("localhost") : host;
     p.port = port;
-    for (int i = 1; i < parts.size(); ++i) {
-      const int eq = parts[i].indexOf('=');
-      if (eq > 0) {
-        applyOption(parts[i].left(eq), unquote(parts[i].mid(eq + 1)), out);
-      }
+    bool statesTrust = false;
+    const auto pairs =
+        splitKeyValues(remainder.mid(semicolon + 1) + QLatin1Char(';'), true);
+    for (const auto &pair : pairs) {
+      statesTrust =
+          statesTrust || normalizedKey(pair.first) == "trustservercertificate";
+      applyOption(pair.first, pair.second, out);
+    }
+    if (!statesTrust && p.host.endsWith(QLatin1String(".database.windows.net"),
+                                        Qt::CaseInsensitive)) {
+      p.trustServerCertificate = false;
     }
     return true;
   }
+
+  // A '#' before the '@' belongs to an unencoded password.
+  const int fragment =
+      remainder.indexOf('#', qMax(remainder.lastIndexOf('@'), 0));
+  if (fragment >= 0) {
+    remainder = remainder.left(fragment);
+  }
+  const int lastAt = remainder.lastIndexOf('@');
 
   QString query;
   const int questionMark = remainder.indexOf('?', qMax(lastAt, 0));
@@ -267,67 +360,6 @@ bool parseAuthorityUrl(DbEngine engine, const QString &rest,
   return true;
 }
 
-QList<QPair<QString, QString>> splitKeyValues(const QString &text,
-                                              bool semicolons) {
-  QList<QPair<QString, QString>> pairs;
-  if (semicolons) {
-    // Values may be quoted to hold a ';' (Password="a;b").
-    QString key;
-    QString value;
-    bool inValue = false;
-    QChar quote;
-    auto flush = [&]() {
-      if (!key.trimmed().isEmpty()) {
-        pairs.append({key.trimmed(), unquote(value)});
-      }
-      key.clear();
-      value.clear();
-      inValue = false;
-    };
-    for (const QChar c : text) {
-      if (!inValue) {
-        if (c == '=') {
-          inValue = true;
-        } else if (c == ';') {
-          flush();
-        } else {
-          key += c;
-        }
-        continue;
-      }
-      if (!quote.isNull()) {
-        value += c;
-        if (c == quote) {
-          quote = QChar();
-        }
-      } else if ((c == '"' || c == '\'') && value.trimmed().isEmpty()) {
-        quote = c;
-        value += c;
-      } else if (c == ';') {
-        flush();
-      } else {
-        value += c;
-      }
-    }
-    flush();
-    return pairs;
-  }
-  // libpq: key=value separated by spaces, values optionally single-quoted.
-  static const QRegularExpression token(
-      QStringLiteral("([A-Za-z_]+)\\s*=\\s*('(?:[^'\\\\]|\\\\.)*'|\\S*)"));
-  auto it = token.globalMatch(text);
-  while (it.hasNext()) {
-    const auto m = it.next();
-    QString value = m.captured(2);
-    if (value.startsWith('\'')) {
-      value = value.mid(1, value.size() - 2)
-                  .replace(QLatin1String("\\'"), QLatin1String("'"));
-    }
-    pairs.append({m.captured(1), value});
-  }
-  return pairs;
-}
-
 bool isSqliteFileName(const QString &path) {
   static const QRegularExpression suffix(
       QStringLiteral("\\.(db|sqlite|sqlite3|db3|s3db)$"),
@@ -337,7 +369,11 @@ bool isSqliteFileName(const QString &path) {
 
 bool parseKeyValues(const QString &text, const QString &baseDir,
                     DbConnectionUrl::Parsed *out, QString *error) {
-  const bool semicolons = text.contains(';');
+  // libpq separates pairs with spaces, so a ';' there is part of a value.
+  static const QRegularExpression libpq(QStringLiteral(
+      "^\\s*[A-Za-z_]+\\s*=\\s*(?:'(?:[^'\\\\]|\\\\.)*'|[^\\s;'\"{]*)"
+      "\\s+[A-Za-z_]+\\s*="));
+  const bool semicolons = text.contains(';') && !libpq.match(text).hasMatch();
   const auto pairs = splitKeyValues(text, semicolons);
   if (pairs.isEmpty()) {
     return false;

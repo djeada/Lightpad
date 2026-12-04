@@ -390,6 +390,31 @@ QString PythonProjectEnvironment::shellQuote(const QString &value) {
   return "'" + escaped + "'";
 }
 
+QString PythonProjectEnvironment::quoteForDisplay(const QString &value) {
+#ifdef Q_OS_WIN
+  if (value.isEmpty()) {
+    return QStringLiteral("\"\"");
+  }
+  if (!value.contains(QLatin1Char(' ')) && !value.contains(QLatin1Char('\t'))) {
+    return value;
+  }
+  return QLatin1Char('"') + value + QLatin1Char('"');
+#else
+  static const QRegularExpression plain(
+      QStringLiteral("^[A-Za-z0-9_\\-./=:,+@%]+$"));
+  if (plain.match(value).hasMatch()) {
+    return value;
+  }
+  // A shell script full of single quotes reads far better in double quotes,
+  // as long as nothing in it would be expanded there.
+  static const QRegularExpression expands(QStringLiteral("[\"$`\\\\!]"));
+  if (value.contains(QLatin1Char('\'')) && !expands.match(value).hasMatch()) {
+    return QLatin1Char('"') + value + QLatin1Char('"');
+  }
+  return shellQuote(value);
+#endif
+}
+
 QString PythonProjectEnvironment::substituteShellVariables(
     const QString &script, const QMap<QString, QString> &variables) {
   enum class Context { Unquoted, Double, Single, Backtick };
@@ -398,6 +423,7 @@ QString PythonProjectEnvironment::substituteShellVariables(
     bool commandSubstitution;
     int parenDepth;
     bool inBacktick;
+    int openedAt = -1;
   };
 
   QList<Frame> stack;
@@ -421,10 +447,20 @@ QString PythonProjectEnvironment::substituteShellVariables(
             quoted.replace("`", "\\`");
             quoted.replace("$", "\\$");
           }
-          if (top.context == Context::Double) {
-            result += "\"" + quoted + "\"";
-          } else if (top.context == Context::Single) {
-            result += "'" + quoted + "'";
+          const QChar enclosing = top.context == Context::Double   ? '"'
+                                  : top.context == Context::Single ? '\''
+                                                                   : QChar();
+          if (!enclosing.isNull() && top.openedAt == i - 1 && close + 1 < n &&
+              script.at(close + 1) == enclosing) {
+            // "${name}": the quoted value replaces the surrounding quotes.
+            result.chop(1);
+            result += quoted;
+            stack.removeLast();
+            i = close + 2;
+            continue;
+          }
+          if (!enclosing.isNull()) {
+            result += enclosing + quoted + enclosing;
           } else {
             result += quoted;
           }
@@ -488,9 +524,9 @@ QString PythonProjectEnvironment::substituteShellVariables(
     }
 
     if (c == '"') {
-      stack.append(Frame{Context::Double, false, 0, top.inBacktick});
+      stack.append(Frame{Context::Double, false, 0, top.inBacktick, i});
     } else if (c == '\'') {
-      stack.append(Frame{Context::Single, false, 0, top.inBacktick});
+      stack.append(Frame{Context::Single, false, 0, top.inBacktick, i});
     } else if (c == '(') {
       ++top.parenDepth;
     } else if (c == ')') {

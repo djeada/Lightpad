@@ -22,11 +22,6 @@ QString commitCount(int count) {
                     : QObject::tr("%1 commits").arg(count);
 }
 
-QString fileCount(int count) {
-  return count == 1 ? QObject::tr("1 file")
-                    : QObject::tr("%1 files").arg(count);
-}
-
 } // namespace
 
 QString GitMergeSource::whereLabel() const {

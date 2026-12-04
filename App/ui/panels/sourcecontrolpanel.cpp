@@ -309,7 +309,17 @@ void SourceControlPanel::setupMergeConflictUI() {
 
   m_abortMergeButton = new QPushButton(tr("Abort Merge"), m_conflictWidget);
   connect(m_abortMergeButton, &QPushButton::clicked, [this]() {
-    if (m_git && m_git->abortMerge()) {
+    if (!m_git) {
+      return;
+    }
+    const QString name =
+        gitOperationName(m_git->repositoryState().operation).toLower();
+    if (confirmDestructive(
+            tr("Abort %1").arg(name),
+            tr("Abort the %1? The conflicts you have already resolved are "
+               "thrown away.")
+                .arg(name)) &&
+        m_git->abortCurrentOperation()) {
       refresh();
     }
   });
@@ -896,8 +906,20 @@ void SourceControlPanel::updateUIState() {
             QString(tr("%1 Conflict(s) Detected")).arg(conflicts.size()));
       }
     }
+    // Rebases, cherry-picks and the rest stop on conflicts too, and a stash
+    // pop leaves conflicts with nothing to abort.
+    const GitOperation operation = m_git->repositoryState().operation;
+    const QString operationName = gitOperationName(operation);
+    if (m_abortMergeButton) {
+      m_abortMergeButton->setVisible(operation != GitOperation::None);
+      m_abortMergeButton->setText(tr("Abort %1").arg(operationName));
+    }
     if (m_statusLabel)
-      m_statusLabel->setText(tr("Merge conflicts - resolve before continuing"));
+      m_statusLabel->setText(
+          operation == GitOperation::None
+              ? tr("Conflicts - resolve before continuing")
+              : tr("%1 conflicts - resolve before continuing")
+                    .arg(operationName));
     if (m_pullAction)
       m_pullAction->setEnabled(false);
     if (m_pushAction)

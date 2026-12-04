@@ -408,44 +408,20 @@ void MainWindow::updateCodeLensForCurrentFile() {
       }
     }
 
-    QSet<QString> authors;
-    int changeCount = 0;
-    QString latestAuthor;
-    QString latestDate;
-    qint64 latestEpoch = 0;
-
+    QList<GitBlameLineInfo> range;
     for (int ln = startLine; ln <= endLine; ++ln) {
-      auto it = blameMap.find(ln);
-      if (it != blameMap.end()) {
-        authors.insert(it->author);
-        changeCount++;
-
-        if (latestAuthor.isEmpty() || it->relativeDate < latestDate) {
-          latestAuthor = it->author;
-          latestDate = it->relativeDate;
-        }
+      const auto it = blameMap.constFind(ln);
+      if (it != blameMap.constEnd()) {
+        range.append(it.value());
       }
     }
-
-    if (authors.isEmpty())
+    const QString summary = GitIntegration::summarizeBlame(range);
+    if (summary.isEmpty())
       continue;
-
-    QString authorsText;
-    if (authors.size() <= 3) {
-      authorsText = QString("%1 author%2 (%3)")
-                        .arg(authors.size())
-                        .arg(authors.size() > 1 ? "s" : "")
-                        .arg(QStringList(authors.values()).join(", "));
-    } else {
-      QStringList authorsList = authors.values();
-      authorsText = QString("%1 authors (%2, %3, ...)")
-                        .arg(authors.size())
-                        .arg(authorsList[0], authorsList[1]);
-    }
 
     TextArea::CodeLensEntry entry;
     entry.line = i;
-    entry.text = QString("%1 | %2").arg(authorsText, latestDate);
+    entry.text = summary;
     entry.symbolName = line.left(60);
     entries.append(entry);
   }

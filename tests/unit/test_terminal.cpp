@@ -24,6 +24,10 @@ private slots:
   void initTestCase();
   void cleanupTestCase();
 
+  void testShellJobIsReportedForTypedCommands();
+  void testRunStartedFromFinishedHandlerKeepsRunning();
+  void testRunThatCannotStartReportsError_data();
+  void testRunThatCannotStartReportsError();
   void testConstruction();
   void testDestructor();
 
@@ -1646,6 +1650,75 @@ void TestTerminal::testPtyChildDoesNotInheritDescriptors() {
   QCOMPARE(fds.size(), qsizetype(4));
 }
 #endif
+#endif
+
+#ifndef Q_OS_WIN
+void TestTerminal::testShellJobIsReportedForTypedCommands() {
+  Terminal terminal;
+  QVERIFY(terminal.startShell(QDir::tempPath()));
+  // Start-up scripts run jobs of their own; those do not count.
+  QVERIFY(!terminal.hasShellJob());
+  QTest::qWait(500);
+
+  terminal.sendText("sleep 30", true);
+  QTRY_VERIFY_WITH_TIMEOUT(terminal.hasShellJob(), 10000);
+
+  terminal.interruptActiveProcess();
+  QTRY_VERIFY_WITH_TIMEOUT(!terminal.hasShellJob(), 10000);
+}
+
+void TestTerminal::testRunStartedFromFinishedHandlerKeepsRunning() {
+  // "Before launch" -> program -> "After stop" are chained this way.
+  Terminal terminal;
+  QStringList transcripts;
+  connect(&terminal, &Terminal::processFinished, &terminal, [&](int) {
+    transcripts << terminal.runTranscript();
+    if (transcripts.size() == 1) {
+      terminal.executeCommand("sh", {"-c", "sleep 0.2; echo second"},
+                              QDir::tempPath());
+    }
+  });
+
+  terminal.executeCommand("sh", {"-c", "echo first"}, QDir::tempPath());
+
+  QTRY_COMPARE_WITH_TIMEOUT(transcripts.size(), qsizetype(2), 10000);
+  QVERIFY(transcripts.at(0).contains("first"));
+  QVERIFY(transcripts.at(1).contains("second"));
+  QVERIFY(!terminal.hasActiveRunProcess());
+}
+
+void TestTerminal::testRunThatCannotStartReportsError_data() {
+  QTest::addColumn<QString>("program");
+  QTest::addColumn<QString>("directory");
+  QTest::addColumn<QString>("expected");
+  QTest::newRow("missing program")
+      << "/nonexistent/compiler" << QDir::tempPath() << "/nonexistent/compiler";
+  QTest::newRow("missing directory")
+      << "true" << "/nonexistent/directory" << "working directory";
+  QTest::newRow("no program") << QString() << QDir::tempPath() << "Failed";
+}
+
+void TestTerminal::testRunThatCannotStartReportsError() {
+  QFETCH(QString, program);
+  QFETCH(QString, directory);
+  QFETCH(QString, expected);
+  Terminal terminal;
+  QSignalSpy errors(&terminal, &Terminal::processError);
+  bool activeWhenReported = true;
+  connect(&terminal, &Terminal::processError, &terminal, [&](const QString &) {
+    activeWhenReported = terminal.hasActiveRunProcess();
+  });
+
+  terminal.executeCommand(program, {}, directory);
+
+  QTRY_COMPARE_WITH_TIMEOUT(errors.size(), qsizetype(1), 10000);
+  // Let the process object that failed be torn down.
+  QTest::qWait(50);
+  QCOMPARE(errors.size(), qsizetype(1));
+  QVERIFY(!activeWhenReported);
+  QVERIFY2(errors.first().first().toString().contains(expected),
+           qPrintable(errors.first().first().toString()));
+}
 #endif
 
 QTEST_MAIN(TestTerminal)
