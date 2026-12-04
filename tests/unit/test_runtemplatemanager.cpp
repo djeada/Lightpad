@@ -499,11 +499,27 @@ void TestRunTemplateManager::testShellSubstitutionLeavesUnknownVariables() {
                "echo ${HOME} ${file} $PATH", vars),
            QString("echo ${HOME} 'a b' $PATH"));
   QCOMPARE(PythonProjectEnvironment::substituteShellVariables(
-               "echo \"${file}\"", vars),
-           QString("echo \"\"'a b'\"\""));
+               "echo \"${file}\" ./\"${file}\"/x", vars),
+           QString("echo 'a b' ./'a b'/x"));
+  // Quotes that hold more than the variable have to stay.
+  QCOMPARE(PythonProjectEnvironment::substituteShellVariables(
+               "echo \"in ${file}\"", vars),
+           QString("echo \"in \"'a b'\"\""));
+  QCOMPARE(PythonProjectEnvironment::substituteShellVariables(
+               "echo \"a\"${file}\"b\"", vars),
+           QString("echo \"a\"'a b'\"b\""));
   QCOMPARE(PythonProjectEnvironment::substituteShellVariables("echo '${file}'",
                                                               vars),
-           QString("echo '''a b'''"));
+           QString("echo 'a b'"));
+#ifndef Q_OS_WIN
+  QCOMPARE(PythonProjectEnvironment::quoteForDisplay("-std=c11"),
+           QString("-std=c11"));
+  QCOMPARE(PythonProjectEnvironment::quoteForDisplay("cc 'a b' && ./'a'"),
+           QString("\"cc 'a b' && ./'a'\""));
+  QCOMPARE(PythonProjectEnvironment::quoteForDisplay("a;b"), QString("'a;b'"));
+  QCOMPARE(PythonProjectEnvironment::quoteForDisplay("it's $HOME"),
+           QString("'it'\\''s $HOME'"));
+#endif
   QCOMPARE(PythonProjectEnvironment::shellQuote("it's"), QString("'it'\\''s'"));
 }
 

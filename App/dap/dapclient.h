@@ -633,6 +633,8 @@ private slots:
   void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
 
 private:
+  void sendBreakpointRequest(const QString &tag, const QJsonObject &args);
+  void interruptToApplyBreakpoints();
   void sendRequest(const QString &command, const QJsonObject &arguments,
                    int seq);
   void sendResponse(int requestSeq, const QString &command, bool success,
@@ -680,6 +682,11 @@ private:
   QByteArray m_skipTail;
   bool m_parseScheduled = false;
   QMap<int, QString> m_pendingRequests;
+  // Breakpoint requests awaiting a reply, and those refused while running.
+  QHash<int, QJsonObject> m_breakpointArguments;
+  QMap<QString, QJsonObject> m_refusedBreakpoints;
+  bool m_interruptingForBreakpoints = false;
+  bool m_stepping = false;
   QSet<int> m_staleRequests;
   QSet<int> m_interactiveEvaluations;
   QSet<int> m_executingEvaluations;
@@ -694,8 +701,6 @@ private:
   QString m_adapterId;
   QJsonObject m_capabilities;
   bool m_functionBreakpointsConfigured;
-  QStringList m_deferredFunctionBreakpoints;
-  bool m_hasDeferredFunctionBreakpoints;
   bool m_dataBreakpointsSupported;
   bool m_dataBreakpointsConfigured;
   bool m_pausePending;

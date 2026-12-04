@@ -576,6 +576,10 @@ void BreakpointManager::syncDataBreakpoints() {
 }
 
 void BreakpointManager::setExceptionBreakpoints(const QStringList &filterIds) {
+  // Reloading settings sets the same filters again; adapters need not hear it.
+  if (filterIds == m_enabledExceptionFilters) {
+    return;
+  }
   m_enabledExceptionFilters = filterIds;
 
   emit exceptionBreakpointsChanged();

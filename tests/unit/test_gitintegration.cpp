@@ -13,6 +13,7 @@ class TestGitIntegration : public QObject {
   Q_OBJECT
 
 private slots:
+  void testBlameSummaryReportsNewestCommit();
   void initTestCase();
   void cleanupTestCase();
   void testInvalidRepository();
@@ -1642,6 +1643,35 @@ void TestGitIntegration::testCommitFileStatsWithRename() {
   const QList<GitCommitFileStat> stats = git.getCommitFileStats("HEAD");
   QCOMPARE(stats.size(), 1);
   QCOMPARE(stats.first().filePath, QString("new name.txt"));
+}
+
+void TestGitIntegration::testBlameSummaryReportsNewestCommit() {
+  const auto line = [](const QString &hash, const QString &author,
+                       const QString &date, const QString &age) {
+    GitBlameLineInfo info;
+    info.commitHash = hash;
+    info.author = author;
+    info.date = date;
+    info.relativeDate = age;
+    return info;
+  };
+  const GitBlameLineInfo older =
+      line("a1", "Zed", "2026-01-01T10:00:00", "11 months ago");
+  const GitBlameLineInfo newer =
+      line("b2", "Amy", "2026-11-30T10:00:00", "4 days ago");
+  const GitBlameLineInfo uncommitted = line(
+      QString(40, '0'), "Not Committed Yet", "2026-12-04T10:00:00", "just now");
+
+  QCOMPARE(GitIntegration::summarizeBlame({older, newer, uncommitted}),
+           QString("2 authors (Amy, Zed) | 4 days ago"));
+  QCOMPARE(GitIntegration::summarizeBlame({older}),
+           QString("1 author (Zed) | 11 months ago"));
+  QVERIFY(GitIntegration::summarizeBlame({uncommitted}).isEmpty());
+  // The fallback format only knows the day.
+  QCOMPARE(
+      GitIntegration::summarizeBlame({line("a1", "Zed", {}, "2025-02-01"),
+                                      line("b2", "Zed", {}, "2026-02-01")}),
+      QString("1 author (Zed) | 2026-02-01"));
 }
 
 QTEST_MAIN(TestGitIntegration)

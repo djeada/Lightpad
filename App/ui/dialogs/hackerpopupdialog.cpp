@@ -12,7 +12,6 @@ void HackerPopupDialog::applyTheme(const ThemeDefinition &theme) {
   m_themeDef = theme;
 
   const auto &c = colors();
-  int r = borderRadius();
 
   for (auto *w : findChildren<QLineEdit *>()) {
     w->setStyleSheet(QString("QLineEdit {"

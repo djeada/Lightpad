@@ -44,15 +44,6 @@ static const QMap<QString, int> s_sectionLevels = {
     {"subsection", 3},  {"subsubsection", 4}, {"paragraph", 5},
     {"subparagraph", 6}};
 
-static int lineNumberAt(const QString &text, int position) {
-  int line = 0;
-  for (int i = 0; i < position && i < text.length(); ++i) {
-    if (text[i] == '\n')
-      ++line;
-  }
-  return line;
-}
-
 static bool isInComment(const QString &line, int col) {
   for (int i = 0; i < col && i < line.length(); ++i) {
     if (line[i] == '%' && (i == 0 || line[i - 1] != '\\'))

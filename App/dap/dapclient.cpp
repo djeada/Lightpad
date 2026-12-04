@@ -41,8 +41,7 @@ int findHeaderStart(const QByteArray &buffer, int from = 0) {
 DapClient::DapClient(QObject *parent)
     : QObject(parent), m_process(nullptr), m_state(State::Disconnected),
       m_nextSeq(1), m_currentThreadId(0),
-      m_functionBreakpointsConfigured(false),
-      m_hasDeferredFunctionBreakpoints(false), m_dataBreakpointsSupported(true),
+      m_functionBreakpointsConfigured(false), m_dataBreakpointsSupported(true),
       m_dataBreakpointsConfigured(false), m_pausePending(false),
       m_isAttach(false) {}
 
@@ -292,6 +291,10 @@ void DapClient::resetSessionState() {
   m_skipHead.clear();
   m_skipTail.clear();
   m_pendingRequests.clear();
+  m_breakpointArguments.clear();
+  m_refusedBreakpoints.clear();
+  m_interruptingForBreakpoints = false;
+  m_stepping = false;
   m_staleRequests.clear();
   m_interactiveEvaluations.clear();
   m_executingEvaluations.clear();
@@ -305,8 +308,6 @@ void DapClient::resetSessionState() {
   m_processId = 0;
   m_processName.clear();
   m_functionBreakpointsConfigured = false;
-  m_deferredFunctionBreakpoints.clear();
-  m_hasDeferredFunctionBreakpoints = false;
   m_dataBreakpointsSupported = true;
   m_dataBreakpointsConfigured = false;
   m_pausePending = false;
@@ -696,19 +697,10 @@ void DapClient::setBreakpoints(const QString &sourcePath,
   args["source"] = source;
   args["breakpoints"] = bpArray;
 
-  int seq = m_nextSeq++;
-  m_pendingRequests[seq] = QString("setBreakpoints:%1").arg(sourcePath);
-  sendRequest("setBreakpoints", args, seq);
+  sendBreakpointRequest(QString("setBreakpoints:%1").arg(sourcePath), args);
 }
 
 void DapClient::setFunctionBreakpoints(const QStringList &functionNames) {
-
-  if (m_state == State::Running) {
-    m_deferredFunctionBreakpoints = functionNames;
-    m_hasDeferredFunctionBreakpoints = true;
-    LOG_DEBUG("DAP: Deferring function breakpoint sync until stopped");
-    return;
-  }
 
   if (functionNames.isEmpty() && !m_functionBreakpointsConfigured) {
     return;
@@ -724,9 +716,7 @@ void DapClient::setFunctionBreakpoints(const QStringList &functionNames) {
   QJsonObject args;
   args["breakpoints"] = bpArray;
 
-  int seq = m_nextSeq++;
-  m_pendingRequests[seq] = "setFunctionBreakpoints";
-  sendRequest("setFunctionBreakpoints", args, seq);
+  sendBreakpointRequest("setFunctionBreakpoints", args);
   m_functionBreakpointsConfigured = !functionNames.isEmpty();
 }
 
@@ -749,9 +739,7 @@ void DapClient::setDataBreakpoints(const QList<QJsonObject> &dataBreakpoints) {
   QJsonObject args;
   args["breakpoints"] = bpArray;
 
-  int seq = m_nextSeq++;
-  m_pendingRequests[seq] = "setDataBreakpoints";
-  sendRequest("setDataBreakpoints", args, seq);
+  sendBreakpointRequest("setDataBreakpoints", args);
   m_dataBreakpointsConfigured = !dataBreakpoints.isEmpty();
 }
 
@@ -763,13 +751,39 @@ void DapClient::setExceptionBreakpoints(const QStringList &filterIds) {
 
   QJsonObject args;
   args["filters"] = filters;
+  sendBreakpointRequest("setExceptionBreakpoints", args);
+}
 
-  int seq = m_nextSeq++;
-  m_pendingRequests[seq] = "setExceptionBreakpoints";
-  sendRequest("setExceptionBreakpoints", args, seq);
+void DapClient::sendBreakpointRequest(const QString &tag,
+                                      const QJsonObject &args) {
+  // This one supersedes anything refused earlier for the same thing.
+  m_refusedBreakpoints.remove(tag);
+  const int seq = m_nextSeq++;
+  m_pendingRequests[seq] = tag;
+  m_breakpointArguments.insert(seq, args);
+  sendRequest(tag.section(QLatin1Char(':'), 0, 0), args, seq);
+}
+
+void DapClient::interruptToApplyBreakpoints() {
+  // A step or a console call ends in a stop by itself, and interrupting either
+  // would change what it does; the breakpoints go in at that stop.
+  if (m_interruptingForBreakpoints || m_pauseRequested || m_stepping ||
+      m_state != State::Running || !m_executingEvaluations.isEmpty() ||
+      hasPendingInteractiveEvaluation() || m_knownThreads.isEmpty()) {
+    return;
+  }
+  m_interruptingForBreakpoints = true;
+  const int seq = m_nextSeq++;
+  m_pendingRequests[seq] = "pause";
+  sendRequest("pause",
+              QJsonObject{{"threadId", m_currentThreadId > 0
+                                           ? m_currentThreadId
+                                           : *m_knownThreads.cbegin()}},
+              seq);
 }
 
 void DapClient::continueExecution(int threadId, bool singleThread) {
+  m_stepping = false;
   clearPendingInspectionRequests();
 
   QJsonObject args;
@@ -811,6 +825,7 @@ void DapClient::pauseAllThreads() {
 }
 
 void DapClient::stepOver(int threadId, bool singleThread) {
+  m_stepping = true;
   clearPendingInspectionRequests();
 
   QJsonObject args;
@@ -824,6 +839,7 @@ void DapClient::stepOver(int threadId, bool singleThread) {
 }
 
 void DapClient::stepInto(int threadId, bool singleThread) {
+  m_stepping = true;
   clearPendingInspectionRequests();
 
   QJsonObject args;
@@ -837,6 +853,7 @@ void DapClient::stepInto(int threadId, bool singleThread) {
 }
 
 void DapClient::stepOut(int threadId, bool singleThread) {
+  m_stepping = true;
   clearPendingInspectionRequests();
 
   QJsonObject args;
@@ -1584,6 +1601,8 @@ void DapClient::handleResponse(int requestSeq, const QString &command,
   }
 
   QString pendingCommand = m_pendingRequests.take(requestSeq);
+  if (success)
+    m_breakpointArguments.remove(requestSeq);
   const auto finishEvaluation = qScopeGuard([this, requestSeq]() {
     m_executingEvaluations.remove(requestSeq);
     if (m_interactiveEvaluations.remove(requestSeq))
@@ -1596,6 +1615,16 @@ void DapClient::handleResponse(int requestSeq, const QString &command,
                       .arg(message.isEmpty() ? "Unknown error" : message));
       return;
     }
+
+    // GDB only changes breakpoints while the program is stopped.
+    if (message == QLatin1String("notStopped") &&
+        m_breakpointArguments.contains(requestSeq)) {
+      m_refusedBreakpoints.insert(pendingCommand,
+                                  m_breakpointArguments.take(requestSeq));
+      interruptToApplyBreakpoints();
+      return;
+    }
+    m_breakpointArguments.remove(requestSeq);
 
     if (command == "setDataBreakpoints") {
       if (isLikelyUnsupportedRequestMessage(message)) {
@@ -1627,17 +1656,6 @@ void DapClient::handleResponse(int requestSeq, const QString &command,
       return;
     }
 
-    if (command == "setFunctionBreakpoints") {
-      const QString lowered = message.toLower();
-      if (lowered.contains("notstopped")) {
-        LOG_WARNING(
-            QString("DAP: setFunctionBreakpoints rejected while running: "
-                    "%1")
-                .arg(message.isEmpty() ? "Unknown error" : message));
-        return;
-      }
-    }
-
     if (command == "variables") {
       if (pendingCommand.startsWith("inspectionVariables:")) {
         emit inspectionVariablesFailed(requestSeq, message);
@@ -1659,6 +1677,12 @@ void DapClient::handleResponse(int requestSeq, const QString &command,
     if (command == "threads" && (m_pausePending || m_pauseAllPending)) {
       m_pausePending = false;
       m_pauseAllPending = false;
+      // GDB lists threads only while stopped, but reported them as they
+      // started, and its pause interrupts the whole program.
+      if (!m_knownThreads.isEmpty()) {
+        pause(*m_knownThreads.cbegin());
+        return;
+      }
       emit error(QString("Pause failed: %1")
                      .arg(message.isEmpty() ? "unable to resolve active thread"
                                             : message));
@@ -1704,8 +1728,6 @@ void DapClient::handleResponse(int requestSeq, const QString &command,
   if (command == "initialize") {
     m_capabilities = bodyObj;
     m_functionBreakpointsConfigured = false;
-    m_deferredFunctionBreakpoints.clear();
-    m_hasDeferredFunctionBreakpoints = false;
     if (m_capabilities.contains("supportsDataBreakpoints")) {
       m_dataBreakpointsSupported =
           m_capabilities["supportsDataBreakpoints"].toBool();
@@ -1903,7 +1925,21 @@ void DapClient::handleEvent(const QString &event, const QJsonObject &body) {
       return;
     }
     DapStoppedEvent evt = DapStoppedEvent::fromJson(body);
+    // Our own interrupt, not asked for by the user or hit by the program.
+    const bool onlyForBreakpoints = m_interruptingForBreakpoints &&
+                                    !m_pauseRequested &&
+                                    evt.reason == DapStoppedReason::Pause;
+    m_interruptingForBreakpoints = false;
     m_pauseRequested = false;
+    m_stepping = false;
+    const auto refused = std::exchange(m_refusedBreakpoints, {});
+    for (auto it = refused.constBegin(); it != refused.constEnd(); ++it) {
+      sendBreakpointRequest(it.key(), it.value());
+    }
+    if (onlyForBreakpoints) {
+      continueExecution(evt.threadId);
+      return;
+    }
 
     for (auto it = m_pendingRequests.begin(); it != m_pendingRequests.end();) {
       if (it.value().startsWith("continue:")) {
@@ -1926,12 +1962,6 @@ void DapClient::handleEvent(const QString &event, const QJsonObject &body) {
     m_allThreadsStopped = m_allThreadsStopped || evt.allThreadsStopped;
     setState(State::Stopped);
     emit stopped(evt);
-    if (m_hasDeferredFunctionBreakpoints) {
-      const QStringList deferred = m_deferredFunctionBreakpoints;
-      m_deferredFunctionBreakpoints.clear();
-      m_hasDeferredFunctionBreakpoints = false;
-      setFunctionBreakpoints(deferred);
-    }
   } else if (event == "continued") {
     if (m_stopping || m_state == State::Terminated || m_state == State::Error) {
       return;

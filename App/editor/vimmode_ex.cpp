@@ -954,7 +954,6 @@ void VimMode::exSubstitute(const QString &argsIn, int line1, int line2,
   };
   QVector<Edit> edits;
   QSet<int> changedLines;
-  int lastLine = -1;
   int newlineCount = 0;
   int scanned = 0;
   const bool multilinePattern =
@@ -1015,7 +1014,6 @@ void VimMode::exSubstitute(const QString &argsIn, int line1, int line2,
       changedLines.insert(line);
     }
     changedLines.insert(line);
-    lastLine = line;
     m_exprLine = line;
     m_exprCol = base + s - lineStart(line);
     const QString expanded =

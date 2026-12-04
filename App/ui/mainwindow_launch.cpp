@@ -18,7 +18,6 @@ const QString kLegacyDebugTargetKey = QStringLiteral("activeDebugTarget");
 const QString kLegacyDebugTargetProjectKey =
     QStringLiteral("activeDebugTargetProject");
 const QString kPickProcess = QStringLiteral("${command:pickProcess}");
-const char *kLaunchChainName = "lightpadLaunchChain";
 
 QPair<QString, QStringList> shellInvocation(const QString &commandLine) {
 #ifdef Q_OS_WIN
@@ -44,13 +43,32 @@ void addMenuHeading(QMenu *menu, const QString &text) {
   heading->setEnabled(false);
   QFont font = heading->font();
   font.setBold(true);
-  font.setPointSizeF(font.pointSizeF() * 0.9);
+  // The menu font may be sized in pixels by the style sheet.
+  if (font.pointSizeF() > 0) {
+    font.setPointSizeF(font.pointSizeF() * 0.9);
+  } else if (font.pixelSize() > 0) {
+    font.setPixelSize(qRound(font.pixelSize() * 0.9));
+  }
   heading->setFont(font);
 }
 
 QString htmlRow(const QString &caption, const QString &value) {
   return QStringLiteral("<b>%1</b> %2")
       .arg(caption.toHtmlEscaped(), value.toHtmlEscaped());
+}
+
+// What "Before launch" and "After stop" commands see: the configuration's
+// environment plus whatever running it adds (a Python environment, say).
+QMap<QString, QString> taskEnvironment(const DebugConfiguration &config) {
+  QMap<QString, QString> environment = config.env;
+  const RunCommand command = LaunchPlanner::runCommandFor(config);
+  for (auto it = command.environment.constBegin();
+       it != command.environment.constEnd(); ++it) {
+    if (!environment.contains(it.key())) {
+      environment.insert(it.key(), it.value());
+    }
+  }
+  return environment;
 }
 
 bool usesCurrentFile(const DebugConfiguration &config) {
@@ -617,7 +635,8 @@ void MainWindow::openLaunchConfigurations(const QString &filePath,
           0, this, [this, target, mode]() { launchTarget(target, *mode); });
     }
   });
-  connect(dialog, &QObject::destroyed, this, [this]() {
+  // Not destroyed(): that also fires while ~MainWindow deletes its children.
+  connect(dialog, &QDialog::finished, this, [this]() {
     invalidateRunTargetCache();
     refreshLaunchButtons();
   });
@@ -817,29 +836,53 @@ void MainWindow::noScriptAssignedWarning() {
 
 // -------------------------------------------------------------- terminals --
 
+bool MainWindow::isTerminalBusy(Terminal *terminal) const {
+  if (!terminal) {
+    return false;
+  }
+  if (terminal->hasShellJob()) {
+    return true;
+  }
+  // The shell here only holds the terminal open for a debugged program.
+  for (const QPointer<Terminal> &debuggee : m_debugTerminals) {
+    if (debuggee.data() == terminal) {
+      return true;
+    }
+  }
+  if (!terminal->hasActiveRunProcess()) {
+    return false;
+  }
+  // A server, a saved configuration or a build that a launch is waiting for.
+  // A plain run of the current file may be replaced by the next one.
+  if (terminal == m_backendTerminal.data() ||
+      terminal == m_buildTerminal.data()) {
+    return true;
+  }
+  for (const QPointer<Terminal> &launched : m_launchTerminals) {
+    if (launched.data() == terminal) {
+      return true;
+    }
+  }
+  return false;
+}
+
 Terminal *MainWindow::launchTerminal(const QString &title,
                                      const QString &workingDirectory,
                                      bool dedicated) {
   TerminalTabWidget *tabs = ensureTerminalWidget();
   showTerminalPanel();
   if (dedicated) {
+    // Its own previous run is replaced; anything typed there since is not.
     QPointer<Terminal> &existing = m_launchTerminals[title];
-    if (!existing) {
+    if (!existing || existing->hasShellJob()) {
       existing = tabs->addNewTerminal(workingDirectory, title);
     }
     tabs->setCurrentTerminal(existing);
     return existing;
   }
 
-  // Do not take over a terminal that runs a server or a saved configuration.
   Terminal *current = tabs->currentTerminal();
-  bool busy = current && current->hasActiveRunProcess() &&
-              current == m_backendTerminal.data();
-  for (const QPointer<Terminal> &terminal : std::as_const(m_launchTerminals)) {
-    busy = busy || (current && terminal.data() == current &&
-                    current->hasActiveRunProcess());
-  }
-  if (!current || busy) {
+  if (!current || isTerminalBusy(current)) {
     current = tabs->addNewTerminal(workingDirectory, title);
     tabs->setCurrentTerminal(current);
   }
@@ -1458,7 +1501,7 @@ bool MainWindow::prepareDebugLaunch(DebugLaunchRequest *request) {
     if (!runBuildProcessWithProgress(
             tr("Before launch: %1").arg(config.preLaunchTask.trimmed()),
             QStringList{shell.first} + shell.second, workingDirectory, nullptr,
-            &error)) {
+            &error, taskEnvironment(config))) {
       showBuildFailure(tr("Before-Launch Command Failed"),
                        tr("\"%1\" did not start.").arg(request->title),
                        tr("The before-launch command has to succeed first."),
@@ -1533,11 +1576,12 @@ MainWindow::startPreparedDebugSession(const DebugConfiguration &config) {
   if (!after.isEmpty()) {
     const QString workingDirectory =
         config.cwd.isEmpty() ? m_projectRootPath : config.cwd;
+    const QMap<QString, QString> environment = taskEnvironment(config);
     auto connection = std::make_shared<QMetaObject::Connection>();
     *connection = connect(
         &DebugSessionManager::instance(),
         &DebugSessionManager::sessionTerminated, this,
-        [this, sessionId, after, workingDirectory, connection,
+        [this, sessionId, after, workingDirectory, environment, connection,
          name = config.name](const QString &terminated) {
           if (terminated != sessionId) {
             return;
@@ -1549,6 +1593,7 @@ MainWindow::startPreparedDebugSession(const DebugConfiguration &config) {
           launch.program = shell.first;
           launch.arguments = shell.second;
           launch.workingDirectory = workingDirectory;
+          launch.environment = environment;
           startTerminalLaunch(
               launchTerminal(launch.title, workingDirectory, true), launch);
         });
@@ -1558,11 +1603,10 @@ MainWindow::startPreparedDebugSession(const DebugConfiguration &config) {
 
 // ----------------------------------------------------------------- builds --
 
-bool MainWindow::runBuildProcessWithProgress(const QString &title,
-                                             const QStringList &command,
-                                             const QString &workingDirectory,
-                                             QString *output,
-                                             QString *errorMessage) {
+bool MainWindow::runBuildProcessWithProgress(
+    const QString &title, const QStringList &command,
+    const QString &workingDirectory, QString *output, QString *errorMessage,
+    const QMap<QString, QString> &environment) {
   if (output) {
     output->clear();
   }
@@ -1594,6 +1638,7 @@ bool MainWindow::runBuildProcessWithProgress(const QString &title,
 
   statusBar()->showMessage(title);
   m_buildInProgress = true;
+  m_buildTerminal = terminal;
 
   QEventLoop loop;
   int exitCode = -1;
@@ -1625,13 +1670,18 @@ bool MainWindow::runBuildProcessWithProgress(const QString &title,
   });
   timeoutTimer.start();
 
-  terminal->executeCommand(command.first(), command.mid(1), workingDirectory);
-  loop.exec();
+  terminal->executeCommand(command.first(), command.mid(1), workingDirectory,
+                           environment);
+  // A start failure can be reported before executeCommand returns.
+  if (!startFailed) {
+    loop.exec();
+  }
 
   timeoutTimer.stop();
   disconnect(finishedConnection);
   disconnect(errorConnection);
   m_buildInProgress = false;
+  m_buildTerminal.clear();
 
   const QString transcript = guard ? guard->runTranscript() : QString();
   if (output) {

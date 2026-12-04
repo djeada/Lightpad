@@ -3003,11 +3003,12 @@ bool MainWindow::reloadOpenFileFromDisk(const QString &filePath) {
       if (!area) {
         continue;
       }
-      const int cursorPos = area->textCursor().position();
-      area->setPlainText(diskText);
-      QTextCursor cursor = area->textCursor();
-      cursor.setPosition(qMin(cursorPos, area->toPlainText().length()));
-      area->setTextCursor(cursor);
+      if (previewOnly) {
+        area->setPlainText(diskText);
+      } else {
+        // Ctrl+Z brings back what the reload replaced.
+        replaceEditorContentsKeepingUndo(area, diskText);
+      }
       area->document()->setModified(false);
       area->removeIconUnsaved();
       if (previewOnly) {
@@ -3190,7 +3191,6 @@ void MainWindow::formatCurrentDocument() {
   }
 
   ensureProjectRootForPath(filePath);
-  showTerminalPanel();
 
   if (m_formatProcessFinishedConnection) {
     disconnect(m_formatProcessFinishedConnection);
@@ -3245,10 +3245,31 @@ void MainWindow::formatCurrentDocument() {
     executionState->stage = FormatExecutionState::Stage::PreFormat;
   }
 
+  // A terminal of its own when the current one is running something: format
+  // must not stop a program to print its output there.
+  showTerminalPanel();
+  Terminal *current = ensureTerminalWidget()->currentTerminal();
+  Terminal *terminal =
+      current && !current->hasActiveRunProcess() && !isTerminalBusy(current)
+          ? current
+          : launchTerminal(tr("Format"), workingDirectory, true);
+  if (!terminal) {
+    return;
+  }
+  delete terminal->findChild<QObject *>(QLatin1String(kLaunchChainName),
+                                        Qt::FindDirectChildrenOnly);
+  // Another launch taking over this terminal deletes the context, which
+  // drops the connections below.
+  auto *context = new QObject(terminal);
+  context->setObjectName(QLatin1String(kLaunchChainName));
+  QPointer<Terminal> formatTerminal(terminal);
+  QPointer<QObject> formatContext(context);
+
   QPointer<TextArea> targetTextArea = textArea;
   QSharedPointer<std::function<void()>> finalizeExecution =
       QSharedPointer<std::function<void()>>::create();
-  *finalizeExecution = [this, filePath, targetTextArea, executionState]() {
+  *finalizeExecution = [this, filePath, targetTextArea, executionState,
+                        formatContext]() {
     if (m_formatProcessFinishedConnection) {
       disconnect(m_formatProcessFinishedConnection);
       m_formatProcessFinishedConnection = {};
@@ -3269,58 +3290,48 @@ void MainWindow::formatCurrentDocument() {
               .arg(executionState->formatterExitCode));
     }
 
+    if (formatContext) {
+      formatContext->deleteLater();
+    }
     if (!targetTextArea || !executionState->formatterRan) {
       return;
     }
 
-    bool readOk = false;
-    FileOpenGuard::TextFormat format;
-    const QString newContent =
-        FileOpenGuard::readTextCapped(filePath, 0, nullptr, &readOk, &format);
-    if (readOk) {
-      m_fileFormats.insert(QDir::cleanPath(filePath), format);
-
-      if (targetTextArea->toPlainText() != newContent) {
-        int cursorPos = targetTextArea->textCursor().position();
-
-        targetTextArea->setPlainText(newContent);
-        targetTextArea->document()->setModified(false);
-
-        QTextCursor cursor = targetTextArea->textCursor();
-        cursor.setPosition(
-            qMin(cursorPos, targetTextArea->toPlainText().length()));
-        targetTextArea->setTextCursor(cursor);
-      }
-    } else {
-      LOG_WARNING(
-          QString("Failed to reload file after formatting: %1").arg(filePath));
+    // Text typed while the formatter ran must not be replaced silently.
+    if (!targetTextArea->changesUnsaved()) {
+      reloadOpenFileFromDisk(filePath);
+    } else if (checkExternalModification(filePath)) {
+      handleExternalModification(filePath, true);
     }
   };
 
   QSharedPointer<std::function<void()>> runCurrentStage =
       QSharedPointer<std::function<void()>>::create();
-  *runCurrentStage = [this, runCurrentStage, executionState, preFormatCommand,
-                      command, postFormatCommand, workingDirectory, customEnv,
+  *runCurrentStage = [formatTerminal, executionState, preFormatCommand, command,
+                      postFormatCommand, workingDirectory, customEnv,
                       shellProgramAndArgs]() {
+    if (!formatTerminal) {
+      return;
+    }
     switch (executionState->stage) {
     case FormatExecutionState::Stage::PreFormat: {
       executionState->activeStageName = "pre-format command";
       QPair<QString, QStringList> shellCommand =
           shellProgramAndArgs(preFormatCommand);
-      terminalWidget->executeCommand(shellCommand.first, shellCommand.second,
+      formatTerminal->executeCommand(shellCommand.first, shellCommand.second,
                                      workingDirectory, customEnv);
       return;
     }
     case FormatExecutionState::Stage::Formatter:
       executionState->activeStageName = "formatter";
-      terminalWidget->executeCommand(command.first, command.second,
+      formatTerminal->executeCommand(command.first, command.second,
                                      workingDirectory, customEnv);
       return;
     case FormatExecutionState::Stage::PostFormat: {
       executionState->activeStageName = "post-format command";
       QPair<QString, QStringList> shellCommand =
           shellProgramAndArgs(postFormatCommand);
-      terminalWidget->executeCommand(shellCommand.first, shellCommand.second,
+      formatTerminal->executeCommand(shellCommand.first, shellCommand.second,
                                      workingDirectory, customEnv);
       return;
     }
@@ -3328,7 +3339,7 @@ void MainWindow::formatCurrentDocument() {
   };
 
   m_formatProcessFinishedConnection = connect(
-      terminalWidget, &TerminalTabWidget::processFinished, this,
+      terminal, &Terminal::processFinished, context,
       [this, executionState, postFormatCommand, runCurrentStage,
        finalizeExecution](int exitCode) {
         if (executionState->stage == FormatExecutionState::Stage::PreFormat) {
@@ -3375,7 +3386,7 @@ void MainWindow::formatCurrentDocument() {
       });
 
   m_formatProcessErrorConnection = connect(
-      terminalWidget, &TerminalTabWidget::errorOccurred, this,
+      terminal, &Terminal::processError, context,
       [this, executionState, finalizeExecution](const QString &errorMessage) {
         ThemedMessageBox::warning(
             this, "Format Document",

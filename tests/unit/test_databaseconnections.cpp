@@ -17,6 +17,7 @@ private slots:
   void testUrlEncodingAndOptions();
   void testMysqlAndDriverSchemes();
   void testSqlServerForms();
+  void testBracedAndLiteralValues();
   void testSqliteForms();
   void testKeyValueStrings();
   void testRejectsUnknownText();
@@ -91,6 +92,13 @@ void TestDatabaseConnections::testUrlEncodingAndOptions() {
 
 void TestDatabaseConnections::testMysqlAndDriverSchemes() {
   DbConnectionUrl::Parsed parsed;
+  // An unencoded '#' in a password is not the start of a fragment.
+  QVERIFY(DbConnectionUrl::parse("mysql://u:pa#ss@h:3307/db#note", &parsed));
+  QCOMPARE(parsed.password, QString("pa#ss"));
+  QCOMPARE(parsed.profile.host, QString("h"));
+  QCOMPARE(parsed.profile.port, 3307);
+  QCOMPARE(parsed.profile.database, QString("db"));
+
   QVERIFY(DbConnectionUrl::parse(
       "mysql+pymysql://admin:pw@rds.example.com:3307/sales?ssl-mode=REQUIRED",
       &parsed));
@@ -144,6 +152,41 @@ void TestDatabaseConnections::testSqlServerForms() {
   QCOMPARE(parsed.profile.user, QString("admin"));
   QCOMPARE(parsed.password, QString("a;b"));
   QVERIFY(!parsed.profile.trustServerCertificate);
+}
+
+void TestDatabaseConnections::testBracedAndLiteralValues() {
+  DbConnectionUrl::Parsed parsed;
+  // ODBC braces quote a value; "}}" inside them is a literal "}".
+  QVERIFY(DbConnectionUrl::parse(
+      "Driver={ODBC Driver 18 for SQL Server};Server=h,1444;Database=d;"
+      "Uid=sa;Pwd={p;w}}d};",
+      &parsed));
+  QCOMPARE(parsed.profile.engine, DbEngine::SqlServer);
+  QCOMPARE(parsed.profile.port, 1444);
+  QCOMPARE(parsed.password, QString("p;w}d"));
+
+  QVERIFY(DbConnectionUrl::parse(
+      "jdbc:sqlserver://h;databaseName=d;user=sa;password={a;b@c#d}", &parsed));
+  QCOMPARE(parsed.profile.host, QString("h"));
+  QCOMPARE(parsed.profile.database, QString("d"));
+  QCOMPARE(parsed.password, QString("a;b@c#d"));
+
+  QVERIFY(DbConnectionUrl::parse(
+      "sqlserver://acme.database.windows.net;database=d;password=x@y",
+      &parsed));
+  QCOMPARE(parsed.profile.host, QString("acme.database.windows.net"));
+  QCOMPARE(parsed.password, QString("x@y"));
+  QVERIFY(!parsed.profile.trustServerCertificate);
+
+  // libpq separates pairs with spaces, so ';' belongs to the value.
+  QVERIFY(
+      DbConnectionUrl::parse("host=h dbname=d user=u password=p;q", &parsed));
+  QCOMPARE(parsed.profile.engine, DbEngine::PostgreSql);
+  QCOMPARE(parsed.profile.host, QString("h"));
+  QCOMPARE(parsed.password, QString("p;q"));
+
+  QVERIFY(DbConnectionUrl::parse("host=h password='a\\\\b\\'c'", &parsed));
+  QCOMPARE(parsed.password, QString("a\\b'c"));
 }
 
 void TestDatabaseConnections::testSqliteForms() {

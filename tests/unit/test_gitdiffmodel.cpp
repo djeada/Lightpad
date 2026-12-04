@@ -132,7 +132,7 @@ void TestGitDiffModel::testParseLineNumbers() {
                        "+added\n"
                        " tail\n";
 
-  const GitHunk &hunk = parseUnifiedDiff(diff).hunks.first();
+  const GitHunk hunk = parseUnifiedDiff(diff).hunks.first();
   QCOMPARE(hunk.lines.at(0).oldLine, 10);
   QCOMPARE(hunk.lines.at(0).newLine, 10);
   QCOMPARE(hunk.lines.at(1).oldLine, 11);
@@ -256,7 +256,7 @@ void TestGitDiffModel::testHunkCounts() {
                        "+D\n"
                        " e\n";
 
-  const GitHunk &hunk = parseUnifiedDiff(diff).hunks.first();
+  const GitHunk hunk = parseUnifiedDiff(diff).hunks.first();
   QCOMPARE(hunk.additions(), 3);
   QCOMPARE(hunk.deletions(), 2);
   QCOMPARE(hunk.changedLineCount(), 5);

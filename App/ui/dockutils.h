@@ -54,7 +54,7 @@ inline void configureToolPanelDock(QDockWidget *dock) {
   expandButton->setAccessibleName(QObject::tr("Expand panel"));
   expandButton->setAutoRaise(true);
   expandButton->setStyleSheet("QToolButton { min-width: 72px; max-width: "
-                              "16777215px; padding: 0 8px; font-size: 12px; }");
+                              "16777000px; padding: 0 8px; font-size: 12px; }");
   layout->addWidget(expandButton);
   QObject::connect(expandButton, &QToolButton::clicked, dock, [dock]() {
     if (dock->isFloating()) {

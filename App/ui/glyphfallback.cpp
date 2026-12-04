@@ -19,7 +19,8 @@ QImage drawGlyph(uint codePoint, const QFont &font) {
   QPainter painter(&image);
   painter.setFont(font);
   painter.setPen(Qt::black);
-  const QString text = QString::fromUcs4(&codePoint, 1);
+  const char32_t character = codePoint;
+  const QString text = QString::fromUcs4(&character, 1);
   painter.drawText(QRect(0, 0, 40, 40), Qt::AlignCenter, text);
   return image;
 }
@@ -63,7 +64,7 @@ QString GlyphFallback::sanitize(const QString &text) {
   }
 
   const QList<uint> ucs4 = text.toUcs4();
-  QList<uint> kept;
+  QList<char32_t> kept;
   kept.reserve(ucs4.size());
   bool removedLast = false;
   for (uint cp : ucs4) {

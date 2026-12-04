@@ -179,24 +179,6 @@ static int expandedPositionForTabs(const QString &text, int position,
   return expandedPosition;
 }
 
-static int numberOfDigits(int x) {
-
-  if (x == 0)
-    return 1;
-
-  int count = 0;
-
-  if (x < 0)
-    x *= -1;
-
-  while (x > 0) {
-    x /= 10;
-    count++;
-  }
-
-  return count;
-}
-
 static bool isBacktabKey(const QKeyEvent *event) {
   return event->key() == Qt::Key_Backtab ||
          (event->key() == Qt::Key_Tab &&

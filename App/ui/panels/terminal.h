@@ -55,6 +55,8 @@ public:
 
   bool isRunning() const;
   bool hasActiveRunProcess() const;
+  // Something started from the shell prompt (a server, an editor) is running.
+  bool hasShellJob() const;
   bool canInterruptActiveProcess() const;
   bool interruptActiveProcess();
   qint64 runProcessId() const;
@@ -276,6 +278,9 @@ private:
   bool m_ansiStrikeOut;
   bool m_ansiHidden;
   bool m_alternateScreenActive;
+  // A line has been sent to the current shell, so a job in it is the user's
+  // and not part of its start-up scripts.
+  bool m_shellUsed = false;
   int m_terminalColumns;
   int m_terminalRows;
 
