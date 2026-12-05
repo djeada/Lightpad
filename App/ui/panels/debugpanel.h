@@ -187,6 +187,11 @@ private:
   void requestAggregatePreviews(const QList<DapVariable> &variables,
                                 QTreeWidgetItem *parentItem);
   static QString previewForVariables(const QList<DapVariable> &variables);
+  bool canSetVariable(const QTreeWidgetItem *item) const;
+  // Asks for a new value and sends it to the debugger.
+  void editVariableValue(const QTreeWidgetItem *item);
+  // Reads variables and watches again after the program's data changed.
+  void refreshAfterChange();
   bool hasLocalsFallbackCommand() const;
   void requestLocalsFallback(int scopeVariablesReference);
   void populateLocalsFromGdbEvaluate(int scopeVariablesReference,

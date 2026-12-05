@@ -184,6 +184,11 @@ bar to open it in a full-size window, then **Restore** to return it to the works
   formatter preserves quoted strings and leaves incomplete adapter output
   unchanged. Text previews are limited to 65,536 characters.
 
+To change a value while paused, select it in **Variables** and press `F2` (or
+choose **Set Value…**). Console assignments and calls such as `x = 5` or
+`items.append(5)` work too; the variables and watches are read again afterwards.
+Whether a particular value can be changed is up to the debugger.
+
 The filter searches loaded names, values, and types without fetching the whole
 object. **Add to Watches** follows an expression while stepping. Variable trees
 remember expanded paths across steps, and full values remain available in

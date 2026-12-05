@@ -248,7 +248,12 @@ QString inlineValueText(const DapVariable &var) {
   if (match.hasMatch()) {
     return match.captured(1).section(QLatin1Char('.'), -1);
   }
-  return DebugValueFormatter::summary(var.value, 96);
+  // NumPy wraps long arrays over lines; the one-line hint need not show that.
+  return DebugValueFormatter::summary(
+      var.value.startsWith(QLatin1String("array("))
+          ? QString(var.value).remove(QLatin1String("\\n")).simplified()
+          : var.value,
+      96);
 }
 
 QList<QPair<QString, QString>> parseInfoLocalsOutput(const QString &raw) {
@@ -1309,6 +1314,12 @@ void DebugPanel::setupVariables() {
   m_variablesTree->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(m_variablesTree, &QTreeWidget::customContextMenuRequested, this,
           &DebugPanel::showVariablesContextMenu);
+  auto *setValue = new QAction(tr("Set Value…"), m_variablesTree);
+  setValue->setShortcut(QKeySequence(Qt::Key_F2));
+  setValue->setShortcutContext(Qt::WidgetShortcut);
+  m_variablesTree->addAction(setValue);
+  connect(setValue, &QAction::triggered, this,
+          [this]() { editVariableValue(m_variablesTree->currentItem()); });
 
   m_variablesTree->header()->setStretchLastSection(false);
   m_variablesTree->header()->setHighlightSections(false);
@@ -1827,6 +1838,9 @@ void DebugPanel::showVariablesContextMenu(const QPoint &pos) {
   if (supportsNativeBuffers() && !expression.isEmpty() &&
       DebugValueFormatter::canViewBuffer(item->text(2), memoryReference))
     inspectArray = menu.addAction(tr("View as Array / Buffer…"));
+  QAction *setValue = menu.addAction(tr("Set Value…"));
+  setValue->setShortcut(QKeySequence(Qt::Key_F2));
+  setValue->setEnabled(canSetVariable(item));
   menu.addSeparator();
 
   QAction *copyName = menu.addAction(tr("Copy Name"));
@@ -1873,6 +1887,8 @@ void DebugPanel::showVariablesContextMenu(const QPoint &pos) {
 
   if (chosen == inspect) {
     inspectVariableItem(item);
+  } else if (chosen == setValue) {
+    editVariableValue(item);
   } else if (inspectArray && chosen == inspectArray) {
     inspectVariableItem(item, false, true);
   } else if (chosen == copyName) {
@@ -1895,6 +1911,55 @@ void DebugPanel::showVariablesContextMenu(const QPoint &pos) {
   } else if (viewMemory && chosen == viewMemory) {
     showMemoryViewer(memoryReference, name);
   }
+}
+
+bool DebugPanel::canSetVariable(const QTreeWidgetItem *item) const {
+  // Scope rows have no parent; the rest need the reference they came from.
+  return item && item->parent() && m_dapClient &&
+         m_dapClient->state() == DapClient::State::Stopped &&
+         m_dapClient->capabilities().value("supportsSetVariable").toBool() &&
+         item->data(0, Qt::UserRole + 3).toInt() > 0;
+}
+
+void DebugPanel::editVariableValue(const QTreeWidgetItem *item) {
+  if (!canSetVariable(item)) {
+    return;
+  }
+  const QString name = item->text(0);
+  const int reference = item->data(0, Qt::UserRole + 3).toInt();
+  const int frameId = m_currentFrameId;
+  const DapClient *client = m_dapClient;
+  // Short one-line values are worth editing; long previews are retyped.
+  QString current = item->data(0, Qt::UserRole + 4).toString();
+  if (current.size() > 200 || current.contains(QLatin1Char('\n'))) {
+    current.clear();
+  }
+
+  QInputDialog dialog(this);
+  dialog.setWindowTitle(tr("Set Value"));
+  dialog.setLabelText(tr("New value for %1:").arg(name));
+  dialog.setTextValue(current);
+  dialog.setMinimumWidth(420);
+  if (dialog.exec() != QDialog::Accepted) {
+    return;
+  }
+  const QString value = dialog.textValue().trimmed();
+  // The program or the selected process can change while the dialog is open.
+  if (value.isEmpty() || !m_dapClient || client != m_dapClient ||
+      frameId != m_currentFrameId ||
+      m_dapClient->state() != DapClient::State::Stopped) {
+    return;
+  }
+  m_dapClient->setVariable(reference, name, value);
+}
+
+void DebugPanel::refreshAfterChange() {
+  if (!m_dapClient || m_dapClient->state() != DapClient::State::Stopped ||
+      m_stepInProgress || m_currentFrameId < 0) {
+    return;
+  }
+  m_dapClient->getScopes(m_currentFrameId);
+  WatchManager::instance().evaluateAll(m_currentFrameId);
 }
 
 void DebugPanel::inspectVariableItem(QTreeWidgetItem *item, bool watch,
@@ -2457,6 +2522,10 @@ void DebugPanel::setDapClient(DapClient *client) {
             &DebugPanel::onScopesReceived);
     connect(m_dapClient, &DapClient::variablesReceived, this,
             &DebugPanel::onVariablesReceived);
+    connect(m_dapClient, &DapClient::variableSet, this,
+            [this](const QString &, const QString &, const QString &) {
+              refreshAfterChange();
+            });
     connect(m_dapClient, &DapClient::variablesFailed, this,
             [this](int reference, const QString &message) {
               m_pendingVariableRequests.remove(reference);
@@ -4423,6 +4492,12 @@ void DebugPanel::onEvaluateResult(int requestSeq,
               ? tr("Expandable value — see the value inspector")
               : formatted;
   appendConsoleLine(line, palette().color(QPalette::Text), true);
+  // Assignments and calls can change what the other views show.
+  static const QRegularExpression changes(
+      QStringLiteral(R"(\(|\+\+|--|<<=|>>=|(^|[^=!<>])=($|[^=])|^\s*set\s)"));
+  if (changes.match(displayExpression).hasMatch()) {
+    refreshAfterChange();
+  }
 }
 
 void DebugPanel::onEvaluateError(int requestSeq, const QString &expression,

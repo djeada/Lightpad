@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QHeaderView>
 #include <QHostAddress>
+#include <QInputDialog>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
@@ -216,6 +217,7 @@ private slots:
   void testFailedLaunchRecoversControls_data();
   void testFailedLaunchRecoversControls();
   void testGdbStyleRequestsWhileRunning();
+  void testVariableValuesCanBeChanged();
   void testGdbConfiguredLaunchSupportsStepping();
   void testProgramIoButtonFollowsSelectedClient();
   void testDebugToolbarCollapsesToIconsWhenNarrow();
@@ -1796,6 +1798,73 @@ void TestDap::testGdbStyleRequestsWhileRunning() {
   client.pause();
   QTRY_COMPARE(stopped.count(), 1);
   QCOMPARE(errors.count(), 0);
+  client.stop(true);
+}
+
+void TestDap::testVariableValuesCanBeChanged() {
+  QTemporaryDir dir;
+  const QString tracePath = dir.filePath("trace.jsonl");
+  DapClient client;
+  DebugPanel panel;
+  panel.setDapClient(&client);
+  QVERIFY(client.start(fakeAdapterPath(),
+                       {"--stop-on-launch", "--trace", tracePath}));
+  QTRY_COMPARE(client.state(), DapClient::State::Ready);
+  client.launch(QJsonObject{{"program", "/tmp/app"}});
+
+  auto *tree = panel.findChild<QTreeWidget *>("debugVariablesTree");
+  QTRY_VERIFY(tree->topLevelItemCount() > 0 &&
+              tree->topLevelItem(0)->childCount() > 0);
+  const auto requests = [&tracePath](const QString &command) {
+    QList<QJsonObject> found;
+    QFile trace(tracePath);
+    if (!trace.open(QIODevice::ReadOnly))
+      return found;
+    for (const QByteArray &line : trace.readAll().split('\n')) {
+      const QJsonObject message = QJsonDocument::fromJson(line).object();
+      if (message["command"].toString() == command)
+        found << message["arguments"].toObject();
+    }
+    return found;
+  };
+
+  QTreeWidgetItem *row = tree->topLevelItem(0)->child(0);
+  const QString name = row->text(0);
+  tree->setCurrentItem(row);
+  QTimer::singleShot(200, this, []() {
+    if (auto *dialog =
+            qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+      dialog->setTextValue("42");
+      dialog->accept();
+    }
+  });
+  const int reads = requests("scopes").size();
+  QAction *setValue = nullptr;
+  for (QAction *action : tree->actions()) {
+    if (action->shortcut() == QKeySequence(Qt::Key_F2))
+      setValue = action;
+  }
+  QVERIFY(setValue);
+  setValue->trigger();
+  QTRY_COMPARE(requests("setVariable").size(), 1);
+  const QJsonObject sent = requests("setVariable").first();
+  QCOMPARE(sent["name"].toString(), name);
+  QCOMPARE(sent["value"].toString(), QString("42"));
+  QVERIFY(sent["variablesReference"].toInt() > 0);
+  // The views are read again afterwards.
+  QTRY_COMPARE(requests("scopes").size(), reads + 1);
+
+  // So are they after a console statement, but not after just looking.
+  auto *input = panel.findChild<QLineEdit *>("debugConsoleInput");
+  auto *output = panel.findChild<QPlainTextEdit *>("debugConsoleOutput");
+  input->setText("a == b");
+  input->returnPressed();
+  QTRY_VERIFY(output->toPlainText().contains("a == b ="));
+  QTest::qWait(100);
+  QCOMPARE(requests("scopes").size(), reads + 1);
+  input->setText("a = 5");
+  input->returnPressed();
+  QTRY_COMPARE(requests("scopes").size(), reads + 2);
   client.stop(true);
 }
 
