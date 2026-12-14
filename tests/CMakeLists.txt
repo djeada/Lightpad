@@ -2696,6 +2696,31 @@ target_compile_definitions(test_imageviewer PRIVATE QT_DEPRECATED_WARNINGS)
 
 add_test(NAME ImageViewerTests COMMAND test_imageviewer)
 
+# CsvViewer test executable
+add_executable(test_csvviewer
+    unit/test_csvviewer.cpp
+    ${CMAKE_SOURCE_DIR}/App/ui/viewers/csvdocument.cpp
+    ${CMAKE_SOURCE_DIR}/App/ui/viewers/csvmodel.cpp
+    ${CMAKE_SOURCE_DIR}/App/ui/viewers/csvviewer.cpp
+)
+
+target_include_directories(test_csvviewer PRIVATE
+    ${CMAKE_SOURCE_DIR}/App
+    ${CMAKE_SOURCE_DIR}/App/ui/viewers
+)
+
+target_link_libraries(test_csvviewer
+    PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Test
+)
+
+target_compile_definitions(test_csvviewer PRIVATE QT_DEPRECATED_WARNINGS)
+
+add_test(NAME CsvViewerTests COMMAND test_csvviewer)
+
 # MarkdownTools test executable
 add_executable(test_markdowntools
     unit/test_markdowntools.cpp
@@ -3609,6 +3634,7 @@ set(TEST_TARGETS
     test_spliteditorcontainer
     test_gitblamewidget
     test_imageviewer
+    test_csvviewer
     test_markdowntools
     test_recoverystore
     test_documentrecovery

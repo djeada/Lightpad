@@ -25,6 +25,7 @@ Lightpad is a Qt 6-based code editor with a modern UI, built-in language tooling
 - Project-aware Cargo, Go package, and npm runs, with Rust/Go checks and Node.js language tooling
 - FastAPI/Flask backend detection, shared Python environments, project database discovery, and pytest endpoint debugging
 - Database workbench: SQLite, SQL Server, PostgreSQL and MySQL/MariaDB (also inside Docker containers) with connection templates for local and cloud databases, pasted connection URLs, project `.env`/compose detection, multiple connections, schema browser, result grids, exports, column insights and schema-aware SQL completion
+- CSV and TSV table viewer with sorting, row filter, wrapped text and a row details pane
 - Image viewer and optional PDF viewer (Qt6Pdf)
 
 ## Supported languages (built-in syntax plugins)

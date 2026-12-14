@@ -132,6 +132,7 @@
 #include "panels/testpanel.h"
 #include "popup.h"
 #include "ui_mainwindow.h"
+#include "viewers/csvviewer.h"
 #include "viewers/imageviewer.h"
 #include "widgets/hacker/hackerscanlineoverlay.h"
 #include "widgets/notificationwidget.h"
