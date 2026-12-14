@@ -474,6 +474,13 @@ private:
   enum class FileOpenChoice { Cancel, Preview, Whole };
   FileOpenChoice confirmLargeOrBinaryOpen(const QString &filePath);
 
+  // Opens .csv/.tsv in the table viewer; false when the file is not handled
+  // there (another extension, "edit as text", or a binary preview).
+  bool openCsvViewer(LightpadTabWidget *tabWidget, const QString &filePath,
+                     FileOpenChoice choice);
+  void openCsvAsText(const QString &filePath);
+  bool m_openCsvAsText = false;
+
   QSet<QString> m_previewOnlyFiles;
   QHash<QString, FileOpenGuard::TextFormat> m_fileFormats;
   void ensureDebugPanel();

@@ -325,6 +325,9 @@ set(project_headers
     ui/uistylehelper.h
     ui/glyphfallback.h
     ui/uimetrics.h
+    ui/viewers/csvdocument.h
+    ui/viewers/csvmodel.h
+    ui/viewers/csvviewer.h
     ui/viewers/imageviewer.h
     markdown/markdowntools.h
     markdown/markdownpreviewpanel.h
@@ -633,6 +636,9 @@ set(project_sources
     theme/themepresets.cpp
     ui/uistylehelper.cpp
     ui/glyphfallback.cpp
+    ui/viewers/csvdocument.cpp
+    ui/viewers/csvmodel.cpp
+    ui/viewers/csvviewer.cpp
     ui/viewers/imageviewer.cpp
     markdown/markdowntools.cpp
     markdown/markdownpreviewpanel.cpp

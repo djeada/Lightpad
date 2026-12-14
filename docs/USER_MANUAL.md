@@ -347,6 +347,36 @@ A preview holds only part of the file, so it opens read-only and **saving it is
 refused** — writing the buffer back would discard everything after the preview.
 Autosave skips previews for the same reason.
 
+### CSV and TSV Files
+
+`.csv` and `.tsv` files open as a table instead of text. The viewer is
+read-only; **Edit as text** (top right) reopens the file in the editor.
+
+- **Header row** — Lightpad guesses whether the first record is column names
+  (a numeric column under a text first cell, or a row of distinct short labels)
+  and shows the guess in **First row is header**. Tick or untick it to
+  override; your choice is kept when you change the delimiter.
+- **Delimiter** — comma, semicolon, tab or pipe, detected from the first rows.
+  Pick one from the list to force it; **Auto-detect** goes back to the guess.
+- **Sort** — click a column header; a second click reverses, a third restores
+  file order. Columns that hold only numbers sort by value, not as text. Row
+  numbers stay attached to their rows, so they always match the file.
+- **Filter** — the box matches text in any column, ignoring case. The first
+  match is selected, and the status line shows how many rows remain.
+- **Wrap text** — shows long cells over several lines (tables up to 20,000
+  rows). **Row details** shows the selected row in full, one field per
+  paragraph; it opens by itself when a cell in the first 200 rows is longer than 100
+  characters.
+- **Copy** — `Ctrl+C` copies the selected cells as tab-separated text, quoting
+  any cell that contains a tab, newline or quote, so it pastes into a
+  spreadsheet.
+
+Quoted fields may hold delimiters, line breaks and doubled quotes, and both
+LF and CRLF line endings work. Text that is not valid UTF-8 is read as Latin-1,
+which the status line says. Files of 8 MB or more ask first, as for any large
+file; **Preview** shows the rows in the first 2 MB, and the status line says the
+file continues. A table shows at most 1,000,000 rows.
+
 ### Line Numbers
 
 Line numbers are displayed by default. Toggle them in:

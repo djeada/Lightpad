@@ -1934,6 +1934,10 @@ void MainWindow::openFileAndAddToNewTab(QString filePath, bool reuseAnyGroup) {
     m_previewOnlyFiles.remove(filePath);
   }
 
+  if (openCsvViewer(tabWidget, filePath, choice)) {
+    return;
+  }
+
 #ifdef HAVE_PDF_SUPPORT
 
   if (PdfViewer::isSupportedPdfFormat(extension)) {
@@ -1988,6 +1992,45 @@ void MainWindow::openFileAndAddToNewTab(QString filePath, bool reuseAnyGroup) {
   if (!m_restoringSession) {
     saveSettings();
   }
+}
+
+bool MainWindow::openCsvViewer(LightpadTabWidget *tabWidget,
+                               const QString &filePath, FileOpenChoice choice) {
+  if (m_openCsvAsText ||
+      !CsvViewer::isSupportedCsvFormat(QFileInfo(filePath).suffix())) {
+    return false;
+  }
+  const bool preview = choice == FileOpenChoice::Preview;
+  if (preview && FileOpenGuard::assess(filePath).looksBinary) {
+    return false;
+  }
+
+  auto *viewer = new CsvViewer(this);
+  if (!viewer->loadFile(filePath,
+                        preview ? FileOpenGuard::PreviewBytes : 0)) {
+    ThemedMessageBox::warning(
+        this, tr("CSV Viewer"),
+        tr("Cannot open file: %1").arg(viewer->lastError()));
+    delete viewer;
+    return true;
+  }
+  // The viewer is read-only; "Edit as text" is the way back to the editor.
+  // Defer it so the viewer is not destroyed inside its own button handler.
+  connect(viewer, &CsvViewer::editAsTextRequested, this,
+          [this](const QString &path) {
+            QMetaObject::invokeMethod(
+                this, [this, path]() { openCsvAsText(path); },
+                Qt::QueuedConnection);
+          });
+  tabWidget->addViewerTab(viewer, filePath, m_projectRootPath);
+  return true;
+}
+
+void MainWindow::openCsvAsText(const QString &filePath) {
+  closeTabPage(filePath);
+  m_openCsvAsText = true;
+  openFileAndAddToNewTab(filePath);
+  m_openCsvAsText = false;
 }
 
 void MainWindow::closeTabPage(QString filePath) {
