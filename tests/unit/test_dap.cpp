@@ -3416,6 +3416,14 @@ void TestDap::testInspectorWithRealDebugpy() {
 }
 
 namespace {
+// Start GDB the way the app does, including its start-up commands.
+QStringList gdbArguments() {
+  return DebugAdapterRegistry::instance()
+      .adapter("cppdbg-gdb")
+      ->config()
+      .arguments;
+}
+
 bool waitForDebugSignal(QSignalSpy &spy, int count = 1, int timeout = 15000) {
   QElapsedTimer timer;
   timer.start();
@@ -3518,8 +3526,7 @@ struct NativeCollectionRun {
     QSignalSpy ready(&client, &DapClient::initialized);
     QSignalSpy initialized(&client, &DapClient::adapterInitialized);
     QSignalSpy stopped(&client, &DapClient::stopped);
-    if (!client.start(QStandardPaths::findExecutable("gdb"),
-                      {"--interpreter=dap"}) ||
+    if (!client.start(QStandardPaths::findExecutable("gdb"), gdbArguments()) ||
         !waitForDebugSignal(ready) || !waitForDebugSignal(initialized)) {
       error = "GDB failed to initialize";
       return false;
@@ -3913,8 +3920,7 @@ struct StringSortRun {
     QSignalSpy ready(&client, &DapClient::initialized);
     QSignalSpy initialized(&client, &DapClient::adapterInitialized);
     QSignalSpy stopped(&client, &DapClient::stopped);
-    if (!client.start(QStandardPaths::findExecutable("gdb"),
-                      {"--interpreter=dap"}) ||
+    if (!client.start(QStandardPaths::findExecutable("gdb"), gdbArguments()) ||
         !waitForDebugSignal(ready) || !waitForDebugSignal(initialized)) {
       error = "Could not initialize GDB";
       return false;
@@ -4526,7 +4532,7 @@ void TestDap::testOpenGLCppObjectsAndMatrices() {
   QSignalSpy adapterReady(&client, &DapClient::adapterInitialized);
   QSignalSpy stopped(&client, &DapClient::stopped);
   QSignalSpy exited(&client, &DapClient::exited);
-  QVERIFY(client.start(gdb, {"--interpreter=dap"}));
+  QVERIFY(client.start(gdb, gdbArguments()));
   QVERIFY(waitForDebugSignal(ready));
   QVERIFY(waitForDebugSignal(adapterReady));
   DapSourceBreakpoint breakpoint;
@@ -5286,7 +5292,7 @@ void TestDap::testCppThreadSelection() {
   QSignalSpy configured(&client, &DapClient::adapterInitialized);
   QSignalSpy stopped(&client, &DapClient::stopped);
   QSignalSpy exited(&client, &DapClient::exited);
-  QVERIFY(client.start("gdb", {"--interpreter=dap"}));
+  QVERIFY(client.start("gdb", gdbArguments()));
   QVERIFY(waitForDebugSignal(ready));
   QVERIFY(waitForDebugSignal(configured));
   DapSourceBreakpoint breakpoint;

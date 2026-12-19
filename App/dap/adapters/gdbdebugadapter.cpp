@@ -235,13 +235,36 @@ public:
   }
 
 private:
+  // The std::map and std::set printers in GCC 15.2 declare num_children(slf)
+  // but use self, so GDB fails to list any scope that holds such a container.
+  // Without the method, GDB counts the children itself. The printers load with
+  // libstdc++, which is why this runs on events and not once at startup.
+  static QString printerWorkaroundCommand() {
+    static const QString script = QStringLiteral(R"(import gdb, sys
+def lightpad_fix_printers(event):
+    printers = sys.modules.get('libstdcxx.v6.printers')
+    for name in ('StdMapPrinter', 'StdSetPrinter'):
+        printer = getattr(printers, name, None)
+        method = getattr(printer, '__dict__', {}).get('num_children')
+        code = getattr(method, '__code__', None)
+        if code and 'self' in code.co_names:
+            del printer.num_children
+gdb.events.new_objfile.connect(lightpad_fix_printers)
+gdb.events.stop.connect(lightpad_fix_printers)
+)");
+    QString escaped = script;
+    escaped.replace('\n', QLatin1String("\\n"));
+    return QStringLiteral("python exec(\"%1\")").arg(escaped);
+  }
+
   static DebugAdapterConfig createBaseConfig() {
     DebugAdapterConfig cfg;
     cfg.id = "cppdbg-gdb";
     cfg.name = "C/C++ (GDB)";
     cfg.type = "cppdbg";
     cfg.program = findSystemGdb();
-    cfg.arguments = QStringList() << "--interpreter=dap";
+    cfg.arguments = QStringList() << "--interpreter=dap" << "-iex"
+                                  << printerWorkaroundCommand();
     cfg.languages = QStringList()
                     << "cpp" << "c" << "fortran" << "rust" << "go" << "asm";
     cfg.extensions = QStringList() << ".cpp" << ".cxx" << ".cc" << ".c" << ".h"
