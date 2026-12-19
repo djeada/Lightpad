@@ -2,8 +2,9 @@
 
 #include "mainwindow.h"
 
-#include "../completion/completionproviderregistry.h"
+#include "../completion/completionengine.h"
 #include "../completion/providers/sqlcompletionprovider.h"
+#include "../core/editor/documenttext.h"
 #include "../core/lightpadtabwidget.h"
 #include "../core/textarea.h"
 #include "../database/databasemanager.h"
@@ -372,9 +373,12 @@ void MainWindow::newSqlQuery() {
 
 void MainWindow::registerSqlCompletion() {
   auto provider = std::make_shared<SqlCompletionProvider>();
-  provider->setDocumentTextProvider([this](const QString &) -> QString {
-    TextArea *textArea = getCurrentTextArea();
-    return textArea ? textArea->toPlainText() : QString();
-  });
-  CompletionProviderRegistry::instance().registerProvider(provider);
+  provider->setDocumentTextProvider(
+      [window = QPointer<MainWindow>(this)](const QString &uri) {
+        auto *area = window ? window->getCurrentTextArea() : nullptr;
+        return area && area->getDocumentUri() == uri
+                   ? documentText(area->document())
+                   : QString();
+      });
+  m_completionEngine->localProviders().registerProvider(provider);
 }

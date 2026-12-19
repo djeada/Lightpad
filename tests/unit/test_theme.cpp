@@ -66,6 +66,7 @@ private slots:
   void testStyleHelperSelectionTextIsReadable();
   void testThemeEngineKeepsAuthoredSourceTheme();
   void testContrastEnsureReachesTarget();
+  void testOverlayColorsAreTranslucent();
 };
 
 void TestTheme::testDefaultConstructor() {
@@ -515,6 +516,20 @@ void TestTheme::testContrastEnsureReachesTarget() {
   QCOMPARE(ColorContrast::bestOf(QColor("#0969da"),
                                  {QColor("#0969da"), QColor("#ffffff")}),
            QColor("#ffffff"));
+}
+
+void TestTheme::testOverlayColorsAreTranslucent() {
+  ThemeEngine &engine = ThemeEngine::instance();
+  for (const QString &name : engine.availableThemes()) {
+    const ThemeColors c = engine.themeByName(name).colors;
+    for (const QColor &overlay : {c.editorFindMatch, c.editorFindMatchActive,
+                                  c.editorBracketMatch, c.accentGlow}) {
+      // Colours written with the alpha last come out as another, mostly
+      // opaque colour.
+      QVERIFY2(overlay.alpha() > 0 && overlay.alpha() < 0xb0,
+               qPrintable(name + ' ' + overlay.name(QColor::HexArgb)));
+    }
+  }
 }
 
 QTEST_MAIN(TestTheme)

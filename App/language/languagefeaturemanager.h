@@ -14,10 +14,10 @@ struct DiagnosticsServerConfig {
   QString languageId;
   QString command;
   QStringList arguments;
-  QStringList environmentVariables;
+  QStringList environmentVariables{};
   bool enabled = true;
-  QJsonObject settings;
-  QJsonObject initializationOptions;
+  QJsonObject settings{};
+  QJsonObject initializationOptions{};
 };
 
 enum class ServerHealthStatus { Unknown, Starting, Running, Error, Stopped };

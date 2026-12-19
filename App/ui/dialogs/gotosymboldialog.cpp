@@ -363,7 +363,3 @@ QString GoToSymbolDialog::symbolKindName(LspSymbolKind kind) const {
     return tr("Symbol");
   }
 }
-
-void GoToSymbolDialog::applyTheme(const Theme &theme) {
-  StyledPopupDialog::applyTheme(theme);
-}

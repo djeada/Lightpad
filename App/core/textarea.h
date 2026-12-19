@@ -12,16 +12,15 @@
 
 #include "../editor/vimmode.h"
 #include "../lsp/lspclient.h"
+#include "editor/codefolding.h"
+#include "editor/multicursor.h"
 
 class MainWindow;
 class QSyntaxHighlighter;
-class QCompleter;
 class QMimeData;
 class CompletionEngine;
 class CompletionWidget;
 class LineNumberArea;
-class MultiCursorHandler;
-class CodeFoldingManager;
 class GitIntegration;
 struct GitBlameLineInfo;
 struct CompletionItem;
@@ -32,6 +31,7 @@ class TextArea : public QPlainTextEdit {
 
   Q_OBJECT
 
+  friend class TestMainWindow;
   friend class LineNumberArea;
 
 public:
@@ -39,7 +39,6 @@ public:
   static constexpr int kMaxFontSize = 72;
 
   TextArea(QWidget *parent = nullptr);
-  TextArea(const TextAreaSettings &settings, QWidget *parent = nullptr);
   void lineNumberAreaPaintEvent(QPaintEvent *event);
 
   void setSearchPattern(const QRegularExpression &pattern);
@@ -51,6 +50,8 @@ public:
   void setFontSize(int size);
   void setFont(QFont font);
   void setPlainText(const QString &text);
+  void setFilePreview(const QByteArray &bytes, bool truncated = false);
+  bool isFilePreview() const { return m_filePreview; }
   void setMainWindow(MainWindow *window);
   void setTabWidth(int width);
   void removeIconUnsaved();
@@ -61,9 +62,6 @@ public:
   void loadSettings(const TextAreaSettings settings);
   void applyTheme(const Theme &theme);
   void applySelectionPalette(const Theme &theme);
-
-  void setCompleter(QCompleter *completer);
-  QCompleter *completer() const;
 
   void setCompletionEngine(CompletionEngine *engine);
   CompletionEngine *completionEngine() const;
@@ -185,59 +183,55 @@ protected:
   void insertFromMimeData(const QMimeData *source) override;
 
 private:
-  MainWindow *mainWindow;
+  MainWindow *mainWindow = nullptr;
   LineNumberArea *lineNumberArea;
-  QColor highlightColor;
-  QColor lineNumberAreaPenColor;
-  QColor defaultPenColor;
-  QColor backgroundColor;
-  QString bufferText;
+  QColor highlightColor = QColor(Qt::green).darker(250);
+  QColor lineNumberAreaPenColor = QColor(Qt::gray).lighter(150);
+  QColor defaultPenColor = QColor(Qt::white);
+  QColor backgroundColor = QColor(Qt::gray).darker(200);
   QString highlightLang;
   QFont mainFont;
-  QSyntaxHighlighter *syntaxHighlighter;
-  QCompleter *m_completer;
-  CompletionEngine *m_completionEngine;
-  CompletionWidget *m_completionWidget;
-  QString m_languageId;
+  QSyntaxHighlighter *syntaxHighlighter = nullptr;
+  bool m_filePreview = false;
+  CompletionEngine *m_completionEngine = nullptr;
+  CompletionWidget *m_completionWidget = nullptr;
+  QString m_languageId = "plaintext";
   bool m_updatingLineNumberLayout = false;
   int m_lineNumberMarginWidth = -1;
   QString searchWord;
-  bool autoIndent;
+  bool autoIndent = true;
   int m_tabWidth = 4;
-  bool showLineNumberArea;
-  bool lineHighlighted;
-  bool matchingBracketsHighlighted;
-  int prevWordCount;
+  bool showLineNumberArea = true;
+  bool lineHighlighted = true;
+  bool matchingBracketsHighlighted = true;
 
   static QIcon s_unsavedIcon;
   static bool s_iconsInitialized;
   static void initializeIconCache();
 
-  MultiCursorHandler *m_multiCursor;
+  MultiCursorHandler m_multiCursor;
 
-  CodeFoldingManager *m_codeFolding;
+  CodeFoldingManager m_codeFolding;
 
-  bool m_columnSelectionActive;
+  bool m_columnSelectionActive = false;
   QPoint m_columnSelectionStart;
   QPoint m_columnSelectionEnd;
 
-  bool m_showWhitespace;
+  bool m_showWhitespace = false;
 
-  bool m_showIndentGuides;
+  bool m_showIndentGuides = false;
 
-  VimMode *m_vimMode;
+  VimMode *m_vimMode = nullptr;
 
-  QList<QPair<int, int>> m_gitDiffLines;
   QMap<int, QString> m_gitBlameLines;
 
   QMap<int, QString> m_inlineBlameData;
-  bool m_inlineBlameEnabled;
-  int m_lastInlineBlameLine;
+  bool m_inlineBlameEnabled = false;
 
   QList<CodeLensEntry> m_codeLensEntries;
-  bool m_codeLensEnabled;
+  bool m_codeLensEnabled = false;
 
-  int m_debugExecutionLine;
+  int m_debugExecutionLine = 0;
   QString m_debugInlineFile;
   int m_debugInlineStopLine = 0;
   int m_debugInlineFirstLine = 0;
@@ -257,14 +251,11 @@ private:
   bool handleAutoPairKey(QKeyEvent *event);
   bool handleAutoPairBackspace(QKeyEvent *event);
   void closeParentheses(QString startStr, QString endStr);
-  void drawCurrentLineHighlight();
   void clearLineHighlight();
   void updateRowColDisplay();
-  void drawMatchingBrackets();
   void updateExtraSelections();
   void updateCursorPositionChangedCallbacks();
   void scheduleExtraSelectionsRefresh();
-  void insertCompletion(const QString &completion);
   void insertCompletionItem(const CompletionItem &item);
   QString textUnderCursor() const;
   void showCompletionPopup();

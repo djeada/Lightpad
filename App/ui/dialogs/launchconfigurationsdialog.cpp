@@ -1480,10 +1480,8 @@ void LaunchConfigurationsDialog::rebuildAdapterOptions() {
     m_adapterOptionsLayout->addRow(option.label, field);
     m_adapterOptionEdits.insert(option.key, edit);
   }
-  if (m_hasSemanticStyles) {
-    for (QLineEdit *edit : std::as_const(m_adapterOptionEdits)) {
-      edit->setStyleSheet(m_semanticStyles.lineEdit);
-    }
+  for (QLineEdit *edit : std::as_const(m_adapterOptionEdits)) {
+    edit->setStyleSheet(m_semanticStyles.lineEdit);
   }
 }
 

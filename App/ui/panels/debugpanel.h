@@ -149,9 +149,8 @@ private:
   void rebuildExceptionBreakpointMenu();
   QJsonArray currentExceptionBreakpointFilters() const;
   int activeThreadId() const;
-  void updateCallStack(int threadId);
-  void populateScopeVariables(QTreeWidgetItem *scopeItem,
-                              int variablesReference);
+  void resetVariablesTree();
+  void forgetVariableChildren(QTreeWidgetItem *parent);
   void refreshBreakpointList();
   void appendConsoleLine(const QString &text, const QColor &color,
                          bool bold = false);
@@ -209,7 +208,6 @@ private:
   QColor consoleMutedColor() const;
   QColor consoleInfoColor() const;
 
-  QString formatVariable(const DapVariable &var) const;
   QIcon variableIcon(const DapVariable &var) const;
 
   QPointer<DapClient> m_dapClient;
@@ -264,7 +262,6 @@ private:
   QList<DapStackFrame> m_stackFrames;
   QSet<int> m_pendingScopeVariableLoads;
   QSet<int> m_pendingVariableRequests;
-  bool m_programmaticVariablesExpand;
 
   bool m_variablesNameColumnUserSized;
   bool m_variablesNameColumnAutofitting;

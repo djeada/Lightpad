@@ -8,7 +8,7 @@
 #include <QPixmap>
 
 namespace WorkspaceIcons {
-enum class Glyph { Run, Debug, Tests, Format, Search };
+enum class Glyph { Run, Debug, Tests, Format, Search, NewFile, NewFolder };
 
 inline QIcon icon(Glyph glyph, const QColor &color, int size = 16) {
   const qreal ratio = qGuiApp ? qGuiApp->devicePixelRatio() : 1.0;
@@ -28,6 +28,33 @@ inline QIcon icon(Glyph glyph, const QColor &color, int size = 16) {
     path.lineTo(5, 13);
     path.closeSubpath();
     painter.fillPath(path, color);
+    break;
+  }
+  case Glyph::NewFile: {
+    QPainterPath page;
+    page.moveTo(12.5, 7);
+    page.lineTo(12.5, 5.5);
+    page.lineTo(9, 2);
+    page.lineTo(3.5, 2);
+    page.lineTo(3.5, 14);
+    page.lineTo(7.5, 14);
+    painter.drawPath(page);
+    painter.drawLine(QPointF(12, 9.5), QPointF(12, 14.5));
+    painter.drawLine(QPointF(9.5, 12), QPointF(14.5, 12));
+    break;
+  }
+  case Glyph::NewFolder: {
+    QPainterPath folder;
+    folder.moveTo(14, 7.5);
+    folder.lineTo(14, 5);
+    folder.lineTo(8, 5);
+    folder.lineTo(6.5, 3);
+    folder.lineTo(2, 3);
+    folder.lineTo(2, 13);
+    folder.lineTo(7.5, 13);
+    painter.drawPath(folder);
+    painter.drawLine(QPointF(12, 9.5), QPointF(12, 14.5));
+    painter.drawLine(QPointF(9.5, 12), QPointF(14.5, 12));
     break;
   }
   case Glyph::Debug:

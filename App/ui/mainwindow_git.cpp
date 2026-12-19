@@ -223,21 +223,12 @@ void MainWindow::openReadOnlyTab(const QString &content, const QString &title,
   if (!tabWidget)
     return;
 
-  int newIndex = tabWidget->addTab(new LightpadPage(tabWidget), title);
-  tabWidget->setCurrentIndex(newIndex);
-
-  auto *page = tabWidget->getPage(newIndex);
-  if (page) {
-    auto *textArea = page->getTextArea();
-    if (textArea) {
-      textArea->setMainWindow(this);
-      textArea->setPlainText(content);
-      textArea->setReadOnly(true);
-
-      if (!originalFilePath.isEmpty()) {
-        applyHighlightForFile(originalFilePath);
-      }
-    }
+  tabWidget->addNewTab(title);
+  if (auto *area = getCurrentTextArea()) {
+    area->setReadOnly(true);
+    area->setPlainText(content);
+    if (!originalFilePath.isEmpty())
+      applyHighlightForFile(originalFilePath);
   }
 }
 

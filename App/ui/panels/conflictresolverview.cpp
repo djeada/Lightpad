@@ -1,4 +1,5 @@
 #include "conflictresolverview.h"
+#include "../../core/editor/documenttext.h"
 #include "../../git/gitintegration.h"
 #include "../../theme/colorcontrast.h"
 #include "../gitui.h"
@@ -654,7 +655,7 @@ QWidget *ConflictResolverView::buildConflictCard(const ConflictRegion &region,
     connect(useIt, &QPushButton::clicked, this, [this, id, editor]() {
       m_editing.insert(id, false);
       applyChoice(id, ConflictChoice::Custom,
-                  editor->toPlainText().split(QLatin1Char('\n')));
+                  documentText(editor->document()).split(QLatin1Char('\n')));
     });
     editActions->addWidget(useIt);
 

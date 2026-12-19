@@ -13,84 +13,105 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 
-CTestDiscoveryAdapter::CTestDiscoveryAdapter(QObject *parent)
-    : ITestDiscoveryAdapter(parent) {}
+ProcessDiscoveryAdapter::~ProcessDiscoveryAdapter() {
+  ProcessDiscoveryAdapter::cancel();
+}
 
-CTestDiscoveryAdapter::~CTestDiscoveryAdapter() { cancel(); }
+QProcess *ProcessDiscoveryAdapter::prepare(const QString &workDir) {
+  cancel();
+  if (workDir.isEmpty() || !QDir(workDir).exists()) {
+    emit discoveryError(tr("Directory does not exist: %1").arg(workDir));
+    return nullptr;
+  }
+  m_process = new QProcess(this);
+  m_process->setWorkingDirectory(workDir);
+  connect(m_process, &QProcess::finished, this,
+          &ProcessDiscoveryAdapter::onProcessFinished);
+  connect(m_process, &QProcess::errorOccurred, this,
+          [this](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) {
+              fail(m_process->errorString());
+            }
+          });
+  return m_process;
+}
 
-void CTestDiscoveryAdapter::discover(const QString &buildDir) {
+void ProcessDiscoveryAdapter::run(const QString &program,
+                                  const QStringList &arguments) {
+  m_process->start(program, arguments);
+}
+
+void ProcessDiscoveryAdapter::cancel() {
+  QProcess *process = std::exchange(m_process, nullptr);
+  if (!process) {
+    return;
+  }
+  process->disconnect(this);
+  if (process->state() != QProcess::NotRunning) {
+    process->kill();
+    process->waitForFinished(3000);
+  }
+  // This can run from inside one of the process's own signals.
+  process->deleteLater();
+}
+
+void ProcessDiscoveryAdapter::fail(const QString &message) {
+  cancel();
+  emit discoveryError(message);
+}
+
+QString ProcessDiscoveryAdapter::failureText(const QString &output,
+                                             const QString &errors) const {
+  Q_UNUSED(output)
+  return errors.trimmed();
+}
+
+void ProcessDiscoveryAdapter::onProcessFinished(int exitCode,
+                                                QProcess::ExitStatus status) {
+  const QString output = QString::fromUtf8(m_process->readAllStandardOutput());
+  const QString errors = QString::fromUtf8(m_process->readAllStandardError());
+  const QString workDir = m_process->workingDirectory();
+  const bool failed = status != QProcess::NormalExit || !accepts(exitCode);
   cancel();
 
-  if (buildDir.isEmpty() || !QDir(buildDir).exists()) {
-    emit discoveryError(tr("Build directory does not exist: %1").arg(buildDir));
+  if ((failed || output.trimmed().isEmpty()) && retry(workDir)) {
     return;
   }
-
-  m_process = new QProcess(this);
-  m_process->setWorkingDirectory(buildDir);
-
-  connect(m_process,
-          QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-          &CTestDiscoveryAdapter::onProcessFinished);
-
-  m_usingJson = true;
-  reportStartFailure(m_process);
-  m_process->start("ctest", {"--show-only=json-v1"});
-}
-
-void CTestDiscoveryAdapter::cancel() {
-  if (m_process)
-    m_process->disconnect(this);
-  if (m_process && m_process->state() != QProcess::NotRunning) {
-    m_process->kill();
-    m_process->waitForFinished(3000);
-  }
-  disposeProcess(m_process);
-}
-
-void CTestDiscoveryAdapter::onProcessFinished(int exitCode,
-                                              QProcess::ExitStatus status) {
-  if (!m_process)
-    return;
-
-  QByteArray stdoutData = m_process->readAllStandardOutput();
-  QByteArray stderrData = m_process->readAllStandardError();
-  QString workDir = m_process->workingDirectory();
-
-  if (m_usingJson && (exitCode != 0 || status != QProcess::NormalExit ||
-                      stdoutData.trimmed().isEmpty())) {
-
-    m_usingJson = false;
-    disposeProcess(m_process);
-    m_process = new QProcess(this);
-    m_process->setWorkingDirectory(workDir);
-    connect(m_process,
-            QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            &CTestDiscoveryAdapter::onProcessFinished);
-    reportStartFailure(m_process);
-    m_process->start("ctest", {"-N"});
+  if (failed) {
+    const QString reason = failureText(output, errors);
+    emit discoveryError(
+        reason.isEmpty()
+            ? tr("%1 exited with code %2").arg(toolName()).arg(exitCode)
+            : reason);
     return;
   }
-
-  disposeProcess(m_process);
-
-  if (exitCode != 0 || status != QProcess::NormalExit) {
-    QString err = QString::fromUtf8(stderrData).trimmed();
-    if (err.isEmpty())
-      err = tr("ctest exited with code %1").arg(exitCode);
-    emit discoveryError(err);
-    return;
-  }
-
-  QList<DiscoveredTest> tests;
-  if (m_usingJson) {
-    tests = parseJsonOutput(stdoutData);
-  } else {
-    tests = parseDashNOutput(QString::fromUtf8(stdoutData));
-  }
-
-  LOG_INFO(QString("CTest discovery found %1 tests").arg(tests.size()));
+  const QList<DiscoveredTest> tests = parse(output, workDir);
+  LOG_INFO(
+      QString("%1 discovery found %2 tests").arg(toolName()).arg(tests.size()));
   emit discoveryFinished(tests);
+}
+
+void CTestDiscoveryAdapter::discover(const QString &buildDir) {
+  if (prepare(buildDir)) {
+    m_usingJson = true;
+    run("ctest", {"--show-only=json-v1"});
+  }
+}
+
+// CMake before 3.14 cannot list tests as JSON.
+bool CTestDiscoveryAdapter::retry(const QString &workDir) {
+  if (!m_usingJson || !prepare(workDir)) {
+    return false;
+  }
+  m_usingJson = false;
+  run("ctest", {"-N"});
+  return true;
+}
+
+QList<DiscoveredTest> CTestDiscoveryAdapter::parse(const QString &output,
+                                                   const QString &) const {
+  return m_usingJson ? parseJsonOutput(output.toUtf8())
+                     : parseDashNOutput(output);
 }
 
 QList<DiscoveredTest>
@@ -155,71 +176,21 @@ CTestDiscoveryAdapter::parseDashNOutput(const QString &output) {
   return results;
 }
 
-GTestDiscoveryAdapter::GTestDiscoveryAdapter(QObject *parent)
-    : ITestDiscoveryAdapter(parent) {}
-
-GTestDiscoveryAdapter::~GTestDiscoveryAdapter() { cancel(); }
-
 void GTestDiscoveryAdapter::discover(const QString &buildDir) {
-  cancel();
-
   if (m_executablePath.isEmpty()) {
-    emit discoveryError(tr("No GoogleTest executable path set"));
-    return;
+    fail(tr("No GoogleTest executable path set"));
+  } else if (prepare(buildDir)) {
+    run(m_executablePath, {"--gtest_list_tests"});
   }
-
-  if (!QDir(buildDir).exists()) {
-    emit discoveryError(tr("Build directory does not exist: %1").arg(buildDir));
-    return;
-  }
-
-  m_process = new QProcess(this);
-  m_process->setWorkingDirectory(buildDir);
-
-  connect(m_process,
-          QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-          &GTestDiscoveryAdapter::onProcessFinished);
-
-  reportStartFailure(m_process);
-  m_process->start(m_executablePath, {"--gtest_list_tests"});
 }
 
-void GTestDiscoveryAdapter::cancel() {
-  if (m_process)
-    m_process->disconnect(this);
-  if (m_process && m_process->state() != QProcess::NotRunning) {
-    m_process->kill();
-    m_process->waitForFinished(3000);
-  }
-  disposeProcess(m_process);
+QList<DiscoveredTest> GTestDiscoveryAdapter::parse(const QString &output,
+                                                   const QString &) const {
+  return parseListTestsOutput(output);
 }
 
 void GTestDiscoveryAdapter::setExecutablePath(const QString &path) {
   m_executablePath = path;
-}
-
-void GTestDiscoveryAdapter::onProcessFinished(int exitCode,
-                                              QProcess::ExitStatus status) {
-  if (!m_process)
-    return;
-
-  QByteArray stdoutData = m_process->readAllStandardOutput();
-  QByteArray stderrData = m_process->readAllStandardError();
-
-  disposeProcess(m_process);
-
-  if (exitCode != 0 || status != QProcess::NormalExit) {
-    QString err = QString::fromUtf8(stderrData).trimmed();
-    if (err.isEmpty())
-      err = tr("GoogleTest executable exited with code %1").arg(exitCode);
-    emit discoveryError(err);
-    return;
-  }
-
-  QList<DiscoveredTest> tests =
-      parseListTestsOutput(QString::fromUtf8(stdoutData));
-  LOG_INFO(QString("GTest discovery found %1 tests").arg(tests.size()));
-  emit discoveryFinished(tests);
 }
 
 QList<DiscoveredTest>
@@ -266,27 +237,11 @@ QString GTestDiscoveryAdapter::buildGTestFilter(const QStringList &testNames) {
   return testNames.join(':');
 }
 
-PytestDiscoveryAdapter::PytestDiscoveryAdapter(QObject *parent)
-    : ITestDiscoveryAdapter(parent) {}
-
-PytestDiscoveryAdapter::~PytestDiscoveryAdapter() { cancel(); }
-
 void PytestDiscoveryAdapter::discover(const QString &workDir) {
-  cancel();
-
-  if (workDir.isEmpty() || !QDir(workDir).exists()) {
-    emit discoveryError(tr("Directory does not exist: %1").arg(workDir));
+  QProcess *process = prepare(workDir);
+  if (!process) {
     return;
   }
-
-  m_process = new QProcess(this);
-  m_process->setWorkingDirectory(workDir);
-
-  connect(m_process,
-          QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-          &PytestDiscoveryAdapter::onProcessFinished);
-
-  reportStartFailure(m_process);
   const QString workspace =
       m_workspaceFolder.isEmpty() ? workDir : m_workspaceFolder;
   const auto backend = PythonBackendProject::discover(workspace);
@@ -319,49 +274,25 @@ void PytestDiscoveryAdapter::discover(const QString &workDir) {
   m_reporterDirectory = std::make_unique<QTemporaryDir>();
   PytestIntegration::install(*m_reporterDirectory, environment, arguments,
                              program);
-  m_process->setProcessEnvironment(environment);
-  m_process->start(program, arguments);
+  process->setProcessEnvironment(environment);
+  run(program, arguments);
 }
 
-void PytestDiscoveryAdapter::cancel() {
-  if (m_process)
-    m_process->disconnect(this);
-  if (m_process && m_process->state() != QProcess::NotRunning) {
-    m_process->kill();
-    m_process->waitForFinished(3000);
+// pytest reports broken test files on its standard output.
+QString PytestDiscoveryAdapter::failureText(const QString &output,
+                                            const QString &errors) const {
+  QStringList parts;
+  for (const QString &line : output.split('\n')) {
+    if (PytestIntegration::record(line).isEmpty()) {
+      parts << line;
+    }
   }
-  disposeProcess(m_process);
+  return (parts.join('\n').trimmed() + '\n' + errors.trimmed()).trimmed();
 }
 
-void PytestDiscoveryAdapter::onProcessFinished(int exitCode,
-                                               QProcess::ExitStatus status) {
-  if (!m_process)
-    return;
-
-  QByteArray stdoutData = m_process->readAllStandardOutput();
-  QByteArray stderrData = m_process->readAllStandardError();
-
-  disposeProcess(m_process);
-
-  if (status != QProcess::NormalExit || (exitCode != 0 && exitCode != 5)) {
-    QString err = QString::fromUtf8(stderrData).trimmed();
-    QStringList outputLines;
-    for (const QString &line : QString::fromUtf8(stdoutData).split('\n'))
-      if (PytestIntegration::record(line).isEmpty())
-        outputLines << line;
-    const QString output = outputLines.join('\n').trimmed();
-    if (!output.isEmpty())
-      err = output + (err.isEmpty() ? QString() : '\n' + err);
-    if (err.isEmpty())
-      err = tr("pytest exited with code %1").arg(exitCode);
-    emit discoveryError(err);
-    return;
-  }
-
-  QList<DiscoveredTest> tests =
-      parseCollectOutput(QString::fromUtf8(stdoutData));
-  LOG_INFO(QString("pytest discovery found %1 tests").arg(tests.size()));
-  emit discoveryFinished(tests);
+QList<DiscoveredTest> PytestDiscoveryAdapter::parse(const QString &output,
+                                                    const QString &) const {
+  return parseCollectOutput(output);
 }
 
 QList<DiscoveredTest>
@@ -415,61 +346,15 @@ PytestDiscoveryAdapter::parseCollectOutput(const QString &output) {
   return structured.isEmpty() ? results : structured;
 }
 
-GoTestDiscoveryAdapter::GoTestDiscoveryAdapter(QObject *parent)
-    : ITestDiscoveryAdapter(parent) {}
-
-GoTestDiscoveryAdapter::~GoTestDiscoveryAdapter() { cancel(); }
-
 void GoTestDiscoveryAdapter::discover(const QString &workDir) {
-  cancel();
-
-  if (workDir.isEmpty() || !QDir(workDir).exists()) {
-    emit discoveryError(tr("Directory does not exist: %1").arg(workDir));
-    return;
+  if (prepare(workDir)) {
+    run("go", {"test", "-list", ".*", "./..."});
   }
-
-  m_process = new QProcess(this);
-  m_process->setWorkingDirectory(workDir);
-
-  connect(m_process,
-          QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-          &GoTestDiscoveryAdapter::onProcessFinished);
-
-  reportStartFailure(m_process);
-  m_process->start("go", {"test", "-list", ".*", "./..."});
 }
 
-void GoTestDiscoveryAdapter::cancel() {
-  if (m_process)
-    m_process->disconnect(this);
-  if (m_process && m_process->state() != QProcess::NotRunning) {
-    m_process->kill();
-    m_process->waitForFinished(3000);
-  }
-  disposeProcess(m_process);
-}
-
-void GoTestDiscoveryAdapter::onProcessFinished(int exitCode,
-                                               QProcess::ExitStatus status) {
-  if (!m_process)
-    return;
-
-  QByteArray stdoutData = m_process->readAllStandardOutput();
-  QByteArray stderrData = m_process->readAllStandardError();
-
-  disposeProcess(m_process);
-
-  if (exitCode != 0 || status != QProcess::NormalExit) {
-    QString err = QString::fromUtf8(stderrData).trimmed();
-    if (err.isEmpty())
-      err = tr("go test exited with code %1").arg(exitCode);
-    emit discoveryError(err);
-    return;
-  }
-
-  QList<DiscoveredTest> tests = parseListOutput(QString::fromUtf8(stdoutData));
-  LOG_INFO(QString("Go test discovery found %1 tests").arg(tests.size()));
-  emit discoveryFinished(tests);
+QList<DiscoveredTest> GoTestDiscoveryAdapter::parse(const QString &output,
+                                                    const QString &) const {
+  return parseListOutput(output);
 }
 
 QList<DiscoveredTest>
@@ -502,64 +387,20 @@ GoTestDiscoveryAdapter::parseListOutput(const QString &output) {
   return results;
 }
 
-CargoTestDiscoveryAdapter::CargoTestDiscoveryAdapter(QObject *parent)
-    : ITestDiscoveryAdapter(parent) {}
-
-CargoTestDiscoveryAdapter::~CargoTestDiscoveryAdapter() { cancel(); }
-
 void CargoTestDiscoveryAdapter::discover(const QString &workDir) {
-  cancel();
-
-  if (workDir.isEmpty() || !QDir(workDir).exists()) {
-    emit discoveryError(tr("Directory does not exist: %1").arg(workDir));
-    return;
+  if (prepare(workDir)) {
+    run("cargo", {"test", "--", "--list"});
   }
-
-  m_process = new QProcess(this);
-  m_process->setWorkingDirectory(workDir);
-
-  connect(m_process,
-          QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-          &CargoTestDiscoveryAdapter::onProcessFinished);
-
-  reportStartFailure(m_process);
-  m_process->start("cargo", {"test", "--", "--list"});
 }
 
-void CargoTestDiscoveryAdapter::cancel() {
-  if (m_process)
-    m_process->disconnect(this);
-  if (m_process && m_process->state() != QProcess::NotRunning) {
-    m_process->kill();
-    m_process->waitForFinished(3000);
+QList<DiscoveredTest>
+CargoTestDiscoveryAdapter::parse(const QString &output,
+                                 const QString &workDir) const {
+  QList<DiscoveredTest> tests = parseListOutput(output);
+  for (DiscoveredTest &test : tests) {
+    TestSource::rustDefinition(workDir, test.id, &test.filePath, &test.line);
   }
-  disposeProcess(m_process);
-}
-
-void CargoTestDiscoveryAdapter::onProcessFinished(int exitCode,
-                                                  QProcess::ExitStatus status) {
-  if (!m_process)
-    return;
-
-  QByteArray stdoutData = m_process->readAllStandardOutput();
-  QByteArray stderrData = m_process->readAllStandardError();
-  const QString workspace = m_process->workingDirectory();
-
-  disposeProcess(m_process);
-
-  if (exitCode != 0 || status != QProcess::NormalExit) {
-    QString err = QString::fromUtf8(stderrData).trimmed();
-    if (err.isEmpty())
-      err = tr("cargo test exited with code %1").arg(exitCode);
-    emit discoveryError(err);
-    return;
-  }
-
-  QList<DiscoveredTest> tests = parseListOutput(QString::fromUtf8(stdoutData));
-  for (auto &test : tests)
-    TestSource::rustDefinition(workspace, test.id, &test.filePath, &test.line);
-  LOG_INFO(QString("Cargo test discovery found %1 tests").arg(tests.size()));
-  emit discoveryFinished(tests);
+  return tests;
 }
 
 QList<DiscoveredTest>
@@ -595,72 +436,26 @@ CargoTestDiscoveryAdapter::parseListOutput(const QString &output) {
   return results;
 }
 
-JestDiscoveryAdapter::JestDiscoveryAdapter(QObject *parent)
-    : ITestDiscoveryAdapter(parent) {}
-
-JestDiscoveryAdapter::~JestDiscoveryAdapter() { cancel(); }
-
 void JestDiscoveryAdapter::discover(const QString &workDir) {
-  cancel();
-
-  if (workDir.isEmpty() || !QDir(workDir).exists()) {
-    emit discoveryError(tr("Directory does not exist: %1").arg(workDir));
+  if (!prepare(workDir)) {
     return;
   }
-
-  m_process = new QProcess(this);
-  m_process->setWorkingDirectory(workDir);
-
-  connect(m_process,
-          QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-          &JestDiscoveryAdapter::onProcessFinished);
-
-  reportStartFailure(m_process);
   m_reporterDirectory = std::make_unique<QTemporaryDir>();
   QFile source(":/test_templates/lightpad_jest_discover.cjs");
   const QString script = m_reporterDirectory->filePath("discover.cjs");
   QFile target(script);
   if (!source.open(QIODevice::ReadOnly) || !target.open(QIODevice::WriteOnly)) {
-    disposeProcess(m_process);
-    emit discoveryError(tr("Cannot load the bundled Jest discovery script."));
+    fail(tr("Cannot load the bundled Jest discovery script."));
     return;
   }
   target.write(source.readAll());
   target.close();
-  m_process->start("node", {script});
+  run("node", {script});
 }
 
-void JestDiscoveryAdapter::cancel() {
-  if (m_process)
-    m_process->disconnect(this);
-  if (m_process && m_process->state() != QProcess::NotRunning) {
-    m_process->kill();
-    m_process->waitForFinished(3000);
-  }
-  disposeProcess(m_process);
-}
-
-void JestDiscoveryAdapter::onProcessFinished(int exitCode,
-                                             QProcess::ExitStatus status) {
-  if (!m_process)
-    return;
-
-  QByteArray stdoutData = m_process->readAllStandardOutput();
-  QByteArray stderrData = m_process->readAllStandardError();
-
-  disposeProcess(m_process);
-
-  if (exitCode != 0 || status != QProcess::NormalExit) {
-    QString err = QString::fromUtf8(stderrData).trimmed();
-    if (err.isEmpty())
-      err = tr("jest exited with code %1").arg(exitCode);
-    emit discoveryError(err);
-    return;
-  }
-
-  QList<DiscoveredTest> tests = parseListOutput(QString::fromUtf8(stdoutData));
-  LOG_INFO(QString("Jest discovery found %1 tests").arg(tests.size()));
-  emit discoveryFinished(tests);
+QList<DiscoveredTest> JestDiscoveryAdapter::parse(const QString &output,
+                                                  const QString &) const {
+  return parseListOutput(output);
 }
 
 QList<DiscoveredTest>

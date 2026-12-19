@@ -256,9 +256,13 @@ int main(int argc, char **argv) {
                                       .toJson(QJsonDocument::Compact)));
       }
     } else if (method == "shutdown") {
+      logLine(method);
       respond(id, QJsonValue::Null);
     } else if (method == "exit") {
+      logLine(method);
       return 0;
+    } else if (method == "textDocument/completion") {
+      respond(id, QJsonArray{QJsonObject{{"label", "from-server"}}});
     } else if (method == "textDocument/didOpen") {
       const QJsonObject doc = params["textDocument"].toObject();
       logLine("languageId " + doc["languageId"].toString());

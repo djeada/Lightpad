@@ -345,8 +345,6 @@ public:
 
   bool stageHunkAtLine(const QString &filePath, int lineNumber);
 
-  bool revertHunkAtLine(const QString &filePath, int lineNumber);
-
   bool fetch(const QString &remoteName = "origin");
 
   bool pull(const QString &remoteName = "origin",
@@ -623,9 +621,8 @@ private:
 
   QString m_repositoryPath;
   QString m_workingPath;
-  bool m_isValid;
+  bool m_isValid = false;
   QString m_currentBranch;
-  QList<GitFileInfo> m_statusCache;
 
   mutable QList<GitCommandRecord> m_commandHistory;
   mutable QMutex m_commandHistoryMutex;
@@ -659,7 +656,10 @@ private:
   QString commitRewriteProblem(const QString &fullHash) const;
 
   QString prepareRebaseHelpers(const QString &todoText,
-                               const QStringList &messages) const;
+                               const GitRebaseMessages &messages) const;
+
+  QString repositoryRelativePath(const QString &filePath) const;
+  bool resolveConflictWithSide(const QString &filePath, bool ours);
 
   QMap<QString, QString> rebaseHelperEnvironment() const;
 

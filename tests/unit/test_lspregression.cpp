@@ -1,3 +1,4 @@
+#include "completion/providers/lspcompletionprovider.h"
 #include "lsp/lspclient.h"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -34,6 +35,10 @@ private slots:
   void testCompletionItemPrefersTextEdit();
   void testCompletionItemInsertTextFormat();
   void testServerRequestsAreAnswered();
+  void testShutdownReachesServerBeforeClientDestruction();
+  void testRestartAfterFailureToStart();
+  void testRestartSurvivesEarlierShutdownTimer();
+  void testCompletionIgnoresUnrelatedReplies();
   void testBurstOfMessagesIsFullyDrained();
   void testDiagnosticsCarryServerVersion();
   void testPendingRequestsFailWhenServerExits();
@@ -378,18 +383,64 @@ void TestLspRegression::testServerRequestsAreAnswered() {
   LspClient client;
   QVERIFY(startFakeServer(client, logPath));
 
-  QTRY_VERIFY_WITH_TIMEOUT(readLog(logPath).size() >= 4, 5000);
-  const QStringList log = readLog(logPath);
-  QVERIFY(log.contains("response cfg [null,null]"));
-  QVERIFY(log.contains("response 77 null"));
-  bool unknownRejected = false;
-  for (const QString &line : log) {
-    if (line.startsWith("response 78 ") && line.contains("-32601")) {
-      unknownRejected = true;
-    }
-  }
-  QVERIFY(unknownRejected);
+  QTRY_VERIFY(readLog(logPath).contains("response cfg [null,null]"));
+  QTRY_VERIFY(readLog(logPath).contains("response 77 null"));
+  QTRY_COMPARE(readLog(logPath).filter("response 78 ").filter("-32601").size(),
+               1);
   client.stop();
+}
+
+void TestLspRegression::testShutdownReachesServerBeforeClientDestruction() {
+  const auto log = makeLogPath();
+  {
+    LspClient client;
+    QVERIFY(startFakeServer(client, log));
+    client.stop();
+    client.stop();
+  }
+  const auto lines = readLog(log);
+  QCOMPARE(lines.count("shutdown"), 1);
+  QCOMPARE(lines.last(), QString("exit"));
+}
+
+void TestLspRegression::testRestartAfterFailureToStart() {
+  LspClient client;
+  QSignalSpy errors(&client, &LspClient::error);
+  client.start(m_tempDir.filePath("no-such-server"));
+  QTRY_VERIFY(!errors.isEmpty());
+  QVERIFY(startFakeServer(client, makeLogPath()));
+  QVERIFY(client.isReady());
+}
+
+void TestLspRegression::testRestartSurvivesEarlierShutdownTimer() {
+  LspClient client;
+  QVERIFY(startFakeServer(client, makeLogPath()));
+  client.stop();
+  QTRY_COMPARE(client.state(), LspClient::State::Disconnected);
+  QVERIFY(startFakeServer(client, makeLogPath()));
+  // The original server's three-second shutdown deadline has elapsed.
+  QTest::qWait(3400);
+  QVERIFY(client.isReady());
+}
+
+void TestLspRegression::testCompletionIgnoresUnrelatedReplies() {
+  LspClient client;
+  QVERIFY(startFakeServer(client, makeLogPath()));
+  LspCompletionProvider provider(&client);
+  auto ctx =
+      CompletionContext::createInvoked("file:///sample.cpp", "cpp", "fo", 0, 2);
+  QList<CompletionItem> items;
+  int replies = 0;
+  provider.requestCompletions(ctx, [&](const auto &result) {
+    items = result;
+    ++replies;
+  });
+  emit client.requestFailed(-99, "textDocument/completion", "unrelated");
+  emit client.completionReceived(-99, {});
+  QCOMPARE(replies, 0);
+  QTRY_COMPARE(replies, 1);
+  QCOMPARE(items.size(), 1);
+  QCOMPARE(items.first().label, QString("from-server"));
 }
 
 void TestLspRegression::testBurstOfMessagesIsFullyDrained() {

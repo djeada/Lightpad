@@ -6,28 +6,23 @@ StyledPopupDialog::StyledPopupDialog(QWidget *parent)
 
 void StyledPopupDialog::applyTheme(const Theme &theme) {
   StyledDialog::applyTheme(theme);
-
-  QString className = metaObject()->className();
-  setStyleSheet(className + " { " + UIStyleHelper::popupDialogStyle(theme) +
-                " }");
-
-  for (auto *w : findChildren<QLineEdit *>())
-    w->setStyleSheet(UIStyleHelper::searchBoxStyle(theme));
-  for (auto *w : findChildren<QListWidget *>())
-    w->setStyleSheet(UIStyleHelper::resultListStyle(theme));
+  applyPopupStyle(theme);
 }
 
 void StyledPopupDialog::applyTheme(const ThemeDefinition &theme) {
   StyledDialog::applyTheme(theme);
+  applyPopupStyle(theme);
+}
 
-  QString className = metaObject()->className();
-  setStyleSheet(className + " { " + UIStyleHelper::popupDialogStyle(theme) +
+void StyledPopupDialog::applyPopupStyle(const UiStyle &style) {
+  const QString className = metaObject()->className();
+  setStyleSheet(className + " { " + UIStyleHelper::popupDialogStyle(style) +
                 " }");
 
   for (auto *w : findChildren<QLineEdit *>())
-    w->setStyleSheet(UIStyleHelper::searchBoxStyle(theme));
+    w->setStyleSheet(UIStyleHelper::searchBoxStyle(style));
   for (auto *w : findChildren<QListWidget *>())
-    w->setStyleSheet(UIStyleHelper::resultListStyle(theme));
+    w->setStyleSheet(UIStyleHelper::resultListStyle(style));
 }
 
 void StyledPopupDialog::showCentered() {

@@ -31,6 +31,7 @@ private:
   IDefinitionProvider *findProvider(const QString &languageId) const;
 
   QList<IDefinitionProvider *> m_providers;
+  IDefinitionProvider *m_activeProvider = nullptr;
   int m_activeRequestId;
   QTimer m_timeoutTimer;
   static const int REQUEST_TIMEOUT_MS = 10000;

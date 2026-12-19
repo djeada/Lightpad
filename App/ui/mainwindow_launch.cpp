@@ -758,29 +758,19 @@ void MainWindow::debugFileByPath(const QString &filePath) {
 
 // ------------------------------------------------------------ preparation --
 
-void MainWindow::saveModifiedFilesBeforeLaunch() {
-  // Builds and interpreters read files from disk, so unsaved edits in any
-  // tab would be ignored.
-  for (LightpadTabWidget *tabWidget : allTabWidgets()) {
-    for (int i = 0; tabWidget && i < tabWidget->count(); ++i) {
-      LightpadPage *page = tabWidget->getPage(i);
-      const QString filePath = tabWidget->getFilePath(i);
-      if (page && page->getTextArea() && !filePath.isEmpty() &&
-          page->getTextArea()->changesUnsaved()) {
-        save(filePath);
-      }
-    }
+bool MainWindow::prepareLaunchWorkspace(const QString &filePath) {
+  // Builds and interpreters read from disk. Do not start a launch after
+  // a cancelled save or with edits that could not be written.
+  if (!saveModifiedFiles(SaveScope::NamedFiles)) {
+    statusBar()->showMessage(
+        tr("Launch cancelled because a file was not saved."), 5000);
+    return false;
   }
-}
-
-void MainWindow::prepareLaunchWorkspace(const QString &filePath) {
-  saveModifiedFilesBeforeLaunch();
   if (!filePath.isEmpty()) {
     ensureProjectRootForPath(filePath);
   }
-  if (m_projectRootPath.isEmpty()) {
-    return;
-  }
+  if (m_projectRootPath.isEmpty())
+    return true;
   DebugSettings::instance().initialize(m_projectRootPath);
   DebugConfigurationManager &configs = DebugConfigurationManager::instance();
   configs.setWorkspaceFolder(m_projectRootPath);
@@ -794,6 +784,7 @@ void MainWindow::prepareLaunchWorkspace(const QString &filePath) {
   if (WatchManager::instance().allWatches().isEmpty()) {
     WatchManager::instance().loadFromLightpadDir();
   }
+  return true;
 }
 
 void MainWindow::showLaunchProblem(const QString &title, const QString &text,
@@ -983,7 +974,8 @@ void MainWindow::stopFollowingLaunches() {
 // ------------------------------------------------------- run current file --
 
 void MainWindow::runPath(const QString &filePath) {
-  prepareLaunchWorkspace(filePath);
+  if (!prepareLaunchWorkspace(filePath))
+    return;
   invalidateRunTargetCache();
   executeRunTarget(resolveRunTargetForFile(filePath));
 }
@@ -1133,7 +1125,8 @@ void MainWindow::executeRunTarget(const RunTarget &target) {
 
 void MainWindow::runConfiguration(const QString &name) {
   const QString currentFile = activeEditorFilePath();
-  prepareLaunchWorkspace(currentFile);
+  if (!prepareLaunchWorkspace(currentFile))
+    return;
   DebugConfigurationManager &configs = DebugConfigurationManager::instance();
   if (!configs.hasConfiguration(name)) {
     showLaunchProblem(
@@ -1201,7 +1194,8 @@ void MainWindow::runConfiguration(const QString &name) {
 
 void MainWindow::launchCompound(const QString &name, LaunchMode mode) {
   const QString currentFile = activeEditorFilePath();
-  prepareLaunchWorkspace(currentFile);
+  if (!prepareLaunchWorkspace(currentFile))
+    return;
   DebugConfigurationManager &configs = DebugConfigurationManager::instance();
   const CompoundDebugConfiguration compound =
       configs.compoundConfiguration(name);
@@ -1308,7 +1302,8 @@ void MainWindow::startDebuggingForFile(const QString &filePath) {
     return;
   }
 
-  prepareLaunchWorkspace(filePath);
+  if (!prepareLaunchWorkspace(filePath))
+    return;
   m_debugStartInProgress = true;
   const auto done = qScopeGuard([this]() { m_debugStartInProgress = false; });
 
@@ -1362,7 +1357,8 @@ bool MainWindow::debugConfiguration(const QString &name) {
     return false;
   }
   const QString currentFile = activeEditorFilePath();
-  prepareLaunchWorkspace(currentFile);
+  if (!prepareLaunchWorkspace(currentFile))
+    return false;
   if (m_projectRootPath.isEmpty()) {
     noScriptAssignedWarning();
     return false;

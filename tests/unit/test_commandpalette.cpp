@@ -24,7 +24,7 @@ void TestCommandPalette::initTestCase() {
   QVERIFY(m_settings.isValid());
   QSettings::setDefaultFormat(QSettings::IniFormat);
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
-                    m_settings.path());
+                     m_settings.path());
 }
 
 void TestCommandPalette::testDestroyedActionsCanBeSearchedSafely() {
@@ -33,7 +33,8 @@ void TestCommandPalette::testDestroyedActionsCanBeSearchedSafely() {
   palette.registerAction(action.get());
   action.reset();
   palette.showPalette();
-  QCOMPARE(palette.findChild<QListWidget *>("commandPaletteResults")->count(), 0);
+  QCOMPARE(palette.findChild<QListWidget *>("commandPaletteResults")->count(),
+           0);
   QVERIFY(palette.findChild<QLabel *>("commandPaletteEmptyState")->isVisible());
 }
 
@@ -42,12 +43,14 @@ void TestCommandPalette::testDestroyedSelectionDoesNotCloseThePalette() {
   auto action = std::make_unique<QAction>("Build");
   palette.registerAction(action.get());
   palette.showPalette();
-  QCOMPARE(palette.findChild<QListWidget *>("commandPaletteResults")->count(), 1);
+  QCOMPARE(palette.findChild<QListWidget *>("commandPaletteResults")->count(),
+           1);
   action.reset();
   QTest::keyClick(palette.findChild<QLineEdit *>("commandPaletteSearch"),
                   Qt::Key_Return);
   QVERIFY(palette.isVisible());
-  QCOMPARE(palette.findChild<QListWidget *>("commandPaletteResults")->count(), 0);
+  QCOMPARE(palette.findChild<QListWidget *>("commandPaletteResults")->count(),
+           0);
 }
 
 void TestCommandPalette::testUnavailableSelectionIsNotExecutedOrRecorded() {
@@ -64,7 +67,8 @@ void TestCommandPalette::testUnavailableSelectionIsNotExecutedOrRecorded() {
                   Qt::Key_Return);
   QCOMPARE(triggered.count(), 0);
   QVERIFY(palette.isVisible());
-  QVERIFY(!settings.value("commandPalette/recentCommands").toStringList()
+  QVERIFY(!settings.value("commandPalette/recentCommands")
+               .toStringList()
                .contains("saveUnavailable"));
 }
 

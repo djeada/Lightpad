@@ -8,6 +8,7 @@ void MainWindow::showProblemsPanel() {
   }
   if (!problemsPanel) {
     problemsPanel = new ProblemsPanel(this);
+    problemsPanel->applyTheme(getTheme());
 
     connect(problemsPanel, &ProblemsPanel::problemClicked, this,
             [this](const QString &filePath, int line, int column) {
@@ -186,29 +187,20 @@ void MainWindow::updatePythonEnvironmentLabel() {
     const QString venvName = QFileInfo(info.venvPath).fileName();
     label = QStringLiteral("%1 (%2)").arg(
         QFileInfo(info.interpreter).fileName(), venvName);
-    style = QString("QToolButton { color: %1; padding: 0 8px; font-size: 12px;"
-                    " border: none; background: transparent; }"
-                    "QToolButton:hover { color: %2; }")
-                .arg(theme.successColor.name(),
-                     theme.successColor.lighter(130).name());
+    style = statusBarTextButtonStyle(theme.successColor,
+                                     theme.successColor.lighter(130));
     tooltip = tr("Python: %1\nVenv: %2\nClick to configure")
                   .arg(info.interpreter, info.venvPath);
   } else if (info.found) {
     label = QStringLiteral("%1").arg(QFileInfo(info.interpreter).fileName());
-    style = QString("QToolButton { color: %1; padding: 0 8px; font-size: 12px;"
-                    " border: none; background: transparent; }"
-                    "QToolButton:hover { color: %2; }")
-                .arg(theme.borderColor.name(), theme.foregroundColor.name());
+    style = statusBarTextButtonStyle();
     tooltip =
         tr("Python: %1\nNo virtual environment active\nClick to configure")
             .arg(info.interpreter);
   } else {
     label = QString::fromUtf8("\xe2\x9a\xa0 No Python env");
-    style = QString("QToolButton { color: %1; padding: 0 8px; font-size: 12px;"
-                    " border: none; background: transparent; }"
-                    "QToolButton:hover { color: %2; }")
-                .arg(theme.warningColor.name(),
-                     theme.warningColor.lighter(130).name());
+    style = statusBarTextButtonStyle(theme.warningColor,
+                                     theme.warningColor.lighter(130));
     tooltip = tr("%1\nClick to configure Python environment")
                   .arg(info.statusMessage.isEmpty()
                            ? tr("Python interpreter not found")
@@ -290,6 +282,10 @@ void MainWindow::showConflictCenter() {
 MainWindow::FileOpenChoice
 MainWindow::confirmLargeOrBinaryOpen(const QString &filePath) {
   const FileOpenGuard::Assessment assessment = FileOpenGuard::assess(filePath);
+  if (assessment.verdict == FileOpenGuard::Verdict::Unreadable) {
+    ThemedMessageBox::critical(this, tr("Open File"), assessment.summary);
+    return FileOpenChoice::Cancel;
+  }
   if (!assessment.needsConfirmation()) {
     return FileOpenChoice::Whole;
   }
@@ -385,6 +381,7 @@ void MainWindow::ensureSourceControlPanel() {
   }
 
   sourceControlPanel = new SourceControlPanel(this);
+  sourceControlPanel->applyTheme(getTheme());
   sourceControlPanel->setGitIntegration(m_gitIntegration);
   connect(sourceControlPanel, &SourceControlPanel::inspectObjectRequested, this,
           &MainWindow::showGitObjects);
@@ -692,26 +689,18 @@ void MainWindow::ensureTestPanel() {
 
   connect(testPanel, &TestPanel::countsChanged, this,
           [this](int passed, int failed, int skipped, int errored) {
-            Theme t = getTheme();
             if (!m_testStatusLabel) {
               m_testStatusLabel = new QLabel(this);
               statusBar()->addPermanentWidget(m_testStatusLabel);
             }
-            int total = passed + failed + skipped + errored;
-            if (total == 0) {
-              m_testStatusLabel->setText("");
-            } else if (failed > 0 || errored > 0) {
-              m_testStatusLabel->setText(
-                  tr("Tests: %1/%2 failed").arg(failed + errored).arg(total));
-              m_testStatusLabel->setStyleSheet(
-                  QString("QLabel { color: %1; font-weight: bold; }")
-                      .arg(t.errorColor.name()));
-            } else {
-              m_testStatusLabel->setText(tr("Tests: %1 passed").arg(passed));
-              m_testStatusLabel->setStyleSheet(
-                  QString("QLabel { color: %1; font-weight: bold; }")
-                      .arg(t.successColor.name()));
-            }
+            const int total = passed + failed + skipped + errored;
+            const int broken = failed + errored;
+            m_testStatusLabel->setText(
+                total == 0 ? QString()
+                : broken   ? tr("Tests: %1/%2 failed").arg(broken).arg(total)
+                           : tr("Tests: %1 passed").arg(passed));
+            m_testStatusLabel->setProperty("failed", broken > 0);
+            restyleTestStatusLabel();
           });
 
   testDock = new QDockWidget(tr("Tests"), this);
@@ -953,8 +942,5 @@ void MainWindow::previewLatexDocument() {
               m_diagnosticsManager->upsertDiagnostics(uri, diags, "latex");
             }
           });
-  connect(m_latexPreviewDock, &QDockWidget::visibilityChanged, this,
-          [this](bool) {});
-
   LOG_INFO(QString("Opened LaTeX build panel for: %1").arg(filePath));
 }

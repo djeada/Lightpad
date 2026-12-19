@@ -1,7 +1,7 @@
 #include "lightpadtabwidget.h"
-#include "../ui/tabnavigation.h"
 #include "../theme/colorcontrast.h"
 #include "../ui/mainwindow.h"
+#include "../ui/tabnavigation.h"
 #include "lightpadpage.h"
 
 #include <QApplication>
@@ -198,11 +198,6 @@ LightpadTabWidget::LightpadTabWidget(QWidget *parent) : QTabWidget(parent) {
   updateCloseButtons();
 }
 
-void LightpadTabWidget::resizeEvent(QResizeEvent *event) {
-
-  QTabWidget::resizeEvent(event);
-}
-
 void LightpadTabWidget::tabRemoved(int index) {
   Q_UNUSED(index);
 
@@ -280,25 +275,28 @@ void LightpadTabWidget::updateCloseButtons() {
   }
 }
 
-void LightpadTabWidget::addNewTab() {
-  if (mainWindow) {
-    LightpadPage *newPage = new LightpadPage(this);
-    newPage->setMainWindow(mainWindow);
-    if (mainWindow->getGitIntegration()) {
-      newPage->setGitIntegration(mainWindow->getGitIntegration());
-    }
+void LightpadTabWidget::addNewTab(const QString &title) {
+  if (!mainWindow)
+    return;
+  addPage(new LightpadPage(this),
+          title.isEmpty() ? tr("Unsaved Document") : title,
+          mainWindow->getProjectRootPath());
+}
 
-    QString projectRoot = mainWindow->getProjectRootPath();
-    if (!projectRoot.isEmpty()) {
-      newPage->setProjectRootPath(projectRoot);
-      newPage->setTreeViewVisible(true);
-      newPage->setModelRootIndex(projectRoot);
-    }
-
-    insertTab(count() - 1, newPage, unsavedDocumentLabel);
-    newPage->refreshTreeVisibility();
-    setCurrentIndex(count() - 2);
+void LightpadTabWidget::addPage(LightpadPage *page, const QString &title,
+                                const QString &projectRootPath) {
+  page->setMainWindow(mainWindow);
+  if (mainWindow && mainWindow->getGitIntegration())
+    page->setGitIntegration(mainWindow->getGitIntegration());
+  if (!projectRootPath.isEmpty()) {
+    page->setProjectRootPath(projectRootPath);
+    page->setTreeViewVisible(true);
   }
+
+  // The final hidden tab belongs to the new-tab button.
+  insertTab(count() - 1, page, title);
+  page->refreshTreeVisibility();
+  setCurrentWidget(page);
 }
 
 void LightpadTabWidget::setMainWindow(MainWindow *window) {
@@ -498,12 +496,8 @@ void LightpadTabWidget::setTheme(const QString &backgroundColor,
 }
 
 void LightpadTabWidget::setFilePath(int index, QString filePath) {
-  if (index >= 0 && index < count()) {
-    LightpadPage *page = qobject_cast<LightpadPage *>(widget(index));
-
-    if (page)
-      page->setFilePath(filePath);
-  }
+  if (auto *page = getPage(index))
+    page->setFilePath(filePath);
 }
 
 void LightpadTabWidget::setCloseGuard(CloseGuard guard) {
@@ -533,16 +527,13 @@ void LightpadTabWidget::forceCloseTab(int index) {
   QWidget *page = widget(index);
   const QString filePath = getFilePath(index);
 
-  if (!isViewerTab(index)) {
-    if (auto *editorPage = getPage(index))
-      emit editorClosed(editorPage->getTextArea());
-  }
+  if (auto *editorPage = getPage(index);
+      editorPage && editorPage->getTextArea())
+    emit editorClosed(editorPage->getTextArea());
 
   removeTab(index);
-  if (page) {
-    m_viewerFilePaths.remove(page);
+  if (page)
     page->deleteLater();
-  }
 
   emit tabClosed(filePath);
 }
@@ -559,42 +550,17 @@ bool LightpadTabWidget::closeCurrentTab() {
   return requestCloseTab(currentIndex());
 }
 
-LightpadPage *LightpadTabWidget::getPage(int index) {
-  if (index < 0 || index >= count())
-    return nullptr;
-
+LightpadPage *LightpadTabWidget::getPage(int index) const {
   return qobject_cast<LightpadPage *>(widget(index));
 }
 
-LightpadPage *LightpadTabWidget::getCurrentPage() {
-  LightpadPage *page = nullptr;
-
-  if (qobject_cast<LightpadPage *>(currentWidget()) != 0)
-    page = qobject_cast<LightpadPage *>(currentWidget());
-
-  else if (findChild<LightpadPage *>("widget"))
-    page = findChild<LightpadPage *>("widget");
-
-  return page;
+LightpadPage *LightpadTabWidget::getCurrentPage() const {
+  return getPage(currentIndex());
 }
 
-QString LightpadTabWidget::getFilePath(int index) {
-  if (index >= 0 && index < count()) {
-    LightpadPage *page = qobject_cast<LightpadPage *>(widget(index));
-
-    if (page)
-      return page->getFilePath();
-
-    QWidget *w = widget(index);
-    if (m_viewerFilePaths.contains(w))
-      return m_viewerFilePaths[w];
-  }
-
-  return "";
-}
-
-void LightpadTabWidget::addViewerTab(QWidget *viewer, const QString &filePath) {
-  addViewerTab(viewer, filePath, QString());
+QString LightpadTabWidget::getFilePath(int index) const {
+  auto *page = getPage(index);
+  return page ? page->getFilePath() : QString();
 }
 
 void LightpadTabWidget::addViewerTab(QWidget *viewer, const QString &filePath,
@@ -602,31 +568,19 @@ void LightpadTabWidget::addViewerTab(QWidget *viewer, const QString &filePath,
   if (!viewer)
     return;
 
-  auto *page = new LightpadPage(this, false);
-  page->setMainWindow(mainWindow);
-  if (!projectRootPath.isEmpty()) {
-    page->setProjectRootPath(projectRootPath);
-    page->setTreeViewVisible(true);
-    page->setModelRootIndex(projectRootPath);
-  }
-  page->setCustomContentWidget(viewer);
+  auto *current = getCurrentPage();
+  const bool replaceEmpty = current && current->isEmptyUntitledEditor();
+  auto *page = new LightpadPage(this, viewer);
   page->setFilePath(filePath);
-
-  QFileInfo fileInfo(filePath);
-  QString tabTitle = fileInfo.fileName();
-
-  m_viewerFilePaths[page] = filePath;
-  insertTab(count() - 1, page, tabTitle);
-  page->refreshTreeVisibility();
-  setCurrentIndex(count() - 2);
+  addPage(page, QFileInfo(filePath).fileName(), projectRootPath);
+  // Add first so closing the last editor doesn't create another empty tab.
+  if (replaceEmpty)
+    forceCloseTab(indexOf(current));
 }
 
 bool LightpadTabWidget::isViewerTab(int index) const {
-  if (index < 0 || index >= count())
-    return false;
-
-  QWidget *w = widget(index);
-  return m_viewerFilePaths.contains(w);
+  auto *page = getPage(index);
+  return page && !page->getTextArea();
 }
 
 void LightpadTabWidget::setupTabBar() {

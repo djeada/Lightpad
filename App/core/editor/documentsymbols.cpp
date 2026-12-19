@@ -95,7 +95,7 @@ void scanPython(const QStringList &lines, QList<Symbol> &out) {
     }
     auto m = cls.match(line);
     if (m.hasMatch()) {
-      out.append({m.captured(2), Kind::Class, i, m.capturedStart(2)});
+      out.append({m.captured(2), Kind::Class, i, int(m.capturedStart(2))});
       classIndents.append(indent);
       continue;
     }
@@ -103,7 +103,7 @@ void scanPython(const QStringList &lines, QList<Symbol> &out) {
     if (m.hasMatch()) {
       out.append({m.captured(2),
                   classIndents.isEmpty() ? Kind::Function : Kind::Method, i,
-                  m.capturedStart(2)});
+                  int(m.capturedStart(2))});
     }
   }
 }
@@ -121,7 +121,7 @@ void scanMarkdown(const QStringList &lines, QList<Symbol> &out) {
     }
     const auto m = heading.match(lines[i]);
     if (m.hasMatch()) {
-      out.append({m.captured(2), Kind::Heading, i, m.capturedStart(2)});
+      out.append({m.captured(2), Kind::Heading, i, int(m.capturedStart(2))});
     }
   }
 }
@@ -172,28 +172,28 @@ void scanBraceLanguage(const QStringList &lines, const QString &language,
     if (!trimmed.isEmpty() && atTop && !trimmed.startsWith('#')) {
       QRegularExpressionMatch m;
       if (goLike && (m = goType.match(code)).hasMatch()) {
-        out.append({m.captured(1), Kind::Class, i, m.capturedStart(1)});
+        out.append({m.captured(1), Kind::Class, i, int(m.capturedStart(1))});
       } else if (goLike && (m = goFunc.match(code)).hasMatch()) {
-        out.append({m.captured(1), Kind::Function, i, m.capturedStart(1)});
+        out.append({m.captured(1), Kind::Function, i, int(m.capturedStart(1))});
       } else if (rustLike && (m = rustFn.match(code)).hasMatch()) {
         out.append({m.captured(1),
                     stack.isEmpty() ? Kind::Function : Kind::Method, i,
-                    m.capturedStart(1)});
+                    int(m.capturedStart(1))});
       } else if ((m = classRe.match(code)).hasMatch() &&
                  !(trimmed.endsWith(';') && !trimmed.contains('{'))) {
         if (!(goLike || language == "py")) {
-          out.append({m.captured(2), Kind::Class, i, m.capturedStart(2)});
+          out.append({m.captured(2), Kind::Class, i, int(m.capturedStart(2))});
           openedContainer = true;
         }
       } else if (scriptLike && (m = jsFunc.match(code)).hasMatch()) {
-        out.append({m.captured(1), Kind::Function, i, m.capturedStart(1)});
+        out.append({m.captured(1), Kind::Function, i, int(m.capturedStart(1))});
       } else if (scriptLike && (m = jsArrow.match(code)).hasMatch()) {
-        out.append({m.captured(1), Kind::Function, i, m.capturedStart(1)});
+        out.append({m.captured(1), Kind::Function, i, int(m.capturedStart(1))});
       } else if (scriptLike && !stack.isEmpty() &&
                  (m = jsMethod.match(code)).hasMatch() &&
                  !controlKeywords().contains(m.captured(1)) &&
                  m.captured(1) != "constructor_") {
-        out.append({m.captured(1), Kind::Method, i, m.capturedStart(1)});
+        out.append({m.captured(1), Kind::Method, i, int(m.capturedStart(1))});
       } else if (!scriptLike && !rustLike && !goLike) {
         const bool endsStatement = trimmed.endsWith(';');
         const int eq = trimmed.indexOf('=');
@@ -207,14 +207,16 @@ void scanBraceLanguage(const QStringList &lines, const QString &language,
                 !controlKeywords().contains(
                     trimmed.section(QRegularExpression("\\s+"), 0, 0))) {
               out.append({name, stack.isEmpty() ? Kind::Function : Kind::Method,
-                          i, m.capturedStart(1)});
+                          i, int(m.capturedStart(1))});
             }
           } else if ((m = cCtor.match(code)).hasMatch()) {
-            out.append({m.captured(1), Kind::Function, i, m.capturedStart(1)});
+            out.append(
+                {m.captured(1), Kind::Function, i, int(m.capturedStart(1))});
           } else if (!stack.isEmpty() &&
                      (m = cInClassCtor.match(code)).hasMatch() &&
                      !controlKeywords().contains(m.captured(1))) {
-            out.append({m.captured(1), Kind::Method, i, m.capturedStart(1)});
+            out.append(
+                {m.captured(1), Kind::Method, i, int(m.capturedStart(1))});
           }
         }
       }

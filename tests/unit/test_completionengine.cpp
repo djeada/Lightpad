@@ -69,6 +69,7 @@ public:
   }
 
   bool hasPendingCallback() const { return m_pendingCallback != nullptr; }
+  auto pendingCallback() const { return m_pendingCallback; }
 
 private:
   QString m_id;
@@ -86,6 +87,11 @@ private slots:
   void testCompletionsReadyEmittedOnce();
   void testMultipleProvidersEmitOnce();
   void testStaleCallbackIgnored();
+  void testNewInputImmediatelyInvalidatesEarlierReplies();
+  void testTimeoutIgnoresLateReplies();
+  void testOneReplyPerProvider();
+  void testCancellationUsesTheRequestedLanguage();
+  void testCallbackAfterEngineDestruction();
   void testSnippetMirrorsTakePlaceholderDefault();
   void testSnippetNestedPlaceholders();
   void testSnippetEscapesAndChoices();
@@ -189,6 +195,86 @@ void TestCompletionEngine::testStaleCallbackIgnored() {
   deferred->deliverResults(items);
 
   QCOMPARE(spy.count(), 1);
+}
+
+void TestCompletionEngine::testNewInputImmediatelyInvalidatesEarlierReplies() {
+  auto provider =
+      std::make_shared<DeferredMockProvider>("slow", QStringList{"cpp"});
+  CompletionProviderRegistry::instance().registerProvider(provider);
+  QSignalSpy spy(m_engine, &CompletionEngine::completionsReady);
+  auto ctx = CompletionContext::createInvoked({}, "cpp", "te", 0, 2);
+  m_engine->requestCompletions(ctx);
+  auto early = provider->pendingCallback();
+  QVERIFY(early);
+  ctx.isAutoComplete = true;
+  ctx.prefix = "tes";
+  m_engine->requestCompletions(ctx);
+  // The new request is still in the debounce timer.
+  early({});
+  QCOMPARE(spy.count(), 0);
+  QTRY_VERIFY(provider->hasPendingCallback());
+  provider->deliverResults({});
+  QCOMPARE(spy.count(), 1);
+}
+
+void TestCompletionEngine::testTimeoutIgnoresLateReplies() {
+  auto provider =
+      std::make_shared<DeferredMockProvider>("slow", QStringList{"cpp"});
+  auto &registry = CompletionProviderRegistry::instance();
+  registry.registerProvider(provider);
+  registry.registerProvider(
+      std::make_shared<MockProvider>("fast", QStringList{"cpp"}));
+  QSignalSpy spy(m_engine, &CompletionEngine::completionsReady);
+  m_engine->requestCompletions(
+      CompletionContext::createInvoked({}, "cpp", "te", 0, 2));
+  auto late = provider->pendingCallback();
+  QVERIFY(late);
+  QVERIFY(QMetaObject::invokeMethod(m_engine, "onResponseTimeout"));
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(m_engine->lastResults().size(), 1);
+  late({});
+  QCOMPARE(spy.count(), 1);
+}
+
+void TestCompletionEngine::testOneReplyPerProvider() {
+  auto a = std::make_shared<DeferredMockProvider>("a", QStringList{"cpp"});
+  auto b = std::make_shared<DeferredMockProvider>("b", QStringList{"cpp"});
+  auto &registry = CompletionProviderRegistry::instance();
+  registry.registerProvider(a);
+  registry.registerProvider(b);
+  QSignalSpy spy(m_engine, &CompletionEngine::completionsReady);
+  m_engine->requestCompletions(
+      CompletionContext::createInvoked({}, "cpp", "te", 0, 2));
+  a->deliverResults({});
+  a->deliverResults({});
+  QCOMPARE(spy.count(), 0);
+  b->deliverResults({});
+  QCOMPARE(spy.count(), 1);
+}
+
+void TestCompletionEngine::testCancellationUsesTheRequestedLanguage() {
+  auto provider =
+      std::make_shared<DeferredMockProvider>("slow", QStringList{"cpp"});
+  CompletionProviderRegistry::instance().registerProvider(provider);
+  m_engine->setLanguage("python");
+  m_engine->requestCompletions(
+      CompletionContext::createInvoked({}, "cpp", "te", 0, 2));
+  QVERIFY(provider->hasPendingCallback());
+  m_engine->cancelPendingRequests();
+  QVERIFY(!provider->hasPendingCallback());
+}
+
+void TestCompletionEngine::testCallbackAfterEngineDestruction() {
+  auto provider =
+      std::make_shared<DeferredMockProvider>("slow", QStringList{"cpp"});
+  CompletionProviderRegistry::instance().registerProvider(provider);
+  auto engine = std::make_unique<CompletionEngine>();
+  engine->requestCompletions(
+      CompletionContext::createInvoked({}, "cpp", "te", 0, 2));
+  auto late = provider->pendingCallback();
+  QVERIFY(late);
+  engine.reset();
+  late({});
 }
 
 void TestCompletionEngine::testSnippetMirrorsTakePlaceholderDefault() {

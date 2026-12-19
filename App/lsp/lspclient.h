@@ -10,6 +10,8 @@
 #include <QTimer>
 #include <optional>
 
+class ServerProcess;
+
 struct LspPosition {
   int line;
   int character;
@@ -198,45 +200,29 @@ public:
   State state() const;
 
   bool isReady() const;
-  QString program() const {
-    return m_process ? m_process->program() : QString();
-  }
+  QString program() const;
   QString rootUri() const { return m_rootUri; }
 
   void didOpen(const QString &uri, const QString &languageId, int version,
                const QString &text);
   void didChange(const QString &uri, int version, const QString &text);
-  void didChangeDebounced(const QString &uri, int version, const QString &text);
-  void didChangeIncremental(const QString &uri, int version, LspRange range,
-                            const QString &text);
   void didSave(const QString &uri);
   void didClose(const QString &uri);
 
-  void requestCompletion(const QString &uri, LspPosition position);
+  int requestCompletion(const QString &uri, LspPosition position);
 
   static QList<QByteArray> extractMessages(QByteArray &buffer,
                                            int maxMessages = 100);
 
   int requestHover(const QString &uri, LspPosition position);
   int requestDefinition(const QString &uri, LspPosition position);
-  void requestReferences(const QString &uri, LspPosition position);
-  void requestSignatureHelp(const QString &uri, LspPosition position);
-  void requestDocumentSymbols(const QString &uri);
   int requestRename(const QString &uri, LspPosition position,
                     const QString &newName);
-
-  void requestCodeAction(const QString &uri, LspRange range,
-                         const QList<LspDiagnostic> &diagnostics = {});
-
-  void requestFormatting(const QString &uri, int tabSize = 4,
-                         bool insertSpaces = true);
 
   int requestDeclaration(const QString &uri, LspPosition position);
 
   int requestTypeDefinition(const QString &uri, LspPosition position);
   int requestDocumentContent(const QString &uri);
-
-  void requestWorkspaceSymbols(const QString &query);
 
   void setRootUri(const QString &rootUri);
   void setConfiguration(const QJsonObject &configuration);
@@ -263,21 +249,12 @@ signals:
   void requestFailed(int requestId, const QString &method,
                      const QString &message);
   void definitionReceived(int requestId, const QList<LspLocation> &locations);
-  void referencesReceived(int requestId, const QList<LspLocation> &locations);
-  void signatureHelpReceived(int requestId,
-                             const LspSignatureHelp &signatureHelp);
-  void documentSymbolsReceived(int requestId,
-                               const QList<LspDocumentSymbol> &symbols);
   void renameReceived(int requestId, const LspWorkspaceEdit &workspaceEdit);
-  void codeActionReceived(int requestId, const QList<LspCodeAction> &actions);
-  void formattingReceived(int requestId, const QList<LspTextEdit> &edits);
   void declarationReceived(int requestId, const QList<LspLocation> &locations);
   void typeDefinitionReceived(int requestId,
                               const QList<LspLocation> &locations);
   void documentContentReceived(int requestId, const QString &uri,
                                const QString &text);
-  void workspaceSymbolsReceived(int requestId,
-                                const QList<LspDocumentSymbol> &symbols);
 
 private slots:
   void onReadyReadStandardOutput();
@@ -287,6 +264,7 @@ private slots:
 
 private:
   void sendRequest(const QString &method, const QJsonObject &params, int id);
+  int sendTracked(const QString &method, const QJsonObject &params);
   void sendNotification(const QString &method, const QJsonObject &params);
   void sendResponse(const QJsonValue &id, const QJsonValue &result);
   void sendErrorResponse(const QJsonValue &id, int code,
@@ -305,7 +283,7 @@ private:
   void cancelPendingCompletionRequest();
   void parseServerCapabilities(const QJsonObject &capabilities);
 
-  QProcess *m_process;
+  ServerProcess *m_process;
   State m_state;
   int m_nextRequestId;
   QByteArray m_buffer;
@@ -316,11 +294,6 @@ private:
   QJsonObject m_initializationOptions;
   int m_pendingCompletionRequestId = -1;
   LspServerCapabilities m_capabilities;
-
-  QTimer *m_changeDebounceTimer = nullptr;
-  QString m_pendingChangeUri;
-  int m_pendingChangeVersion = 0;
-  QString m_pendingChangeText;
 };
 
 #endif

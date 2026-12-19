@@ -33,6 +33,9 @@ struct GitOperationRequest {
 
   QString target;
 
+  // The branch the operation changes. Empty means the checked-out one.
+  QString branch;
+
   QString resetMode = QStringLiteral("mixed");
   GitPullStrategy pullStrategy = GitPullStrategy::Merge;
   int stashIndex = 0;

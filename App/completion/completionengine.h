@@ -4,6 +4,7 @@
 #include "completioncontext.h"
 #include "completionitem.h"
 #include "completionproviderregistry.h"
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QTimer>
@@ -16,6 +17,11 @@ public:
   explicit CompletionEngine(QObject *parent = nullptr);
   ~CompletionEngine();
 
+  // Window-specific providers live with the engine. Shared extensions can
+  // still register with CompletionProviderRegistry::instance().
+  CompletionProviderRegistry &localProviders() { return m_localProviders; }
+  QStringList triggerCharacters(const QString &languageId) const;
+
   void setLanguage(const QString &languageId);
 
   QString language() const { return m_languageId; }
@@ -24,7 +30,7 @@ public:
 
   void cancelPendingRequests();
 
-  bool isRequestPending() const { return m_pendingProviders > 0; }
+  bool isRequestPending() const { return !m_pendingProviders.isEmpty(); }
 
   void setMinimumPrefixLength(int length) { m_minPrefixLength = length; }
   int minimumPrefixLength() const { return m_minPrefixLength; }
@@ -46,11 +52,10 @@ signals:
   void completionsFailed(const QString &error);
 
 private slots:
-  void onDebounceTimeout();
   void onResponseTimeout();
 
 private:
-  void collectProviderResults(int requestId,
+  void collectProviderResults(int requestId, const QString &providerId,
                               const QList<CompletionItem> &items);
   void mergeAndSortResults();
   void notifyResults();
@@ -60,7 +65,8 @@ private:
   CompletionContext m_currentContext;
   QList<CompletionItem> m_pendingItems;
   QList<CompletionItem> m_lastResults;
-  int m_pendingProviders = 0;
+  CompletionProviderRegistry m_localProviders;
+  QHash<QString, std::shared_ptr<ICompletionProvider>> m_pendingProviders;
   int m_currentRequestId = 0;
 
   int m_minPrefixLength = 2;

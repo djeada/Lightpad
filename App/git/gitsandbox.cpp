@@ -181,6 +181,7 @@ QString GitSandbox::simulateMerge(const QString &intoRef,
   GitOperationRequest request;
   request.kind = GitOperationKind::Merge;
   request.target = fromRef;
+  request.branch = intoRef;
   m_plan.append(request);
   m_journal << message;
   return message;
@@ -223,6 +224,7 @@ QString GitSandbox::simulateRebase(const QString &branchRef,
   GitOperationRequest request;
   request.kind = GitOperationKind::Rebase;
   request.target = ontoRef;
+  request.branch = branchRef;
   m_plan.append(request);
   m_journal << message;
   return message;
@@ -250,6 +252,7 @@ QString GitSandbox::simulateReset(const QString &refName,
   GitOperationRequest request;
   request.kind = GitOperationKind::Reset;
   request.target = commitId;
+  request.branch = refName;
   m_plan.append(request);
   m_journal << message;
   return message;
@@ -275,6 +278,7 @@ QString GitSandbox::simulateCherryPick(const QString &intoRef,
   GitOperationRequest request;
   request.kind = GitOperationKind::CherryPick;
   request.target = commitId;
+  request.branch = intoRef;
   m_plan.append(request);
   m_journal << message;
   return message;

@@ -258,7 +258,7 @@ int HackerStyle::styleHint(StyleHint hint, const QStyleOption *option,
 }
 
 void HackerStyle::drawMenuItem(const QStyleOption *option, QPainter *painter,
-                               const QWidget *widget) const {
+                               const QWidget *) const {
   const auto *mi = qstyleoption_cast<const QStyleOptionMenuItem *>(option);
   if (!mi)
     return;

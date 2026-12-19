@@ -22,11 +22,13 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QVariant>
 #include <QtTest/QtTest>
 
 #include <QCoreApplication>
 
 #include "core/logging/logger.h"
+#include "dap/adapters/genericdebugadapter.h"
 #include "dap/breakpointmanager.h"
 #include "dap/dapclient.h"
 #include "dap/debugadapterregistry.h"
@@ -42,18 +44,10 @@
 #include "ui/panels/debugvalueformatter.h"
 #include "ui/panels/debugvalueinspector.h"
 #include <QApplication>
-#include <QCheckBox>
 #include <QClipboard>
-#include <QComboBox>
-#include <QLabel>
-#include <QLineEdit>
 #include <QMainWindow>
-#include <QPlainTextEdit>
-#include <QPushButton>
 #include <QScopeGuard>
-#include <QSpinBox>
 #include <QTabWidget>
-#include <QTableWidget>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <memory>
@@ -91,6 +85,7 @@ private slots:
   void testBreakpointLogpoint();
   void testBreakpointPersistence();
   void testBreakpointStructuredPersistence();
+  void testLoadingBreakpointsNeverAnnouncesAnEmptyState();
   void testClearBreakpoints();
   void testDataBreakpoints();
   void testExceptionBreakpoints();
@@ -207,6 +202,7 @@ private slots:
   void testInspectorMixedCollections_data();
   void testInspectorMixedCollections();
   void testInspectorNestedNativeBuffers();
+  void testInspectorKeepsArrayWhenLengthRefreshIsInterrupted();
   void testInspectorReportsErrors();
   void testInspectorWithRealDebugpy();
   void testVtkPythonObjectsAndArrays();
@@ -216,6 +212,8 @@ private slots:
   void testGdbDebuggeeLaunchesWithoutTerminal();
   void testFailedLaunchRecoversControls_data();
   void testFailedLaunchRecoversControls();
+  void testSessionStartupOrder_data();
+  void testSessionStartupOrder();
   void testGdbStyleRequestsWhileRunning();
   void testVariableValuesCanBeChanged();
   void testGdbConfiguredLaunchSupportsStepping();
@@ -448,6 +446,27 @@ void TestDap::testBreakpointPersistence() {
   QList<Breakpoint> restored = bm.breakpointsForFile("/test/persist1.cpp");
   QCOMPARE(restored.count(), 1);
   QCOMPARE(restored.first().condition, QString("a == b"));
+}
+
+// The main window saves on each of these signals, so an empty state in between
+// would overwrite the file being loaded.
+void TestDap::testLoadingBreakpointsNeverAnnouncesAnEmptyState() {
+  cleanupBreakpoints();
+  BreakpointManager &bm = BreakpointManager::instance();
+  Breakpoint bp;
+  bp.filePath = "/test/kept.cpp";
+  bp.line = 3;
+  bm.addBreakpoint(bp);
+  const QJsonObject json = bm.saveToJson();
+  QList<int> seen;
+  QObject context;
+  const auto record = [&]() { seen << bm.allBreakpoints().size(); };
+  connect(&bm, &BreakpointManager::allBreakpointsCleared, &context, record);
+  connect(&bm, &BreakpointManager::fileBreakpointsChanged, &context, record);
+  bm.loadFromJson(json);
+  QVERIFY(!seen.isEmpty());
+  QVERIFY(!seen.contains(0));
+  cleanupBreakpoints();
 }
 
 void TestDap::testBreakpointStructuredPersistence() {
@@ -1753,6 +1772,72 @@ void TestDap::testExpressionTranslatorLocalsFallbackRequest() {
   QVERIFY(lldbRequest.expression.isEmpty());
 }
 
+static QStringList tracedCommands(const QString &path,
+                                  const QStringList &filter) {
+  QStringList result;
+  QFile trace(path);
+  if (!trace.open(QIODevice::ReadOnly))
+    return result;
+  while (!trace.atEnd()) {
+    const auto request = QJsonDocument::fromJson(trace.readLine()).object();
+    const QString command = request["command"].toString();
+    if (filter.contains(command))
+      result << command;
+  }
+  return result;
+}
+
+void TestDap::testSessionStartupOrder_data() {
+  QTest::addColumn<QString>("request");
+  QTest::addColumn<bool>("launchFirst");
+  QTest::newRow("deferred terminal") << QString("launch") << false;
+  QTest::newRow("attach") << QString("attach") << false;
+  QTest::newRow("launch before initialized") << QString("launch") << true;
+}
+
+void TestDap::testSessionStartupOrder() {
+  QFETCH(QString, request);
+  QFETCH(bool, launchFirst);
+  struct Adapter : GenericDebugAdapter {
+    using GenericDebugAdapter::GenericDebugAdapter;
+    bool early = false;
+    bool launchesBeforeInitialized() const override { return early; }
+    bool needsInferiorTerminal(const DebugConfiguration &) const override {
+      return !early;
+    }
+  };
+  QTemporaryDir dir;
+  const QString trace = dir.filePath("trace.jsonl");
+  DebugAdapterDefinition def;
+  def.id = def.type = "startup-test";
+  def.commands = {fakeAdapterPath()};
+  def.arguments = {"--trace", trace};
+  auto adapter = std::make_shared<Adapter>(def);
+  adapter->early = launchFirst;
+
+  cleanupBreakpoints();
+  const auto cleanup = qScopeGuard([this] { cleanupBreakpoints(); });
+  Breakpoint bp;
+  bp.filePath = dir.filePath("sample.cpp");
+  bp.line = 1;
+  BreakpointManager::instance().addBreakpoint(bp);
+  DebugConfiguration config;
+  config.request = request;
+  DebugSession session("startup-test");
+  QSignalSpy terminal(&session, &DebugSession::inferiorTerminalRequested);
+  QVERIFY(session.start(config, adapter));
+  if (!launchFirst && request == "launch") {
+    QTRY_COMPARE(terminal.count(), 1);
+    session.provideInferiorTerminal({});
+  }
+  QTRY_VERIFY(traceFileContains(trace, "\"configurationDone\""));
+  QTRY_VERIFY(traceFileContains(trace, request.toUtf8()));
+  QStringList expected{"setBreakpoints", request, "configurationDone"};
+  if (launchFirst)
+    expected.swapItemsAt(0, 1);
+  QCOMPARE(tracedCommands(trace, expected), expected);
+}
+
 void TestDap::testGdbStyleRequestsWhileRunning() {
   QTemporaryDir dir;
   const QString tracePath = dir.filePath("trace.jsonl");
@@ -1769,26 +1854,13 @@ void TestDap::testGdbStyleRequestsWhileRunning() {
   QTRY_COMPARE(threadEvents.count(), 1);
   QTRY_COMPARE(client.state(), DapClient::State::Running);
 
-  const auto commands = [&tracePath]() {
-    QStringList result;
-    QFile trace(tracePath);
-    if (!trace.open(QIODevice::ReadOnly))
-      return result;
-    for (const QByteArray &line : trace.readAll().split('\n')) {
-      const QString command =
-          QJsonDocument::fromJson(line).object()["command"].toString();
-      if (command == "setBreakpoints" || command == "pause" ||
-          command == "continue")
-        result << command;
-    }
-    return result;
-  };
   // Refused while running: interrupt, apply and resume without showing a stop.
   DapSourceBreakpoint breakpoint;
   breakpoint.line = 3;
   client.setBreakpoints("/tmp/main.cpp", {breakpoint});
-  QTRY_COMPARE(commands(), QStringList({"setBreakpoints", "pause",
-                                        "setBreakpoints", "continue"}));
+  const QStringList expected{"setBreakpoints", "pause", "setBreakpoints",
+                             "continue"};
+  QTRY_COMPARE(tracedCommands(tracePath, expected), expected);
   QTest::qWait(100);
   QCOMPARE(stopped.count(), 0);
   QCOMPARE(errors.count(), 0);
@@ -2149,6 +2221,13 @@ void TestDap::testDapClientSocketTransportDisconnectIsReported() {
 }
 
 namespace {
+// A refresh can clear the table between debugger replies. Keep an absent
+// cell distinct from a populated cell whose text happens to be empty.
+QVariant inspectorCell(const QTableWidget *table, int row, int column) {
+  const auto *item = table->item(row, column);
+  return item ? QVariant(item->text()) : QVariant();
+}
+
 QJsonObject outputEventMessage(int seq, const QString &text) {
   QJsonObject message;
   message["seq"] = seq;
@@ -2904,11 +2983,10 @@ void TestDap::testInspectorMatrixAndRaggedRows() {
   auto *table = inspector.findChild<QTableWidget *>("debugValueTable");
   auto *tabs = inspector.findChild<QTabWidget *>("debugValueTabs");
   QVERIFY(table && tabs);
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(2, 2) && table->item(2, 2)->text() == "22.25", 5000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 2, 2), QString("22.25"), 5000);
   QCOMPARE(table->rowCount(), 3);
   QCOMPARE(table->columnCount(), 3);
-  QCOMPARE(table->item(1, 2)->text(), QString());
+  QCOMPARE(inspectorCell(table, 1, 2), QString());
   QCOMPARE(tabs->currentIndex(), 1);
   table->setRangeSelected(QTableWidgetSelectionRange(0, 0, 1, 1), true);
   for (auto *button : inspector.findChildren<QPushButton *>()) {
@@ -3180,6 +3258,42 @@ void TestDap::testInspectorNestedNativeBuffers() {
   client.stop(false);
 }
 
+void TestDap::testInspectorKeepsArrayWhenLengthRefreshIsInterrupted() {
+  DapClient client;
+  client.setAdapterMetadata("cppdbg-gdb", "cppdbg");
+  QVERIFY(client.start(fakeAdapterPath(), {"--stop-on-launch"}));
+  QTRY_COMPARE(client.state(), DapClient::State::Ready);
+  client.launch(QJsonObject{{"program", "/tmp/app"}});
+  QTRY_COMPARE(client.state(), DapClient::State::Stopped);
+
+  DebugValueInspector inspector;
+  inspector.setDapClient(&client);
+  DapVariable pointer;
+  pointer.name = pointer.evaluateName = "(record).data";
+  pointer.type = "char *";
+  inspector.setValue(pointer, 100, "3");
+  auto *table = inspector.findChild<QTableWidget *>("debugValueTable");
+  QVERIFY(table);
+  QTRY_COMPARE(inspectorCell(table, 2, 0), QString("66"));
+
+  // A second console call resumes execution after the refreshed pointer
+  // arrives, before the adapter has replied to the length expression.
+  auto refresh = [&client]() {
+    emit client.inspectionInvalidated();
+    emit client.interactiveEvaluationFinished();
+  };
+  int refreshes = 0;
+  connect(&client, &DapClient::evaluateResponse, &inspector,
+          [&](int, const QString &expression) {
+            if (expression == pointer.evaluateName && ++refreshes == 1)
+              refresh();
+          });
+  refresh();
+  QTRY_COMPARE(refreshes, 2);
+  QTRY_COMPARE(inspectorCell(table, 2, 0), QString("66"));
+  QCOMPARE(table->rowCount(), 3);
+}
+
 void TestDap::testInspectorReportsErrors() {
   DapClient client;
   QVERIFY(client.start(fakeAdapterPath(), {"--stop-on-launch"}));
@@ -3247,10 +3361,10 @@ void TestDap::testInspectorWithRealDebugpy() {
   auto *table = inspector.findChild<QTableWidget *>("debugValueTable");
   auto *tree = inspector.findChild<QTreeWidget *>("debugValueTree");
   QTRY_VERIFY_WITH_TIMEOUT(tree->topLevelItem(0)->childCount() > 0, 5000);
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(2, 3) && table->item(2, 3)->text() == "423.24", 10000);
-  QCOMPARE(table->item(0, 3)->text(), QString("933.52"));
-  QCOMPARE(table->item(1, 3)->text(), QString());
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 2, 3), QString("423.24"),
+                            10000);
+  QCOMPARE(inspectorCell(table, 0, 3), QString("933.52"));
+  QCOMPARE(inspectorCell(table, 1, 3), QString());
 
   if (!qEnvironmentVariableIsEmpty("LIGHTPAD_INSPECTOR_SCREENSHOT")) {
     inspector.applyTheme(Theme());
@@ -3414,8 +3528,8 @@ struct NativeCollectionRun {
     breakpoint.line =
         firstLineContaining(source, {"int checkpoint = fixed[0];"});
     client.setBreakpoints(source, {breakpoint});
-    client.configurationDone();
     client.launch(QJsonObject{{"program", binary}, {"cwd", dir.path()}});
+    client.configurationDone();
     if (!waitForDebugSignal(stopped) || !currentDebugFrame(client, &frame)) {
       error = "GDB did not stop in the collection fixture";
       return false;
@@ -3475,27 +3589,25 @@ void TestDap::testNativeCollections() {
       expression == "message")
     format->setCurrentIndex(1);
   tabs->setCurrentIndex(1);
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(rowCount - 1, columnCount - 1) &&
-          table->item(rowCount - 1, columnCount - 1)->text() == last,
-      10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, rowCount - 1, columnCount - 1),
+                            last, 10000);
   QCOMPARE(table->rowCount(), rowCount);
   QCOMPARE(table->columnCount(), columnCount);
-  QCOMPARE(table->item(0, 0)->text(), first);
+  QCOMPARE(inspectorCell(table, 0, 0), first);
   if (expression == "text")
-    QCOMPARE(table->item(1, 0)->text(), QString("0"));
+    QCOMPARE(inspectorCell(table, 1, 0), QString("0"));
   if (expression == "fixed") {
     format->setCurrentIndex(2);
-    QCOMPARE(table->item(0, 0)->text(), QString("0x41"));
+    QCOMPARE(inspectorCell(table, 0, 0), QString("0x41"));
     format->setCurrentIndex(3);
-    QCOMPARE(table->item(0, 0)->text(), QString("0b1000001"));
+    QCOMPARE(inspectorCell(table, 0, 0), QString("0b1000001"));
     format->setCurrentIndex(4);
-    QCOMPARE(table->item(0, 0)->text(), QString("'A'"));
+    QCOMPARE(inspectorCell(table, 0, 0), QString("'A'"));
   }
   if (expression == "names")
-    QCOMPARE(table->item(1, 0)->text(), QString("\"\""));
+    QCOMPARE(inspectorCell(table, 1, 0), QString("\"\""));
   if (expression == "rows")
-    QCOMPARE(table->item(0, 2)->text(), QString());
+    QCOMPARE(inspectorCell(table, 0, 2), QString());
   if (!qEnvironmentVariableIsEmpty("LIGHTPAD_NATIVE_SCREENSHOT")) {
     inspector.applyTheme(Theme());
     inspector.resize(1000, 620);
@@ -3524,15 +3636,13 @@ void TestDap::testNativeBufferPagingAndSnapshot() {
   auto *tree = inspector.findChild<QTreeWidget *>("debugValueTree");
   auto *table = inspector.findChild<QTableWidget *>("debugValueTable");
   auto *root = tree->topLevelItem(0);
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(19, 4) && table->item(19, 4)->text() == "297", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 19, 4), QString("297"), 10000);
   QCOMPARE(root->childCount(), 101);
   tree->itemActivated(root->child(100), 0);
   QTRY_VERIFY_WITH_TIMEOUT(
       root->childCount() == 201 && root->child(199)->text(1) == "597", 10000);
   tree->itemActivated(root->child(200), 0);
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(47, 4) && table->item(47, 4)->text() == "717", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 47, 4), QString("717"), 10000);
   QCOMPARE(root->childCount(), 240);
 
   QSignalSpy watch(&inspector, &DebugValueInspector::addWatchRequested);
@@ -3551,16 +3661,14 @@ void TestDap::testNativeBufferPagingAndSnapshot() {
   inspector.findChild<QComboBox *>("debugArrayElementType")
       ->setCurrentText("int");
   inspector.findChild<QPushButton *>("debugArrayApply")->click();
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(3, 0) && table->item(3, 0)->text() == "9", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 3, 0), QString("9"), 10000);
 
   // A new selection must not receive the previous buffer's late replies.
   inspector.findChild<QSpinBox *>("debugArrayCount")->setValue(100);
   inspector.findChild<QPushButton *>("debugArrayApply")->click();
   QVERIFY(evaluateDebugObject(run.client, run.frame.id, "fixed", &value));
   inspector.setValue(value, run.frame.id);
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(5, 0) && table->item(5, 0)->text() == "-1", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 5, 0), QString("-1"), 10000);
   QCOMPARE(table->rowCount(), 6);
   QSignalSpy stopped(&run.client, &DapClient::stopped);
   run.client.stepOver(run.client.currentThreadId());
@@ -3570,7 +3678,7 @@ void TestDap::testNativeBufferPagingAndSnapshot() {
       10000);
   inspector.findChild<QComboBox *>("debugValueDisplayFormat")
       ->setCurrentIndex(2);
-  QCOMPARE(table->item(0, 0)->text(), QString("0x41"));
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 0, 0), QString("0x41"), 10000);
   run.client.stop(true);
 }
 
@@ -3588,9 +3696,8 @@ void TestDap::testNativeBufferReportsErrors() {
   inspector.findChild<QSpinBox *>("debugArrayCount")->setValue(2);
   inspector.findChild<QPushButton *>("debugArrayApply")->click();
   auto *table = inspector.findChild<QTableWidget *>("debugValueTable");
-  QTRY_VERIFY_WITH_TIMEOUT(table->item(1, 0) &&
-                               table->item(1, 0)->text().contains("unreadable"),
-                           10000);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      inspectorCell(table, 1, 0).toString().contains("unreadable"), 10000);
   QVERIFY(inspector.findChild<QLabel *>("debugValueStatus")
               ->text()
               .contains("unreadable"));
@@ -3645,8 +3752,7 @@ void TestDap::testNativeVariablesRemainStructured() {
   inspector->findChild<QSpinBox *>("debugArrayCount")->setValue(4);
   inspector->findChild<QPushButton *>("debugArrayApply")->click();
   auto *table = inspector->findChild<QTableWidget *>("debugValueTable");
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(3, 0) && table->item(3, 0)->text() == "9", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 3, 0), QString("9"), 10000);
   dialogs.last()->close();
 
   auto &watches = WatchManager::instance();
@@ -3675,28 +3781,25 @@ void TestDap::testNativeCCollections() {
   DapVariable value;
   QVERIFY(evaluateDebugObject(run.client, run.frame.id, "fixed", &value));
   inspector.setValue(value, run.frame.id);
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(2, 0) && table->item(2, 0)->text() == "30", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 2, 0), QString("30"), 10000);
   QVERIFY(evaluateDebugObject(run.client, run.frame.id, "words", &value));
   inspector.setValue(value, run.frame.id);
   tabs->setCurrentIndex(1);
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(1, 0) && table->item(1, 0)->text() == "\"beta\"", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 1, 0), QString("\"beta\""),
+                            10000);
   QVERIFY(evaluateDebugObject(run.client, run.frame.id, "heap", &value));
   inspector.setValue(value, run.frame.id);
   inspector.findChild<QSpinBox *>("debugArrayCount")->setValue(4);
   inspector.findChild<QPushButton *>("debugArrayApply")->click();
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(3, 0) && table->item(3, 0)->text() == "43", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 3, 0), QString("43"), 10000);
   QVERIFY(evaluateDebugObject(run.client, run.frame.id, "buffer", &value));
   inspector.setValue(value, run.frame.id);
   inspector.findChild<QSpinBox *>("debugArrayCount")->setValue(4);
   inspector.findChild<QPushButton *>("debugArrayApply")->click();
   inspector.findChild<QComboBox *>("debugValueDisplayFormat")
       ->setCurrentIndex(1);
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(3, 0) && table->item(3, 0)->text() == "10", 10000);
-  QCOMPARE(table->item(1, 0)->text(), QString("0"));
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 3, 0), QString("10"), 10000);
+  QCOMPARE(inspectorCell(table, 1, 0), QString("0"));
   QVERIFY(evaluateDebugObject(run.client, run.frame.id, "packet", &value));
   inspector.setValue(value, run.frame.id);
   auto *tree = inspector.findChild<QTreeWidget *>("debugValueTree");
@@ -3820,8 +3923,8 @@ struct StringSortRun {
     DapSourceBreakpoint breakpoint;
     breakpoint.line = firstLineContaining(source, {line});
     client.setBreakpoints(source, {breakpoint});
-    client.configurationDone();
     client.launch(QJsonObject{{"program", binary}, {"cwd", dir.path()}});
+    client.configurationDone();
     const QByteArray input("4\nwkue\nqoi\nsbv\nfekls\n");
     if (::write(master, input.constData(), static_cast<size_t>(input.size())) !=
             input.size() ||
@@ -3907,14 +4010,13 @@ void TestDap::testStringSortPointerArray() {
   auto *length =
       inspector->findChild<QLineEdit *>("debugArrayLengthExpression");
   QCOMPARE(length->text(), QString("count"));
-  QTRY_VERIFY_WITH_TIMEOUT(table->item(3, 0) && table->item(3, 0)->text() ==
-                                                    '"' + words.at(3) + '"',
-                           10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 3, 0), '"' + words.at(3) + '"',
+                            10000);
   QCOMPARE(inspector->findChild<QSpinBox *>("debugArrayCount")->value(), 4);
   QCOMPARE(table->rowCount(), 4);
   QCOMPARE(table->columnCount(), 1);
   for (int row = 0; row < 4; ++row)
-    QCOMPARE(table->item(row, 0)->text(), '"' + words.at(row) + '"');
+    QCOMPARE(inspectorCell(table, row, 0), '"' + words.at(row) + '"');
   if (!qEnvironmentVariableIsEmpty("LIGHTPAD_STRING_SORT_SCREENSHOT")) {
     QTest::qWait(50);
     dialogs.last()->grab().save(
@@ -3924,8 +4026,8 @@ void TestDap::testStringSortPointerArray() {
 
   inspector->findChild<QSpinBox *>("debugArrayColumns")->setValue(2);
   inspector->findChild<QPushButton *>("debugArrayApply")->click();
-  QTRY_VERIFY_WITH_TIMEOUT(table->columnCount() == 2 && table->item(3, 1) &&
-                               table->item(3, 1)->text() ==
+  QTRY_VERIFY_WITH_TIMEOUT(table->columnCount() == 2 &&
+                               inspectorCell(table, 3, 1) ==
                                    '\'' + words.at(3).mid(1, 1) + '\'',
                            10000);
   QCOMPARE(table->rowCount(), 4);
@@ -3933,14 +4035,14 @@ void TestDap::testStringSortPointerArray() {
   inspector->findChild<QComboBox *>("debugArrayLayout")->setCurrentIndex(3);
   QVERIFY(!inspector->findChild<QSpinBox *>("debugArrayColumns")->isEnabled());
   inspector->findChild<QPushButton *>("debugArrayApply")->click();
-  QTRY_VERIFY_WITH_TIMEOUT(table->columnCount() == 5 && table->item(0, 0) &&
-                               table->item(0, 0)->text() ==
+  QTRY_VERIFY_WITH_TIMEOUT(table->columnCount() == 5 &&
+                               inspectorCell(table, 0, 0) ==
                                    '\'' + words.at(0).left(1) + '\'',
                            10000);
   QCOMPARE(table->rowCount(), 4);
   for (int row = 0; row < 4; ++row) {
     for (int column = 0; column < 5; ++column) {
-      QCOMPARE(table->item(row, column)->text(),
+      QCOMPARE(inspectorCell(table, row, column),
                column < words.at(row).size()
                    ? '\'' + words.at(row).mid(column, 1) + '\''
                    : QString());
@@ -3955,7 +4057,7 @@ void TestDap::testStringSortPointerArray() {
   }
   inspector->findChild<QComboBox *>("debugValueDisplayFormat")
       ->setCurrentIndex(1);
-  QCOMPARE(table->item(0, 0)->text(),
+  QCOMPARE(inspectorCell(table, 0, 0),
            QString::number(words.at(0).at(0).unicode()));
   dialogs.last()->close();
 
@@ -3996,9 +4098,8 @@ void TestDap::testStringSortConsoleFunctionCall() {
   liveStrings.setDapClient(&run.client);
   liveStrings.setValue(strings, run.frame.id, "count");
   auto *liveTable = liveStrings.findChild<QTableWidget *>("debugValueTable");
-  QTRY_VERIFY_WITH_TIMEOUT(liveTable->item(1, 0) &&
-                               liveTable->item(1, 0)->text() == "\"qoi\"",
-                           10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(liveTable, 1, 0), QString("\"qoi\""),
+                            10000);
   QSignalSpy evaluated(&run.client, &DapClient::evaluateResponse);
   input->setText(expression);
   input->returnPressed();
@@ -4029,9 +4130,8 @@ void TestDap::testStringSortConsoleFunctionCall() {
   QTRY_VERIFY_WITH_TIMEOUT(
       liveStrings.findChild<QPushButton *>("debugArrayApply")->isEnabled(),
       10000);
-  QTRY_VERIFY_WITH_TIMEOUT(liveTable->item(1, 0) &&
-                               liveTable->item(1, 0)->text() == "\"qoi\"",
-                           10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(liveTable, 1, 0), QString("\"qoi\""),
+                            10000);
   // A breakpoint inside the call is an actual interruption. Report its error
   // once; retrying via the REPL could execute the expression a second time.
   run.client.setFunctionBreakpoints({"lexicographic_sort"});
@@ -4076,13 +4176,13 @@ void TestDap::testStringSortInspectorFollowsSteps() {
   auto *format = inspector.findChild<QComboBox *>("debugValueDisplayFormat");
   auto *apply = inspector.findChild<QPushButton *>("debugArrayApply");
   auto *filter = inspector.findChild<QLineEdit *>("debugValueFilter");
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(1, 0) && table->item(1, 0)->text() == "\"qoi\"", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 1, 0), QString("\"qoi\""),
+                            10000);
   if (characters) {
     layout->setCurrentIndex(3);
     apply->click();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        table->item(3, 4) && table->item(3, 4)->text() == "'s'", 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 3, 4), QString("'s'"),
+                              10000);
     format->setCurrentIndex(1);
   }
   filter->setText("strings");
@@ -4097,10 +4197,8 @@ void TestDap::testStringSortInspectorFollowsSteps() {
     return waitForDebugSignal(stopped);
   };
   QVERIFY(step()); // Shift wkue into slot 1.
-  QTRY_VERIFY_WITH_TIMEOUT(table->item(1, 0) &&
-                               table->item(1, 0)->text() == cell("wkue") &&
-                               apply->isEnabled(),
-                           10000);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      inspectorCell(table, 1, 0) == cell("wkue") && apply->isEnabled(), 10000);
   QCOMPARE(layout->currentIndex(), characters ? 3 : 0);
   QCOMPARE(format->currentIndex(), characters ? 1 : 0);
   QCOMPARE(filter->text(), QString("strings"));
@@ -4116,11 +4214,9 @@ void TestDap::testStringSortInspectorFollowsSteps() {
   QTRY_VERIFY_WITH_TIMEOUT(apply->isEnabled(), 10000);
   QCOMPARE(tabs->currentIndex(), 0);
   tabs->setCurrentIndex(1);
-  QTRY_VERIFY_WITH_TIMEOUT(table->item(0, 0) &&
-                               table->item(0, 0)->text() == cell("qoi") &&
-                               apply->isEnabled(),
-                           10000);
-  QCOMPARE(table->item(1, 0)->text(), cell("wkue"));
+  QTRY_VERIFY_WITH_TIMEOUT(
+      inspectorCell(table, 0, 0) == cell("qoi") && apply->isEnabled(), 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 1, 0), cell("wkue"), 10000);
   QCOMPARE(table->rowCount(), 4);
   QCOMPARE(table->columnCount(), characters ? 5 : 1);
   QVERIFY(!inspector.findChild<QLabel *>("debugValueStatus")
@@ -4138,7 +4234,8 @@ void TestDap::testStringSortInspectorFollowsSteps() {
   QTRY_VERIFY_WITH_TIMEOUT(apply->isEnabled(), 10000);
   QCOMPARE(tabs->currentIndex(), 2);
   tabs->setCurrentIndex(1);
-  QCOMPARE(table->item(0, 0)->text(), cell("qoi"));
+  // The controls become available before all array elements have arrived.
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 0, 0), cell("qoi"), 10000);
   QCOMPARE(format->currentIndex(), characters ? 1 : 0);
   if (!qEnvironmentVariableIsEmpty("LIGHTPAD_LIVE_INSPECTOR_SCREENSHOT")) {
     filter->clear();
@@ -4169,8 +4266,8 @@ void TestDap::testStringSortInspectorFollowsCallerFrame() {
   inspector.setValue(value, run.frame.id, "count");
   auto *table = inspector.findChild<QTableWidget *>("debugValueTable");
   auto *apply = inspector.findChild<QPushButton *>("debugArrayApply");
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(3, 0) && table->item(3, 0)->text() == "\"fekls\"", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 3, 0), QString("\"fekls\""),
+                            10000);
   QSignalSpy stopped(&run.client, &DapClient::stopped);
   QSignalSpy refreshed(&run.client, &DapClient::evaluateResponse);
   run.client.stepInto(run.client.currentThreadId());
@@ -4183,7 +4280,8 @@ void TestDap::testStringSortInspectorFollowsCallerFrame() {
                       [](const QList<QVariant> &response) {
                         return response.at(1).toString() == "strings";
                       }));
-  QCOMPARE(table->item(1, 0)->text(), QString("\"qoi\""));
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 1, 0), QString("\"qoi\""),
+                            10000);
   stopped.clear();
   run.client.stepOut(run.client.currentThreadId());
   QVERIFY(waitForDebugSignal(stopped));
@@ -4220,35 +4318,33 @@ void TestDap::testNativeInspectorLiveCollections() {
   heap.findChild<QPushButton *>("debugArrayApply")->click();
   auto *heapTree = heap.findChild<QTreeWidget *>("debugValueTree");
   auto *heapTable = heap.findChild<QTableWidget *>("debugValueTable");
-  QTRY_VERIFY_WITH_TIMEOUT(
-      heapTable->item(19, 4) && heapTable->item(19, 4)->text() == "297", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(heapTable, 19, 4), QString("297"),
+                            10000);
   heapTree->itemActivated(heapTree->topLevelItem(0)->child(100), 0);
   QTRY_COMPARE_WITH_TIMEOUT(heapTree->topLevelItem(0)->childCount(), 201,
                             10000);
   QVERIFY(evaluateDebugObject(run.client, run.frame.id, "values", &value));
   vector.setValue(value, run.frame.id);
   auto *vectorTable = vector.findChild<QTableWidget *>("debugValueTable");
-  QTRY_VERIFY_WITH_TIMEOUT(vectorTable->item(0, 0) &&
-                               vectorTable->item(0, 0)->text() == "12",
-                           10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(vectorTable, 0, 0), QString("12"),
+                            10000);
   QVERIFY(evaluateDebugObject(run.client, run.frame.id, "text", &value));
   text.setValue(value, run.frame.id);
   text.findChild<QComboBox *>("debugValueDisplayFormat")->setCurrentIndex(2);
   auto *textTable = text.findChild<QTableWidget *>("debugValueTable");
-  QTRY_VERIFY_WITH_TIMEOUT(
-      textTable->item(0, 0) && textTable->item(0, 0)->text() == "0x41", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(textTable, 0, 0), QString("0x41"),
+                            10000);
   const int line = firstLineContaining(run.source, {"std::free(heap);"});
   run.client.setBreakpoints(run.source, {DapSourceBreakpoint{line}});
   QSignalSpy stopped(&run.client, &DapClient::stopped);
   run.client.continueExecution();
   QVERIFY(waitForDebugSignal(stopped));
-  QTRY_VERIFY_WITH_TIMEOUT(
-      heapTable->item(0, 1) && heapTable->item(0, 1)->text() == "999", 10000);
-  QTRY_VERIFY_WITH_TIMEOUT(vectorTable->item(0, 0) &&
-                               vectorTable->item(0, 0)->text() == "77",
-                           10000);
-  QTRY_VERIFY_WITH_TIMEOUT(
-      textTable->item(0, 0) && textTable->item(0, 0)->text() == "0x5a", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(heapTable, 0, 1), QString("999"),
+                            10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(vectorTable, 0, 0), QString("77"),
+                            10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(textTable, 0, 0), QString("0x5a"),
+                            10000);
   QTRY_VERIFY_WITH_TIMEOUT(heapTree->topLevelItem(0)->childCount() == 201 &&
                                heapTree->topLevelItem(0)->child(199)->text(1) ==
                                    "597",
@@ -4276,12 +4372,11 @@ void TestDap::testPointerRowsMatrix() {
   inspector.findChild<QSpinBox *>("debugArrayCount")->setValue(2);
   inspector.findChild<QSpinBox *>("debugArrayColumns")->setValue(3);
   inspector.findChild<QPushButton *>("debugArrayApply")->click();
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(1, 2) && table->item(1, 2)->text() == "30", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 1, 2), QString("30"), 10000);
   QCOMPARE(table->rowCount(), 2);
   QCOMPARE(table->columnCount(), 3);
-  QCOMPARE(table->item(0, 2)->text(), QString("3"));
-  QCOMPARE(table->item(1, 0)->text(), QString("10"));
+  QCOMPARE(inspectorCell(table, 0, 2), QString("3"));
+  QCOMPARE(inspectorCell(table, 1, 0), QString("10"));
 
   auto *length = inspector.findChild<QLineEdit *>("debugArrayLengthExpression");
   length->setText("-1");
@@ -4363,14 +4458,13 @@ void TestDap::testVtkPythonObjectsAndArrays() {
   QVERIFY(evaluateDebugObject(client, frame.id, "point_rows", &value));
   inspector.setValue(value);
   auto *table = inspector.findChild<QTableWidget *>("debugValueTable");
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(7, 2) && !table->item(7, 2)->text().isEmpty(), 10000);
+  QTRY_VERIFY_WITH_TIMEOUT(!inspectorCell(table, 7, 2).toString().isEmpty(),
+                           10000);
   QCOMPARE(table->columnCount(), 3);
 
   QVERIFY(evaluateDebugObject(client, frame.id, "velocity", &value));
   inspector.setValue(value);
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(1, 2) && table->item(1, 2)->text() == "1.75", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 1, 2), QString("1.75"), 10000);
   QCOMPARE(table->columnCount(), 3);
   QVERIFY(evaluateDebugObject(client, frame.id, "coordinates", &value));
   inspector.setValue(value);
@@ -4439,7 +4533,6 @@ void TestDap::testOpenGLCppObjectsAndMatrices() {
   breakpoint.line = graphicsInspectionLine(source);
   QVERIFY(breakpoint.line > 0);
   client.setBreakpoints(source, {breakpoint});
-  client.configurationDone();
   DebugConfiguration configuration;
   configuration.program = binary;
   configuration.cwd = dir.path();
@@ -4447,6 +4540,7 @@ void TestDap::testOpenGLCppObjectsAndMatrices() {
   const auto adapter = DebugAdapterRegistry::instance().adapter("cppdbg-gdb");
   QVERIFY(adapter);
   client.launch(adapter->launchArguments(configuration));
+  client.configurationDone();
   QVERIFY(waitForDebugSignal(stopped));
   DapStackFrame frame;
   QVERIFY(currentDebugFrame(client, &frame));
@@ -4464,11 +4558,10 @@ void TestDap::testOpenGLCppObjectsAndMatrices() {
   inspector.setDapClient(&client);
   inspector.setValue(value);
   auto *table = inspector.findChild<QTableWidget *>("debugValueTable");
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(3, 3) && table->item(3, 3)->text() == "1", 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 3, 3), QString("1"), 10000);
   QCOMPARE(table->rowCount(), 4);
   QCOMPARE(table->columnCount(), 4);
-  QCOMPARE(table->item(0, 1)->text(), QString("0"));
+  QCOMPARE(inspectorCell(table, 0, 1), QString("0"));
   auto *tree = inspector.findChild<QTreeWidget *>("debugValueTree");
   QVERIFY(evaluateDebugObject(client, frame.id, "scene.vertices[0]", &value));
   inspector.setValue(value);
@@ -4481,12 +4574,12 @@ void TestDap::testOpenGLCppObjectsAndMatrices() {
 
   QVERIFY(evaluateDebugObject(client, frame.id, "scene.vertices", &value));
   inspector.setValue(value);
-  QTRY_VERIFY_WITH_TIMEOUT(table->item(0, 0) && table->item(0, 1), 10000);
-  QTRY_COMPARE_WITH_TIMEOUT(table->item(0, 0)->text(),
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 0, 0),
                             QString("[-0.5, -0.5, 0]"), 10000);
-  QTRY_COMPARE_WITH_TIMEOUT(table->item(0, 1)->text(), QString("[1, 0, 0, 1]"),
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 0, 1), QString("[1, 0, 0, 1]"),
                             10000);
-  QCOMPARE(table->item(1, 0)->text(), QString("[0.5, -0.5, 0]"));
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 1, 0),
+                            QString("[0.5, -0.5, 0]"), 10000);
   table->cellActivated(0, 0);
   QTRY_COMPARE_WITH_TIMEOUT(tree->topLevelItem(0)->childCount(), 3, 10000);
   auto *vertex = tree->topLevelItem(0)->child(0);
@@ -4886,11 +4979,10 @@ void TestDap::testConsoleResultOpensStructuredInspector() {
   QVERIFY(input && table);
   input->setText("matrix");
   input->returnPressed();
-  QTRY_VERIFY_WITH_TIMEOUT(
-      table->item(2, 2) && table->item(2, 2)->text() == "22.25", 5000);
+  QTRY_COMPARE_WITH_TIMEOUT(inspectorCell(table, 2, 2), QString("22.25"), 5000);
   const auto *console = panel.findChild<QPlainTextEdit *>("debugConsoleOutput");
   QVERIFY(console->toPlainText().contains("[\n"));
-  QCOMPARE(table->item(1, 2)->text(), QString());
+  QCOMPARE(inspectorCell(table, 1, 2), QString());
   client.continueExecution(1);
   QTRY_COMPARE_WITH_TIMEOUT(client.state(), DapClient::State::Running, 5000);
   QVERIFY(panel.findChild<DebugValueInspector *>("debugConsoleValueInspector")
@@ -5201,12 +5293,12 @@ void TestDap::testCppThreadSelection() {
   breakpoint.line = concurrencyMarkerLine(source);
   QVERIFY(breakpoint.line > 0);
   client.setBreakpoints(source, {breakpoint});
-  client.configurationDone();
   DebugConfiguration config;
   config.program = binary;
   client.launch(DebugAdapterRegistry::instance()
                     .adapter("cppdbg-gdb")
                     ->launchArguments(config));
+  client.configurationDone();
   QVERIFY(waitForDebugSignal(stopped));
   const int alpha = client.currentThreadId();
   QSignalSpy threads(&client, &DapClient::threadsReceived);

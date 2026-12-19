@@ -302,8 +302,7 @@ QList<QPair<QString, QString>> parseInfoLocalsOutput(const QString &raw) {
 
 DebugPanel::DebugPanel(QWidget *parent)
     : QWidget(parent), m_dapClient(nullptr), m_currentThreadId(0),
-      m_currentFrameId(-1), m_programmaticVariablesExpand(false),
-      m_variablesNameColumnUserSized(false),
+      m_currentFrameId(-1), m_variablesNameColumnUserSized(false),
       m_variablesNameColumnAutofitting(false), m_stepInProgress(false),
       m_expectStopEvent(true), m_hasLastStopEvent(false),
       m_lastStoppedThreadId(0), m_lastStoppedReason(DapStoppedReason::Unknown),
@@ -2684,13 +2683,7 @@ void DebugPanel::clearSessionState() {
   emit executionLocationChanged(QString(), 0);
   clearInlineValues();
   m_callStackTree->clear();
-  m_variablesTree->clear();
-  m_variableRefToItem.clear();
-  m_pendingTreeSummaries.clear();
-  m_pendingScopeVariableLoads.clear();
-  m_pendingVariableRequests.clear();
-  clearLocalsFallbackState();
-  m_programmaticVariablesExpand = false;
+  resetVariablesTree();
   m_variablesNameColumnUserSized = false;
   m_stepInProgress = false;
   m_expectStopEvent = true;
@@ -2818,12 +2811,7 @@ void DebugPanel::onStopped(const DapStoppedEvent &event) {
   }
 
   rememberVariableExpansion();
-  m_variablesTree->clear();
-  m_variableRefToItem.clear();
-  m_pendingTreeSummaries.clear();
-  m_pendingScopeVariableLoads.clear();
-  m_pendingVariableRequests.clear();
-  clearLocalsFallbackState();
+  resetVariablesTree();
 
   if (m_dapClient) {
     const bool canFastRefreshOnStep =
@@ -2858,12 +2846,7 @@ void DebugPanel::onContinued() {
   WatchManager::instance().invalidateValues();
   m_threadSelector->setEnabled(false);
   rememberVariableExpansion();
-  m_variablesTree->clear();
-  m_variableRefToItem.clear();
-  m_pendingTreeSummaries.clear();
-  m_pendingScopeVariableLoads.clear();
-  m_pendingVariableRequests.clear();
-  clearLocalsFallbackState();
+  resetVariablesTree();
   updateSectionSummaries();
   updateToolbarState();
 }
@@ -3155,12 +3138,7 @@ void DebugPanel::onScopesReceived(int frameId, const QList<DapScope> &scopes) {
 
   rememberVariableExpansion();
   m_nativeArrayRequests.clear();
-  m_variablesTree->clear();
-  m_variableRefToItem.clear();
-  m_pendingTreeSummaries.clear();
-  m_pendingScopeVariableLoads.clear();
-  m_pendingVariableRequests.clear();
-  clearLocalsFallbackState();
+  resetVariablesTree();
 
   QList<int> eagerScopeRefs;
   for (const DapScope &scope : scopes) {
@@ -3242,6 +3220,31 @@ void DebugPanel::onScopesReceived(int frameId, const QList<DapScope> &scopes) {
   updateSectionSummaries();
 }
 
+void DebugPanel::resetVariablesTree() {
+  m_variablesTree->clear();
+  m_variableRefToItem.clear();
+  m_pendingTreeSummaries.clear();
+  m_pendingScopeVariableLoads.clear();
+  m_pendingVariableRequests.clear();
+  clearLocalsFallbackState();
+}
+
+// Both maps hold plain pointers, so an item must leave them before it goes.
+void DebugPanel::forgetVariableChildren(QTreeWidgetItem *parent) {
+  for (int i = 0; i < parent->childCount(); ++i) {
+    QTreeWidgetItem *child = parent->child(i);
+    const int reference = child->data(0, Qt::UserRole).toInt();
+    if (m_variableRefToItem.value(reference) == child) {
+      m_variableRefToItem.remove(reference);
+      m_pendingVariableRequests.remove(reference);
+    }
+    if (m_pendingTreeSummaries.value(reference) == child) {
+      m_pendingTreeSummaries.remove(reference);
+    }
+    forgetVariableChildren(child);
+  }
+}
+
 void DebugPanel::onVariablesReceived(int variablesReference,
                                      const QList<DapVariable> &variables) {
   m_pendingVariableRequests.remove(variablesReference);
@@ -3263,11 +3266,8 @@ void DebugPanel::onVariablesReceived(int variablesReference,
     return;
   }
 
-  m_pendingTreeSummaries.clear();
-
-  while (parentItem->childCount() > 0) {
-    delete parentItem->takeChild(0);
-  }
+  forgetVariableChildren(parentItem);
+  qDeleteAll(parentItem->takeChildren());
 
   for (const DapVariable &var : variables) {
     QTreeWidgetItem *item = new QTreeWidgetItem();
@@ -3584,7 +3584,7 @@ void DebugPanel::onCallStackItemClicked(QTreeWidgetItem *item, int column) {
 }
 
 void DebugPanel::onVariableItemExpanded(QTreeWidgetItem *item) {
-  if (!item || m_programmaticVariablesExpand) {
+  if (!item) {
     return;
   }
 
@@ -4383,17 +4383,12 @@ void DebugPanel::onEvaluateResult(int requestSeq,
           item->data(0, Qt::UserRole).toInt());
       clearWatchChildren(item);
     } else {
-      std::function<void(QTreeWidgetItem *)> forget =
-          [&](QTreeWidgetItem *node) {
-            const int ref = node->data(0, Qt::UserRole).toInt();
-            if (m_variableRefToItem.value(ref) == node)
-              m_variableRefToItem.remove(ref);
-            m_pendingTreeSummaries.remove(ref);
-            m_pendingVariableRequests.remove(ref);
-            for (int c = 0; c < node->childCount(); ++c)
-              forget(node->child(c));
-          };
-      forget(item);
+      const int reference = item->data(0, Qt::UserRole).toInt();
+      if (m_variableRefToItem.value(reference) == item)
+        m_variableRefToItem.remove(reference);
+      m_pendingTreeSummaries.remove(reference);
+      m_pendingVariableRequests.remove(reference);
+      forgetVariableChildren(item);
       qDeleteAll(item->takeChildren());
     }
     item->setData(0, Qt::UserRole + (pending.watch ? 1 : 0),
@@ -4845,13 +4840,6 @@ QColor DebugPanel::consoleInfoColor() const {
     info = palette().color(QPalette::Highlight);
   }
   return info;
-}
-
-QString DebugPanel::formatVariable(const DapVariable &var) const {
-  if (var.type.isEmpty()) {
-    return var.value;
-  }
-  return QString("%1 (%2)").arg(var.value).arg(var.type);
 }
 
 QIcon DebugPanel::variableIcon(const DapVariable &var) const {

@@ -347,7 +347,7 @@ private:
   bool parseExAddress(const QString &cmd, int &i, int curLine, int &line,
                       bool &found, QString &error);
   void executeEx(const QString &command);
-  void exSubstitute(const QString &args, int line1, int line2, bool hasRange,
+  void exSubstitute(const QString &args, int line1, int line2,
                     const QString &cmdName);
   void exGlobal(const QString &args, int line1, int line2, bool hasRange,
                 bool invert);

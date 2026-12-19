@@ -309,7 +309,7 @@ bool FileDirTreeController::confirmDeletion(const QStringList &paths,
 }
 
 bool FileDirTreeController::confirmMove(const QStringList &paths,
-                                       const QString &destination) {
+                                        const QString &destination) {
   ThemedMessageBox box(parentWidget);
   box.setWindowTitle(tr("Move Files"));
   box.setIcon(ThemedMessageBox::Question);

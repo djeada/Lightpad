@@ -298,12 +298,12 @@ void TestDapIntegration::cppBreakpointInspectEvaluateContinue() {
   DapSourceBreakpoint bp;
   bp.line = sample.breakpointLine;
   client.setBreakpoints(sample.sourcePath, {bp});
-  client.configurationDone();
 
   client.launch(QJsonObject{{"program", sample.binaryPath},
                             {"cwd", m_dir.path()},
                             {"MIMode", "gdb"},
                             {"externalConsole", false}});
+  client.configurationDone();
 
   QTRY_COMPARE_WITH_TIMEOUT(stoppedSpy.count(), 1, kAdapterTimeoutMs);
   const DapStoppedEvent stop =
@@ -400,9 +400,9 @@ void TestDapIntegration::cppStepOverMovesExecution() {
   DapSourceBreakpoint bp;
   bp.line = sample.breakpointLine;
   client.setBreakpoints(sample.sourcePath, {bp});
-  client.configurationDone();
   client.launch(
       QJsonObject{{"program", sample.binaryPath}, {"cwd", m_dir.path()}});
+  client.configurationDone();
 
   QTRY_COMPARE_WITH_TIMEOUT(stoppedSpy.count(), 1, kAdapterTimeoutMs);
   const DapStoppedEvent firstStop =
@@ -487,9 +487,9 @@ void TestDapIntegration::cppConditionalBreakpointVerified() {
   bp.line = sample.breakpointLine;
   bp.condition = "input == 21";
   client.setBreakpoints(sample.sourcePath, {bp});
-  client.configurationDone();
   client.launch(
       QJsonObject{{"program", sample.binaryPath}, {"cwd", m_dir.path()}});
+  client.configurationDone();
 
   QTRY_COMPARE_WITH_TIMEOUT(bpSetSpy.count(), 1, kAdapterTimeoutMs);
   const QList<DapBreakpoint> bound =
@@ -538,9 +538,9 @@ void TestDapIntegration::cppCrashStopsWithExceptionInfo() {
   QTRY_COMPARE_WITH_TIMEOUT(readySpy.count(), 1, kAdapterTimeoutMs);
   QTRY_COMPARE_WITH_TIMEOUT(adapterInit.count(), 1, kAdapterTimeoutMs);
 
-  client.configurationDone();
   client.launch(
       QJsonObject{{"program", sample.binaryPath}, {"cwd", m_dir.path()}});
+  client.configurationDone();
 
   QTRY_COMPARE_WITH_TIMEOUT(stoppedSpy.count(), 1, kAdapterTimeoutMs);
   const DapStoppedEvent stop = stoppedSpy.at(0).at(0).value<DapStoppedEvent>();

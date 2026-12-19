@@ -102,8 +102,7 @@ private:
   int m_processId = 0;
   QSet<QString> m_breakpointFiles;
   void setState(State state);
-  void startConfigurationSequence();
-  void sendLaunchOrAttach();
+  void continueStartup();
 
   QString m_id;
   State m_state;

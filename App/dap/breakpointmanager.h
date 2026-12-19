@@ -216,6 +216,8 @@ private:
   BreakpointManager(const BreakpointManager &) = delete;
   BreakpointManager &operator=(const BreakpointManager &) = delete;
 
+  bool canSync() const;
+  void fileChanged(const QString &filePath);
   DapSourceBreakpoint toSourceBreakpoint(const Breakpoint &bp) const;
   void applyVerification(Breakpoint &bp, const DapBreakpoint &dapBp);
 

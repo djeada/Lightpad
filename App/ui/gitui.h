@@ -5,7 +5,7 @@ class QAbstractItemView;
 class QBoxLayout;
 class QString;
 class QWidget;
-class Theme;
+struct Theme;
 
 namespace GitUi {
 

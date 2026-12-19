@@ -99,8 +99,6 @@ public:
   void rederiveSemanticColors();
   void ensureReadable();
   ThemeDefinition readable() const;
-
-  static QColor lerp(const QColor &a, const QColor &b, qreal t);
 };
 
 #endif

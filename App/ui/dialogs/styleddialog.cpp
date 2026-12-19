@@ -1,5 +1,5 @@
 #include "styleddialog.h"
-#include "../../theme/themedefinition.h"
+#include "../../theme/themeengine.h"
 #include "../uistylehelper.h"
 #include <QAbstractSpinBox>
 #include <QComboBox>
@@ -7,82 +7,20 @@
 #include <QTreeWidget>
 
 namespace {
-Theme classicThemeFromDefinition(const ThemeDefinition &themeDefinition) {
-  Theme theme;
-  const ThemeColors &c = themeDefinition.colors;
-
+// Dialogs sit on chrome surfaces, not on the editor's.
+Theme classicThemeFromDefinition(const ThemeDefinition &definition) {
+  const ThemeColors &c = definition.colors;
+  Theme theme = definition.toClassicTheme();
   theme.backgroundColor = c.surfaceBase;
   theme.foregroundColor = c.textPrimary;
   theme.highlightColor = c.editorSelection;
-  theme.lineNumberAreaColor = c.editorGutter;
-
-  theme.keywordFormat_0 = c.syntaxKeyword;
-  theme.keywordFormat_1 = c.syntaxKeyword2;
-  theme.keywordFormat_2 = c.syntaxKeyword3;
   theme.searchFormat = c.editorFindMatchActive;
   theme.singleLineCommentFormat = c.textSecondary;
-  theme.functionFormat = c.syntaxFunction;
-  theme.quotationFormat = c.syntaxString;
-  theme.classFormat = c.syntaxClass;
-  theme.typeFormat = c.syntaxType;
-  theme.numberFormat = c.syntaxNumber;
-
-  theme.surfaceColor = c.surfaceRaised;
-  theme.surfaceAltColor = c.surfaceOverlay;
-  theme.borderColor = c.borderDefault;
-  theme.hoverColor = c.btnGhostHover;
-  theme.pressedColor = c.btnGhostActive;
-  theme.accentColor = c.accentPrimary;
-  theme.accentSoftColor = c.accentSoft;
-  theme.successColor = c.statusSuccess;
-  theme.warningColor = c.statusWarning;
-  theme.errorColor = c.statusError;
-  theme.infoColor = c.statusInfo;
-  theme.operatorFormat = c.syntaxOperator;
-  theme.constantFormat = c.syntaxConstant;
-  theme.escapeFormat = c.syntaxEscape;
-  theme.regexFormat = c.syntaxRegex;
-
-  theme.diagnosticErrorColor = c.diagnosticError;
-  theme.diagnosticWarningColor = c.diagnosticWarning;
-  theme.diagnosticInfoColor = c.diagnosticInfo;
-  theme.diagnosticHintColor = c.diagnosticHint;
-  theme.gitAddedColor = c.gitAdded;
-  theme.gitModifiedColor = c.gitModified;
-  theme.gitDeletedColor = c.gitDeleted;
-  theme.gitRenamedColor = c.gitRenamed;
-  theme.gitCopiedColor = c.gitCopied;
-  theme.gitUntrackedColor = c.gitUntracked;
-  theme.gitConflictedColor = c.gitConflicted;
-  theme.gitIgnoredColor = c.gitIgnored;
-  theme.diffAddedColor = c.diffAdded;
-  theme.diffModifiedColor = c.diffModified;
-  theme.diffRemovedColor = c.diffRemoved;
-  theme.diffConflictColor = c.diffConflict;
-  theme.testPassedColor = c.testPassed;
-  theme.testFailedColor = c.testFailed;
-  theme.testSkippedColor = c.testSkipped;
-  theme.testRunningColor = c.testRunning;
-  theme.testQueuedColor = c.testQueued;
-  theme.debugReadyColor = c.debugReady;
-  theme.debugStartingColor = c.debugStarting;
-  theme.debugRunningColor = c.debugRunning;
-  theme.debugPausedColor = c.debugPaused;
-  theme.debugErrorColor = c.debugError;
-  theme.debugBreakpointColor = c.debugBreakpoint;
-  theme.debugCurrentLineColor = c.debugCurrentLine;
-
-  theme.borderRadius = themeDefinition.ui.borderRadius;
-  theme.glowIntensity = themeDefinition.ui.glowIntensity;
-  theme.chromeOpacity = themeDefinition.ui.chromeOpacity;
-  theme.scanlineEffect = themeDefinition.ui.scanlineEffect;
-  theme.panelBorders = themeDefinition.ui.panelBorders;
   return theme;
 }
 } // namespace
 
-template <typename ThemeT>
-StyledDialog::SemanticStyleCache buildSemanticStyles(const ThemeT &theme) {
+StyledDialog::SemanticStyleCache buildSemanticStyles(const UiStyle &theme) {
   StyledDialog::SemanticStyleCache styles;
   styles.formDialog = UIStyleHelper::formDialogStyle(theme);
   styles.groupBox = UIStyleHelper::groupBoxStyle(theme);
@@ -106,14 +44,34 @@ StyledDialog::SemanticStyleCache buildSemanticStyles(const ThemeT &theme) {
 }
 
 StyledDialog::StyledDialog(QWidget *parent, Qt::WindowFlags flags)
-    : QDialog(parent, flags) {}
+    : QDialog(parent, flags), m_theme(classicThemeFromDefinition(
+                                  ThemeEngine::instance().activeTheme())),
+      m_semanticStyles(
+          buildSemanticStyles(ThemeEngine::instance().activeTheme())) {
+  connect(&ThemeEngine::instance(), &ThemeEngine::themeChanged, this,
+          [this](const ThemeDefinition &theme) {
+            if (isVisible()) {
+              applyTheme(theme);
+            } else {
+              m_themeOutdated = true;
+            }
+          });
+}
+
+void StyledDialog::showEvent(QShowEvent *event) {
+  if (m_themeOutdated) {
+    applyTheme(ThemeEngine::instance().activeTheme());
+  }
+  preferPrimaryButton();
+  QDialog::showEvent(event);
+}
 
 void StyledDialog::applyTheme(const Theme &theme) {
   m_theme = theme;
   m_semanticStyles = m_pendingDefinition
                          ? buildSemanticStyles(*m_pendingDefinition)
                          : buildSemanticStyles(theme);
-  m_hasSemanticStyles = true;
+  m_themeOutdated = false;
   applySemanticStyles();
 }
 
@@ -148,7 +106,9 @@ void StyledDialog::applySemanticStyles() {
   for (auto *w : findChildren<QTreeWidget *>())
     w->setStyleSheet(s.treeWidget);
   for (auto *w : findChildren<QPushButton *>())
-    w->setStyleSheet(s.secondaryButton);
+    applyRole(w);
+  for (auto *w : findChildren<QLabel *>())
+    applyRole(w);
   for (auto *w : findChildren<QTableWidget *>())
     w->setStyleSheet(s.tableWidget);
   for (auto *w : findChildren<QPlainTextEdit *>())
@@ -159,6 +119,22 @@ void StyledDialog::applySemanticStyles() {
     w->setStyleSheet(s.spinBox);
   for (auto *w : findChildren<QTabWidget *>())
     w->setStyleSheet(s.tabWidget);
+}
+
+// Enter belongs to the primary button rather than to whichever button was
+// created first.
+void StyledDialog::preferPrimaryButton() {
+  const auto buttons = findChildren<QPushButton *>();
+  QPushButton *primary = nullptr;
+  for (QPushButton *button : buttons) {
+    if (button->isDefault())
+      return;
+    if (!primary && button->property("uiRole") == "primary" &&
+        button->autoDefault())
+      primary = button;
+  }
+  if (primary)
+    setKeyboardDefault(primary);
 }
 
 void StyledDialog::setKeyboardDefault(QPushButton *button) {
@@ -172,67 +148,79 @@ void StyledDialog::setKeyboardDefault(QPushButton *button) {
   }
 }
 
-void StyledDialog::stylePrimaryButton(QPushButton *btn) {
-  if (btn) {
-    btn->setProperty("uiRole", "primary");
-    btn->setStyleSheet(m_hasSemanticStyles
-                           ? m_semanticStyles.primaryButton
-                           : UIStyleHelper::primaryButtonStyle(m_theme));
-  }
+void StyledDialog::styleButton(QPushButton *button, const char *role) {
+  if (!button)
+    return;
+  button->setProperty("uiRole", role);
+  applyRole(button);
 }
 
-void StyledDialog::styleSecondaryButton(QPushButton *btn) {
-  if (btn) {
-    btn->setProperty("uiRole", "secondary");
-    btn->setStyleSheet(m_hasSemanticStyles
-                           ? m_semanticStyles.secondaryButton
-                           : UIStyleHelper::secondaryButtonStyle(m_theme));
-  }
+void StyledDialog::styleLabel(QLabel *label, const char *role,
+                              UIStyleHelper::Tone tone) {
+  if (!label)
+    return;
+  label->setProperty("uiRole", role);
+  label->setProperty("uiTone", static_cast<int>(tone));
+  applyRole(label);
 }
 
-void StyledDialog::styleDangerButton(QPushButton *btn) {
-  if (btn) {
-    btn->setProperty("uiRole", "danger");
-    btn->setStyleSheet(m_hasSemanticStyles
-                           ? m_semanticStyles.dangerButton
-                           : UIStyleHelper::dangerButtonStyle(m_theme));
-  }
+void StyledDialog::applyRole(QPushButton *button) {
+  const QString role = button->property("uiRole").toString();
+  button->setStyleSheet(role == "primary"  ? m_semanticStyles.primaryButton
+                        : role == "danger" ? m_semanticStyles.dangerButton
+                                           : m_semanticStyles.secondaryButton);
+}
+
+void StyledDialog::applyRole(QLabel *label) {
+  const QString role = label->property("uiRole").toString();
+  const auto tone =
+      static_cast<UIStyleHelper::Tone>(label->property("uiTone").toInt());
+  if (role == "title")
+    label->setStyleSheet(m_semanticStyles.titleLabel);
+  else if (role == "subdued")
+    label->setStyleSheet(m_semanticStyles.subduedLabel);
+  else if (role == "section")
+    label->setStyleSheet(m_semanticStyles.sectionLabel);
+  else if (role == "empty")
+    label->setStyleSheet(m_semanticStyles.emptyState);
+  else if (role == "tone")
+    label->setStyleSheet(UIStyleHelper::toneLabelStyle(m_theme, tone));
+  else if (role == "badge")
+    label->setStyleSheet(UIStyleHelper::badgeStyle(m_theme, tone));
+}
+
+void StyledDialog::stylePrimaryButton(QPushButton *button) {
+  styleButton(button, "primary");
+}
+
+void StyledDialog::styleSecondaryButton(QPushButton *button) {
+  styleButton(button, "secondary");
+}
+
+void StyledDialog::styleDangerButton(QPushButton *button) {
+  styleButton(button, "danger");
 }
 
 void StyledDialog::styleTitleLabel(QLabel *label) {
-  if (label)
-    label->setStyleSheet(m_hasSemanticStyles
-                             ? m_semanticStyles.titleLabel
-                             : UIStyleHelper::titleLabelStyle(m_theme));
+  styleLabel(label, "title");
 }
 
 void StyledDialog::styleSubduedLabel(QLabel *label) {
-  if (label)
-    label->setStyleSheet(m_hasSemanticStyles
-                             ? m_semanticStyles.subduedLabel
-                             : UIStyleHelper::subduedLabelStyle(m_theme));
+  styleLabel(label, "subdued");
 }
 
 void StyledDialog::styleSectionLabel(QLabel *label) {
-  if (label)
-    label->setStyleSheet(m_hasSemanticStyles
-                             ? m_semanticStyles.sectionLabel
-                             : UIStyleHelper::sectionLabelStyle(m_theme));
+  styleLabel(label, "section");
 }
 
 void StyledDialog::styleEmptyState(QLabel *label) {
-  if (label)
-    label->setStyleSheet(m_hasSemanticStyles
-                             ? m_semanticStyles.emptyState
-                             : UIStyleHelper::emptyStateStyle(m_theme));
+  styleLabel(label, "empty");
 }
 
 void StyledDialog::styleToneLabel(QLabel *label, UIStyleHelper::Tone tone) {
-  if (label)
-    label->setStyleSheet(UIStyleHelper::toneLabelStyle(m_theme, tone));
+  styleLabel(label, "tone", tone);
 }
 
 void StyledDialog::styleBadge(QLabel *label, UIStyleHelper::Tone tone) {
-  if (label)
-    label->setStyleSheet(UIStyleHelper::badgeStyle(m_theme, tone));
+  styleLabel(label, "badge", tone);
 }

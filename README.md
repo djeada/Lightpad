@@ -36,9 +36,10 @@ Cpp, Python, JavaScript, TypeScript, Java, Rust, Go, HTML, CSS, JSON, YAML, Mark
 - CMake 3.16+
 - zlib development library (Debian/Ubuntu: `zlib1g-dev`)
 - SQLite 3.37+ development library (Debian/Ubuntu: `libsqlite3-dev`)
-- Qt 6 (Core, Widgets, Gui, Sql)
+- Qt 6 (Core, Widgets, Gui, Network, and Test when building tests)
 - Optional: Qt6Pdf + Qt6PdfWidgets for the PDF viewer
   - Disable with `-DENABLE_PDF_SUPPORT=OFF`
+- Qt6WebEngineWidgets enables the browser-based Markdown preview when available.
 
 ## Build on Linux (Ubuntu/Debian)
 ```bash
@@ -69,19 +70,24 @@ make run
 `make install` calls `scripts/install-deps.sh`, which installs the default Qt6-based development toolchain on supported platforms.
 Use `make install INSTALL_ARGS=--dry-run` to preview what it will do.
 
+Run `make test` to build and run the test suite. Use `make format-check` to
+check C and C++ formatting in the application and unit tests without changing
+files. `make format` applies the same checks with clang-format and leaves
+bundled libraries and project templates alone.
+
 ## Build on macOS
 ```bash
-brew install qt cmake zlib
+brew install qt cmake zlib sqlite
 git clone https://github.com/djeada/Lightpad.git
 cd Lightpad
-cmake -S . -B build -DBUILD_TESTS=ON
+cmake -S . -B build -DBUILD_TESTS=ON -DCMAKE_PREFIX_PATH="$(brew --prefix sqlite)"
 cmake --build build
 ./build/App/Lightpad.app/Contents/MacOS/Lightpad
 ```
 
 ## Build on Windows
 1. Install Qt 6, CMake, and vcpkg.
-2. Install zlib with `vcpkg install zlib:x64-windows-static-md`.
+2. Install zlib and SQLite with `vcpkg install zlib:x64-windows-static-md sqlite3:x64-windows-static-md`.
 3. Configure CMake with your Qt prefix, `-DCMAKE_TOOLCHAIN_FILE=<vcpkg-root>/scripts/buildsystems/vcpkg.cmake`, and `-DVCPKG_TARGET_TRIPLET=x64-windows-static-md`, then build.
 4. The binary is produced in the build output directory.
 

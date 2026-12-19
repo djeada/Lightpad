@@ -582,12 +582,12 @@ void LineNumberArea::mousePressEvent(QMouseEvent *event) {
     return;
   }
 
-  if (m_foldingEnabled && m_editor->m_codeFolding) {
+  if (m_foldingEnabled) {
     int foldX = numberAreaWidth() - FOLD_INDICATOR_WIDTH;
     if (event->pos().x() >= foldX && event->pos().x() < numberAreaWidth()) {
       int blockNumber = clickedLine - 1;
-      CodeFoldingManager *folding = m_editor->m_codeFolding;
-      if (folding->isFoldable(blockNumber) || folding->isFolded(blockNumber)) {
+      const auto &folding = m_editor->m_codeFolding;
+      if (folding.isFoldable(blockNumber) || folding.isFolded(blockNumber)) {
         m_editor->toggleFoldAtLine(blockNumber);
         event->accept();
         return;
@@ -766,10 +766,10 @@ void LineNumberArea::paintEvent(QPaintEvent *event) {
         painter.restore();
       }
 
-      if (m_foldingEnabled && m_editor->m_codeFolding) {
-        CodeFoldingManager *folding = m_editor->m_codeFolding;
-        bool foldable = folding->isFoldable(blockNumber);
-        bool folded = folding->isFolded(blockNumber);
+      if (m_foldingEnabled) {
+        const auto &folding = m_editor->m_codeFolding;
+        bool foldable = folding.isFoldable(blockNumber);
+        bool folded = folding.isFolded(blockNumber);
 
         if (foldable || folded) {
           const int foldX = numberArea - FOLD_INDICATOR_WIDTH;

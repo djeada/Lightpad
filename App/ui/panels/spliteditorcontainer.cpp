@@ -1,79 +1,50 @@
 #include "spliteditorcontainer.h"
-#include "../../core/lightpadtabwidget.h"
-#include "../../core/logging/logger.h"
-#include "../mainwindow.h"
-
 #include "../../core/lightpadpage.h"
+#include "../../core/lightpadtabwidget.h"
 #include <QApplication>
-#include <QFocusEvent>
 #include <QVBoxLayout>
-#include <algorithm>
 
-SplitEditorContainer::SplitEditorContainer(QWidget *parent)
-    : QWidget(parent), m_mainWindow(nullptr), m_rootSplitter(nullptr),
-      m_currentTabWidget(nullptr), m_tabWidgetCounter(0) {
+namespace {
+QSplitter *makeSplitter(Qt::Orientation orientation, QWidget *parent) {
+  auto *splitter = new QSplitter(orientation, parent);
+  splitter->setHandleWidth(6);
+  splitter->setChildrenCollapsible(false);
+  return splitter;
+}
+} // namespace
+
+SplitEditorContainer::SplitEditorContainer(QWidget *parent,
+                                           LightpadTabWidget *initial)
+    : QWidget(parent), m_rootSplitter(makeSplitter(Qt::Horizontal, this)) {
   setObjectName("splitEditorContainer");
-  setupUI();
-}
-
-SplitEditorContainer::~SplitEditorContainer() {}
-
-void SplitEditorContainer::adoptTabWidget(LightpadTabWidget *tabWidget) {
-  if (!tabWidget || !m_rootSplitter) {
-    return;
-  }
-
-  QWidget *parentWidget = tabWidget->parentWidget();
-  if (parentWidget && parentWidget != this) {
-    tabWidget->setParent(this);
-  }
-
-  while (m_rootSplitter->count() > 0) {
-    QWidget *w = m_rootSplitter->widget(0);
-    if (w) {
-      w->setParent(nullptr);
-    } else {
-      break;
-    }
-  }
-
-  m_rootSplitter->addWidget(tabWidget);
-  m_tabWidgets.clear();
-  m_tabWidgets.append(tabWidget);
-
-  if (m_mainWindow) {
-    tabWidget->setMainWindow(m_mainWindow);
-  }
-  tabWidget->installEventFilter(this);
-  updateFocus(tabWidget);
-}
-
-void SplitEditorContainer::setupUI() {
-  QVBoxLayout *layout = new QVBoxLayout(this);
+  auto *layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
-  layout->setSpacing(0);
-
-  m_rootSplitter = new QSplitter(Qt::Horizontal, this);
   m_rootSplitter->setObjectName("splitEditorRootSplitter");
-  m_rootSplitter->setHandleWidth(6);
-  m_rootSplitter->setChildrenCollapsible(false);
   layout->addWidget(m_rootSplitter);
 
-  QApplication::instance()->installEventFilter(this);
+  m_currentTabWidget = initial ? initial : createTabWidget();
+  m_rootSplitter->addWidget(m_currentTabWidget);
+  m_tabWidgets.append(m_currentTabWidget);
+  updateSidebarHosting();
 
-  LightpadTabWidget *initialTabWidget = createTabWidget();
-  m_rootSplitter->addWidget(initialTabWidget);
-  m_currentTabWidget = initialTabWidget;
+  // Observe focus after Qt has given it to the child. Moving focus to the
+  // tab bar during FocusIn would steal the first click from the editor.
+  connect(qApp, &QApplication::focusChanged, this,
+          [this](QWidget *, QWidget *now) {
+            for (QWidget *widget = now; widget && widget != this;
+                 widget = widget->parentWidget()) {
+              if (auto *tabs = qobject_cast<LightpadTabWidget *>(widget)) {
+                setCurrentTabWidget(tabs);
+                return;
+              }
+            }
+          });
 }
 
 void SplitEditorContainer::setMainWindow(MainWindow *window) {
   m_mainWindow = window;
-
-  for (LightpadTabWidget *tabWidget : m_tabWidgets) {
-    if (tabWidget) {
-      tabWidget->setMainWindow(m_mainWindow);
-    }
-  }
+  for (auto *tabs : allTabWidgets())
+    tabs->setMainWindow(window);
 }
 
 LightpadTabWidget *SplitEditorContainer::currentTabWidget() const {
@@ -82,89 +53,59 @@ LightpadTabWidget *SplitEditorContainer::currentTabWidget() const {
 
 QList<LightpadTabWidget *> SplitEditorContainer::allTabWidgets() const {
   QList<LightpadTabWidget *> result;
-  for (const QPointer<LightpadTabWidget> &ptr : m_tabWidgets) {
-    if (ptr) {
-      result.append(ptr);
-    }
+  for (const auto &tabs : m_tabWidgets) {
+    if (tabs)
+      result.append(tabs);
   }
   return result;
 }
 
-int SplitEditorContainer::groupCount() const {
-  int count = 0;
-  for (const QPointer<LightpadTabWidget> &ptr : m_tabWidgets) {
-    if (ptr) {
-      count++;
-    }
-  }
-  return count;
-}
+int SplitEditorContainer::groupCount() const { return allTabWidgets().size(); }
 
 LightpadTabWidget *SplitEditorContainer::split(SplitOrientation orientation) {
-  if (!m_currentTabWidget) {
-    LOG_WARNING("Cannot split: no current tab widget");
+  auto *current = currentTabWidget();
+  if (!current)
     return nullptr;
-  }
-
-  Qt::Orientation qtOrientation = (orientation == SplitOrientation::Horizontal)
-                                      ? Qt::Horizontal
-                                      : Qt::Vertical;
-
-  QSplitter *parentSplitter = findParentSplitter(m_currentTabWidget);
-  if (!parentSplitter) {
-    LOG_ERROR("Cannot find parent splitter for current tab widget");
+  auto *parent = qobject_cast<QSplitter *>(current->parentWidget());
+  if (!parent)
     return nullptr;
-  }
 
-  int index = parentSplitter->indexOf(m_currentTabWidget);
-  if (index == -1) {
-    LOG_ERROR("Current tab widget not found in parent splitter");
-    return nullptr;
-  }
+  const auto direction = orientation == SplitOrientation::Horizontal
+                             ? Qt::Horizontal
+                             : Qt::Vertical;
+  const int index = parent->indexOf(current);
+  // Divide the document area evenly. Only the original pane has to make
+  // room for the explorer.
+  const bool horizontal = direction == Qt::Horizontal;
+  const int extent = horizontal ? current->width() : current->height();
+  const auto *page = current->getCurrentPage();
+  const int sidebar = horizontal && page ? page->visibleExplorerWidth() : 0;
+  const int available = extent - parent->handleWidth();
+  const int second = qMax(1, (available - sidebar) / 2);
+  const int first = qMax(1, available - second);
+  auto *next = createTabWidget();
+  // Keep the list in the same order as the splitter tree, including when
+  // splitting a pane in the middle of the workspace.
+  m_tabWidgets.insert(m_tabWidgets.indexOf(current) + 1, next);
 
-  LightpadTabWidget *newTabWidget = createTabWidget();
-
-  if (parentSplitter->orientation() == qtOrientation) {
-    parentSplitter->insertWidget(index + 1, newTabWidget);
-
-    const int groups = parentSplitter->count();
-    const int total = qtOrientation == Qt::Horizontal
-                          ? parentSplitter->width()
-                          : parentSplitter->height();
-    if (groups > 0 && total > 0) {
-      parentSplitter->setSizes(QList<int>(groups, total / groups));
-    }
+  if (parent->orientation() == direction) {
+    auto sizes = parent->sizes();
+    parent->insertWidget(index + 1, next);
+    sizes[index] = first;
+    sizes.insert(index + 1, second);
+    parent->setSizes(sizes);
   } else {
-
-    QSplitter *newSplitter = new QSplitter(qtOrientation, this);
-    newSplitter->setHandleWidth(6);
-    newSplitter->setChildrenCollapsible(false);
-
-    QList<int> parentSizes = parentSplitter->sizes();
-
-    m_currentTabWidget->setParent(nullptr);
-    newSplitter->addWidget(m_currentTabWidget);
-    newSplitter->addWidget(newTabWidget);
-
-    parentSplitter->insertWidget(index, newSplitter);
-
-    parentSplitter->setSizes(parentSizes);
-
-    int size = (qtOrientation == Qt::Horizontal) ? newSplitter->width() / 2
-                                                 : newSplitter->height() / 2;
-    newSplitter->setSizes({size, size});
+    auto *nested = makeSplitter(direction, this);
+    parent->replaceWidget(index, nested);
+    nested->addWidget(current);
+    nested->addWidget(next);
+    nested->setSizes({first, second});
   }
-
-  LOG_INFO(QString("Created new editor split (%1)")
-               .arg(orientation == SplitOrientation::Horizontal ? "horizontal"
-                                                                : "vertical"));
 
   updateSidebarHosting();
   emit splitCountChanged(groupCount());
-
-  updateFocus(newTabWidget);
-
-  return newTabWidget;
+  setCurrentTabWidget(next);
+  return next;
 }
 
 LightpadTabWidget *SplitEditorContainer::splitHorizontal() {
@@ -176,304 +117,106 @@ LightpadTabWidget *SplitEditorContainer::splitVertical() {
 }
 
 bool SplitEditorContainer::closeCurrentGroup() {
-  if (groupCount() <= 1) {
-    LOG_DEBUG("Cannot close the last editor group");
+  auto *current = currentTabWidget();
+  const auto groups = allTabWidgets();
+  const int index = groups.indexOf(current);
+  if (index < 0 || groups.size() <= 1 || !current->closeAllTabs())
     return false;
-  }
 
-  if (!m_currentTabWidget) {
-    return false;
-  }
-
-  int currentIndex = findTabWidgetIndex(m_currentTabWidget);
-  LightpadTabWidget *nextFocus = nullptr;
-
-  for (int i = currentIndex + 1; i < m_tabWidgets.size(); i++) {
-    if (m_tabWidgets[i]) {
-      nextFocus = m_tabWidgets[i];
-      break;
-    }
-  }
-  if (!nextFocus) {
-    for (int i = currentIndex - 1; i >= 0; i--) {
-      if (m_tabWidgets[i]) {
-        nextFocus = m_tabWidgets[i];
-        break;
-      }
-    }
-  }
-
-  if (!m_currentTabWidget->closeAllTabs()) {
-    return false;
-  }
-
-  m_tabWidgets.removeAll(m_currentTabWidget);
-  m_currentTabWidget->deleteLater();
-  m_currentTabWidget = nullptr;
-
-  cleanupEmptySplitters();
-
-  if (nextFocus) {
-    updateFocus(nextFocus);
-  }
-
+  removeGroup(current);
+  setCurrentTabWidget(
+      groups.at(index + 1 < groups.size() ? index + 1 : index - 1));
   updateSidebarHosting();
-  LOG_INFO("Closed editor group");
   emit splitCountChanged(groupCount());
-
   return true;
 }
 
-void SplitEditorContainer::focusNextGroup() {
-  QList<LightpadTabWidget *> widgets = allTabWidgets();
-  if (widgets.size() <= 1) {
+void SplitEditorContainer::removeGroup(LightpadTabWidget *tabs) {
+  auto *splitter = qobject_cast<QSplitter *>(tabs->parentWidget());
+  m_tabWidgets.removeAll(tabs);
+  // Deferred deletion is safe for actions invoked from a tab. Detach now so
+  // both the layout and explorer ownership are correct before the next event.
+  tabs->setParent(this);
+  tabs->deleteLater();
+  if (!splitter || splitter == m_rootSplitter || splitter->count() != 1)
     return;
-  }
 
-  int currentIndex = widgets.indexOf(m_currentTabWidget);
-  int nextIndex = (currentIndex + 1) % widgets.size();
-  updateFocus(widgets[nextIndex]);
+  // Only the immediate parent can have lost a child. Promote its remaining
+  // subtree intact, preserving the orientation and sizes of the other panes.
+  auto *outer = qobject_cast<QSplitter *>(splitter->parentWidget());
+  const int index = outer->indexOf(splitter);
+  const auto sizes = outer->sizes();
+  splitter->setParent(this);
+  outer->insertWidget(index, splitter->widget(0));
+  outer->setSizes(sizes);
+  splitter->deleteLater();
 }
 
-void SplitEditorContainer::focusPreviousGroup() {
-  QList<LightpadTabWidget *> widgets = allTabWidgets();
-  if (widgets.size() <= 1) {
-    return;
-  }
+void SplitEditorContainer::focusNextGroup() { focusRelativeGroup(1); }
 
-  int currentIndex = widgets.indexOf(m_currentTabWidget);
-  int prevIndex = (currentIndex - 1 + widgets.size()) % widgets.size();
-  updateFocus(widgets[prevIndex]);
+void SplitEditorContainer::focusPreviousGroup() { focusRelativeGroup(-1); }
+
+void SplitEditorContainer::focusRelativeGroup(int delta) {
+  const auto groups = allTabWidgets();
+  if (groups.size() <= 1)
+    return;
+  const int index = groups.indexOf(m_currentTabWidget);
+  setCurrentTabWidget(
+      groups.at((index + delta + groups.size()) % groups.size()));
 }
 
 bool SplitEditorContainer::hasSplits() const { return groupCount() > 1; }
 
 bool SplitEditorContainer::unsplitAll() {
-  if (groupCount() <= 1) {
+  const auto groups = allTabWidgets();
+  if (groups.size() <= 1)
     return true;
-  }
 
-  LightpadTabWidget *first = nullptr;
-  for (const QPointer<LightpadTabWidget> &ptr : m_tabWidgets) {
-    if (!ptr) {
-      continue;
-    }
-    if (!first) {
-      first = ptr;
-    } else if (!ptr->closeAllTabs()) {
+  for (int i = 1; i < groups.size(); ++i) {
+    if (!groups.at(i)->closeAllTabs())
       return false;
-    }
   }
+  for (int i = 1; i < groups.size(); ++i)
+    removeGroup(groups.at(i));
 
-  first = nullptr;
-  for (QPointer<LightpadTabWidget> &ptr : m_tabWidgets) {
-    if (ptr) {
-      if (!first) {
-        first = ptr;
-      } else {
-        ptr->deleteLater();
-        ptr = nullptr;
-      }
-    }
-  }
-
-  m_tabWidgets.erase(std::remove_if(m_tabWidgets.begin(), m_tabWidgets.end(),
-                                    [](const QPointer<LightpadTabWidget> &ptr) {
-                                      return ptr.isNull();
-                                    }),
-                     m_tabWidgets.end());
-
-  cleanupEmptySplitters();
-
-  if (first) {
-
-    first->setParent(nullptr);
-
-    while (m_rootSplitter->count() > 0) {
-      QWidget *w = m_rootSplitter->widget(0);
-      if (w && w != first) {
-        w->deleteLater();
-      }
-      if (w) {
-        w->setParent(nullptr);
-      } else {
-        break;
-      }
-    }
-
-    m_rootSplitter->addWidget(first);
-    updateFocus(first);
-  }
-
+  setCurrentTabWidget(groups.first());
   updateSidebarHosting();
-  LOG_INFO("Reset to single editor view");
   emit splitCountChanged(groupCount());
   return true;
 }
 
-void SplitEditorContainer::setCurrentTabWidget(LightpadTabWidget *tabWidget) {
-  if (tabWidget && findTabWidgetIndex(tabWidget) >= 0 &&
-      m_currentTabWidget != tabWidget) {
-    updateFocus(tabWidget);
-  }
-}
+void SplitEditorContainer::setCurrentTabWidget(LightpadTabWidget *tabs) {
+  if (!tabs || tabs == m_currentTabWidget || !m_tabWidgets.contains(tabs))
+    return;
+  m_currentTabWidget = tabs;
 
-bool SplitEditorContainer::eventFilter(QObject *watched, QEvent *event) {
-  if (event->type() == QEvent::FocusIn) {
-
-    for (LightpadTabWidget *tabWidget : allTabWidgets()) {
-      if (tabWidget &&
-          (watched == tabWidget ||
-           tabWidget->isAncestorOf(qobject_cast<QWidget *>(watched)))) {
-        if (m_currentTabWidget != tabWidget) {
-          updateFocus(tabWidget);
-        }
-        break;
-      }
-    }
+  QWidget *focus = QApplication::focusWidget();
+  if (focus != tabs && !tabs->isAncestorOf(focus)) {
+    auto *page = tabs->getCurrentPage();
+    if (page && page->getTextArea())
+      page->getTextArea()->setFocus();
+    else
+      tabs->setFocus();
   }
-  return QWidget::eventFilter(watched, event);
-}
-
-void SplitEditorContainer::onTabWidgetFocused() {
-  LightpadTabWidget *sender =
-      qobject_cast<LightpadTabWidget *>(QObject::sender());
-  if (sender && sender != m_currentTabWidget) {
-    updateFocus(sender);
-  }
+  emit currentGroupChanged(tabs);
 }
 
 LightpadTabWidget *SplitEditorContainer::createTabWidget() {
-  LightpadTabWidget *tabWidget = new LightpadTabWidget(this);
-  tabWidget->setObjectName(
+  auto *tabs = new LightpadTabWidget(this);
+  tabs->setObjectName(
       QString("splitEditorTabWidget%1").arg(++m_tabWidgetCounter));
-
-  if (m_mainWindow) {
-    tabWidget->setMainWindow(m_mainWindow);
-  }
-
-  tabWidget->installEventFilter(this);
-
-  m_tabWidgets.append(tabWidget);
-
-  return tabWidget;
+  if (m_mainWindow)
+    tabs->setMainWindow(m_mainWindow);
+  return tabs;
 }
 
 void SplitEditorContainer::updateSidebarHosting() {
-
-  LightpadTabWidget *host = nullptr;
-  QWidget *node = m_rootSplitter;
-  while (node) {
-    if (auto *tw = qobject_cast<LightpadTabWidget *>(node)) {
-      host = tw;
-      break;
-    }
-    auto *splitter = qobject_cast<QSplitter *>(node);
-    node = (splitter && splitter->count() > 0) ? splitter->widget(0) : nullptr;
-  }
-  for (LightpadTabWidget *tw : allTabWidgets()) {
-    if (!tw) {
-      continue;
-    }
-    tw->setProperty("lightpadSidebarHost", tw == host);
-    for (int i = 0; i < tw->count(); ++i) {
-      if (auto *page = qobject_cast<LightpadPage *>(tw->widget(i))) {
+  const auto groups = allTabWidgets();
+  for (auto *tabs : groups) {
+    tabs->setProperty("lightpadSidebarHost", tabs == groups.first());
+    for (int i = 0; i < tabs->count(); ++i) {
+      if (auto *page = tabs->getPage(i))
         page->refreshTreeVisibility();
-      }
     }
   }
-}
-
-void SplitEditorContainer::updateFocus(LightpadTabWidget *tabWidget) {
-  if (m_currentTabWidget == tabWidget) {
-    return;
-  }
-
-  m_currentTabWidget = tabWidget;
-
-  if (tabWidget) {
-    tabWidget->setFocus();
-  }
-
-  emit currentGroupChanged(tabWidget);
-  LOG_DEBUG(QString("Editor group focus changed (total groups: %1)")
-                .arg(groupCount()));
-}
-
-void SplitEditorContainer::cleanupEmptySplitters() {
-
-  std::function<void(QSplitter *)> cleanup = [&](QSplitter *splitter) {
-    if (!splitter || splitter == m_rootSplitter) {
-      return;
-    }
-
-    for (int i = splitter->count() - 1; i >= 0; i--) {
-      QSplitter *childSplitter = qobject_cast<QSplitter *>(splitter->widget(i));
-      if (childSplitter) {
-        cleanup(childSplitter);
-      }
-    }
-
-    if (splitter->count() == 0) {
-      splitter->deleteLater();
-    }
-
-    else if (splitter->count() == 1) {
-      QWidget *child = splitter->widget(0);
-      QSplitter *parent = qobject_cast<QSplitter *>(splitter->parentWidget());
-      if (parent) {
-        int index = parent->indexOf(splitter);
-        child->setParent(nullptr);
-        parent->insertWidget(index, child);
-        splitter->deleteLater();
-      }
-    }
-  };
-
-  for (int i = m_rootSplitter->count() - 1; i >= 0; i--) {
-    QSplitter *childSplitter =
-        qobject_cast<QSplitter *>(m_rootSplitter->widget(i));
-    if (childSplitter) {
-      cleanup(childSplitter);
-    }
-  }
-
-  if (m_rootSplitter->count() == 1) {
-    QSplitter *childSplitter =
-        qobject_cast<QSplitter *>(m_rootSplitter->widget(0));
-    if (childSplitter) {
-      while (childSplitter->count() > 0) {
-        QWidget *w = childSplitter->widget(0);
-        w->setParent(nullptr);
-        m_rootSplitter->addWidget(w);
-      }
-      childSplitter->deleteLater();
-    }
-  }
-}
-
-QSplitter *SplitEditorContainer::findParentSplitter(QWidget *widget) const {
-  if (!widget) {
-    return nullptr;
-  }
-
-  QWidget *parent = widget->parentWidget();
-  while (parent) {
-    QSplitter *splitter = qobject_cast<QSplitter *>(parent);
-    if (splitter) {
-      return splitter;
-    }
-    parent = parent->parentWidget();
-  }
-  return nullptr;
-}
-
-int SplitEditorContainer::findTabWidgetIndex(
-    LightpadTabWidget *tabWidget) const {
-  for (int i = 0; i < m_tabWidgets.size(); i++) {
-    if (m_tabWidgets[i] == tabWidget) {
-      return i;
-    }
-  }
-  return -1;
 }

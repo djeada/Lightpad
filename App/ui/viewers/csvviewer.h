@@ -58,12 +58,15 @@ signals:
 
 protected:
   void changeEvent(QEvent *event) override;
+  void showEvent(QShowEvent *event) override;
 
 private:
   void setupUi();
   void applyStyle();
   void reload();
   void fitColumns();
+  // Widths measured before the first show used the wrong font.
+  bool m_refitOnShow = true;
   void applyFilter(const QString &text);
   // Re-measures rows; `keepTopRow` keeps the row now at the top in place.
   void refreshRowHeights(bool keepTopRow = false);

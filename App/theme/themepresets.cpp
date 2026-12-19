@@ -21,9 +21,9 @@ ThemeDefinition minimalDark() {
   c.editorSelection = QColor("#16324a");
   c.editorSelectionFg = QColor("#eef4fb");
   c.editorCursor = QColor("#8ad1ff");
-  c.editorFindMatch = QColor("#e6b45040");
-  c.editorFindMatchActive = QColor("#e6b45088");
-  c.editorBracketMatch = QColor("#8ad1ff40");
+  c.editorFindMatch = QColor("#40e6b450");
+  c.editorFindMatchActive = QColor("#88e6b450");
+  c.editorBracketMatch = QColor("#408ad1ff");
   c.editorIndentGuide = QColor("#1c232d");
   c.editorWhitespace = QColor("#252e39");
 
@@ -85,7 +85,7 @@ ThemeDefinition minimalDark() {
 
   c.accentPrimary = QColor("#8ad1ff");
   c.accentSoft = QColor("#12293d");
-  c.accentGlow = QColor("#8ad1ff24");
+  c.accentGlow = QColor("#248ad1ff");
 
   c.scrollTrack = QColor("#0b0e12");
   c.scrollThumb = QColor("#232b35");
@@ -156,9 +156,9 @@ ThemeDefinition githubDark() {
   c.editorSelection = QColor("#274463");
   c.editorSelectionFg = QColor("#d1d7e0");
   c.editorCursor = QColor("#539bf5");
-  c.editorFindMatch = QColor("#c6902640");
-  c.editorFindMatchActive = QColor("#c6902690");
-  c.editorBracketMatch = QColor("#6cb6ff40");
+  c.editorFindMatch = QColor("#40c69026");
+  c.editorFindMatchActive = QColor("#90c69026");
+  c.editorBracketMatch = QColor("#406cb6ff");
   c.editorIndentGuide = QColor("#373e47");
   c.editorWhitespace = QColor("#444c56");
 
@@ -220,7 +220,7 @@ ThemeDefinition githubDark() {
 
   c.accentPrimary = QColor("#539bf5");
   c.accentSoft = QColor("#223a5a");
-  c.accentGlow = QColor("#539bf526");
+  c.accentGlow = QColor("#26539bf5");
 
   c.scrollTrack = QColor("#22272e");
   c.scrollThumb = QColor("#444c56");
@@ -291,9 +291,9 @@ ThemeDefinition midnightBlue() {
   c.editorSelection = QColor("#1f3a5f");
   c.editorSelectionFg = QColor("#e6edf3");
   c.editorCursor = QColor("#58a6ff");
-  c.editorFindMatch = QColor("#f2cc6040");
-  c.editorFindMatchActive = QColor("#f2cc6090");
-  c.editorBracketMatch = QColor("#58a6ff40");
+  c.editorFindMatch = QColor("#40f2cc60");
+  c.editorFindMatchActive = QColor("#90f2cc60");
+  c.editorBracketMatch = QColor("#4058a6ff");
   c.editorIndentGuide = QColor("#21262d");
   c.editorWhitespace = QColor("#30363d");
 
@@ -355,7 +355,7 @@ ThemeDefinition midnightBlue() {
 
   c.accentPrimary = QColor("#58a6ff");
   c.accentSoft = QColor("#1f3a5f");
-  c.accentGlow = QColor("#58a6ff40");
+  c.accentGlow = QColor("#4058a6ff");
 
   c.scrollTrack = QColor("#0d1117");
   c.scrollThumb = QColor("#30363d");
@@ -425,9 +425,9 @@ ThemeDefinition dracula() {
   c.editorSelection = QColor("#44475a");
   c.editorSelectionFg = QColor("#f8f8f2");
   c.editorCursor = QColor("#f8f8f2");
-  c.editorFindMatch = QColor("#ffb86c40");
-  c.editorFindMatchActive = QColor("#ffb86c80");
-  c.editorBracketMatch = QColor("#bd93f940");
+  c.editorFindMatch = QColor("#40ffb86c");
+  c.editorFindMatchActive = QColor("#80ffb86c");
+  c.editorBracketMatch = QColor("#40bd93f9");
   c.editorIndentGuide = QColor("#3b3d4f");
   c.editorWhitespace = QColor("#4d4f66");
 
@@ -489,7 +489,7 @@ ThemeDefinition dracula() {
 
   c.accentPrimary = QColor("#bd93f9");
   c.accentSoft = QColor("#3a2d5a");
-  c.accentGlow = QColor("#bd93f940");
+  c.accentGlow = QColor("#40bd93f9");
 
   c.scrollTrack = QColor("#282a36");
   c.scrollThumb = QColor("#44475a");
@@ -559,9 +559,9 @@ ThemeDefinition monokaiPro() {
   c.editorSelection = QColor("#403e41");
   c.editorSelectionFg = QColor("#fcfcfa");
   c.editorCursor = QColor("#fcfcfa");
-  c.editorFindMatch = QColor("#ffd86640");
-  c.editorFindMatchActive = QColor("#ffd86680");
-  c.editorBracketMatch = QColor("#ffd86640");
+  c.editorFindMatch = QColor("#40ffd866");
+  c.editorFindMatchActive = QColor("#80ffd866");
+  c.editorBracketMatch = QColor("#40ffd866");
   c.editorIndentGuide = QColor("#3a383b");
   c.editorWhitespace = QColor("#4a484b");
 
@@ -623,7 +623,7 @@ ThemeDefinition monokaiPro() {
 
   c.accentPrimary = QColor("#ffd866");
   c.accentSoft = QColor("#4a4230");
-  c.accentGlow = QColor("#ffd86640");
+  c.accentGlow = QColor("#40ffd866");
 
   c.scrollTrack = QColor("#2d2a2e");
   c.scrollThumb = QColor("#5b595c");
@@ -693,9 +693,9 @@ ThemeDefinition nord() {
   c.editorSelection = QColor("#434c5e");
   c.editorSelectionFg = QColor("#eceff4");
   c.editorCursor = QColor("#d8dee9");
-  c.editorFindMatch = QColor("#ebcb8b40");
-  c.editorFindMatchActive = QColor("#ebcb8b80");
-  c.editorBracketMatch = QColor("#88c0d040");
+  c.editorFindMatch = QColor("#40ebcb8b");
+  c.editorFindMatchActive = QColor("#80ebcb8b");
+  c.editorBracketMatch = QColor("#4088c0d0");
   c.editorIndentGuide = QColor("#3b4252");
   c.editorWhitespace = QColor("#434c5e");
 
@@ -757,7 +757,7 @@ ThemeDefinition nord() {
 
   c.accentPrimary = QColor("#88c0d0");
   c.accentSoft = QColor("#2e4450");
-  c.accentGlow = QColor("#88c0d040");
+  c.accentGlow = QColor("#4088c0d0");
 
   c.scrollTrack = QColor("#2e3440");
   c.scrollThumb = QColor("#4c566a");
@@ -827,9 +827,9 @@ ThemeDefinition solarizedDark() {
   c.editorSelection = QColor("#073642");
   c.editorSelectionFg = QColor("#93a1a1");
   c.editorCursor = QColor("#839496");
-  c.editorFindMatch = QColor("#b5890040");
-  c.editorFindMatchActive = QColor("#b5890080");
-  c.editorBracketMatch = QColor("#268bd240");
+  c.editorFindMatch = QColor("#40b58900");
+  c.editorFindMatchActive = QColor("#80b58900");
+  c.editorBracketMatch = QColor("#40268bd2");
   c.editorIndentGuide = QColor("#073642");
   c.editorWhitespace = QColor("#0a4050");
 
@@ -891,7 +891,7 @@ ThemeDefinition solarizedDark() {
 
   c.accentPrimary = QColor("#268bd2");
   c.accentSoft = QColor("#0a3050");
-  c.accentGlow = QColor("#268bd240");
+  c.accentGlow = QColor("#40268bd2");
 
   c.scrollTrack = QColor("#002b36");
   c.scrollThumb = QColor("#073642");
@@ -961,9 +961,9 @@ ThemeDefinition cyberpunk() {
   c.editorSelection = QColor("#2a1040");
   c.editorSelectionFg = QColor("#f0e0ff");
   c.editorCursor = QColor("#ff2d6f");
-  c.editorFindMatch = QColor("#ff2d6f40");
-  c.editorFindMatchActive = QColor("#ff2d6f80");
-  c.editorBracketMatch = QColor("#00d4ff40");
+  c.editorFindMatch = QColor("#40ff2d6f");
+  c.editorFindMatchActive = QColor("#80ff2d6f");
+  c.editorBracketMatch = QColor("#4000d4ff");
   c.editorIndentGuide = QColor("#1a0a2a");
   c.editorWhitespace = QColor("#2a1540");
 
@@ -1025,7 +1025,7 @@ ThemeDefinition cyberpunk() {
 
   c.accentPrimary = QColor("#ff2d6f");
   c.accentSoft = QColor("#3a0a25");
-  c.accentGlow = QColor("#ff2d6f40");
+  c.accentGlow = QColor("#40ff2d6f");
 
   c.scrollTrack = QColor("#0a0015");
   c.scrollThumb = QColor("#3a1a50");
@@ -1095,9 +1095,9 @@ ThemeDefinition matrix() {
   c.editorSelection = QColor("#003300");
   c.editorSelectionFg = QColor("#d9ffe0");
   c.editorCursor = QColor("#00ff66");
-  c.editorFindMatch = QColor("#e6c22955");
-  c.editorFindMatchActive = QColor("#ffd94d99");
-  c.editorBracketMatch = QColor("#00ff0040");
+  c.editorFindMatch = QColor("#55e6c229");
+  c.editorFindMatchActive = QColor("#99ffd94d");
+  c.editorBracketMatch = QColor("#4000ff00");
   c.editorIndentGuide = QColor("#0a1a0a");
   c.editorWhitespace = QColor("#0a2a0a");
 
@@ -1159,7 +1159,7 @@ ThemeDefinition matrix() {
 
   c.accentPrimary = QColor("#00ff66");
   c.accentSoft = QColor("#0b3517");
-  c.accentGlow = QColor("#00ff6640");
+  c.accentGlow = QColor("#4000ff66");
 
   c.scrollTrack = QColor("#000000");
   c.scrollThumb = QColor("#0f4a1d");
@@ -1229,9 +1229,9 @@ ThemeDefinition ghost() {
   c.editorSelection = QColor("#333333");
   c.editorSelectionFg = QColor("#eeeeee");
   c.editorCursor = QColor("#ffffff");
-  c.editorFindMatch = QColor("#ffffff30");
-  c.editorFindMatchActive = QColor("#ffffff60");
-  c.editorBracketMatch = QColor("#ffffff30");
+  c.editorFindMatch = QColor("#30ffffff");
+  c.editorFindMatchActive = QColor("#60ffffff");
+  c.editorBracketMatch = QColor("#30ffffff");
   c.editorIndentGuide = QColor("#252525");
   c.editorWhitespace = QColor("#333333");
 
@@ -1293,7 +1293,7 @@ ThemeDefinition ghost() {
 
   c.accentPrimary = QColor("#ffffff");
   c.accentSoft = QColor("#333333");
-  c.accentGlow = QColor("#ffffff20");
+  c.accentGlow = QColor("#20ffffff");
 
   c.scrollTrack = QColor("#1a1a1a");
   c.scrollThumb = QColor("#333333");
@@ -1363,9 +1363,9 @@ ThemeDefinition daylight() {
   c.editorSelection = QColor("#dbeafe");
   c.editorSelectionFg = QColor("#0f172a");
   c.editorCursor = QColor("#0969da");
-  c.editorFindMatch = QColor("#f2cc6055");
-  c.editorFindMatchActive = QColor("#f2cc60aa");
-  c.editorBracketMatch = QColor("#0969da30");
+  c.editorFindMatch = QColor("#55f2cc60");
+  c.editorFindMatchActive = QColor("#aaf2cc60");
+  c.editorBracketMatch = QColor("#300969da");
   c.editorIndentGuide = QColor("#dde3ea");
   c.editorWhitespace = QColor("#cdd6df");
 
@@ -1427,7 +1427,7 @@ ThemeDefinition daylight() {
 
   c.accentPrimary = QColor("#0969da");
   c.accentSoft = QColor("#ddf4ff");
-  c.accentGlow = QColor("#0969da18");
+  c.accentGlow = QColor("#180969da");
 
   c.scrollTrack = QColor("#f6f8fa");
   c.scrollThumb = QColor("#d0d7de");
@@ -1456,7 +1456,7 @@ ThemeDefinition daylight() {
   c.ansiBlue = QColor("#0969da");
   c.ansiMagenta = QColor("#8250df");
   c.ansiCyan = QColor("#1b7f83");
-  c.ansiWhite = QColor("#f6f8fa");
+  c.ansiWhite = QColor("#6e7781");
 
   c.ansiBrightBlack = QColor("#6e7781");
   c.ansiBrightRed = QColor("#ff8182");
@@ -1465,7 +1465,7 @@ ThemeDefinition daylight() {
   c.ansiBrightBlue = QColor("#218bff");
   c.ansiBrightMagenta = QColor("#a475f9");
   c.ansiBrightCyan = QColor("#3192aa");
-  c.ansiBrightWhite = QColor("#ffffff");
+  c.ansiBrightWhite = QColor("#57606a");
 
   c.statusSuccess = QColor("#1a7f37");
   c.statusWarning = QColor("#9a6700");

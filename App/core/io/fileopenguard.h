@@ -3,6 +3,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include <optional>
 
 namespace FileOpenGuard {
 
@@ -67,6 +68,15 @@ QString decodeText(const QByteArray &bytes, TextFormat *format = nullptr,
 
 QByteArray encodeText(const QString &text, TextFormat *format,
                       bool *encodingChanged = nullptr);
+
+struct FileContents {
+  QByteArray bytes;
+  bool truncated = false;
+};
+
+// Zero reads the entire file. A failed or short read has no value.
+std::optional<FileContents> readFileCapped(const QString &filePath,
+                                           qint64 maxBytes = 0);
 
 QString readTextCapped(const QString &filePath, qint64 maxBytes,
                        bool *truncated = nullptr, bool *ok = nullptr,

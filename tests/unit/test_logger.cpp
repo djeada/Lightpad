@@ -1,4 +1,4 @@
-#include "logging/logger.h"
+#include "core/logging/logger.h"
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>

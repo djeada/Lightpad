@@ -991,10 +991,9 @@ void Preferences::buildUi() {
   auto *saveNotice = new QLabel(tr("Changes are saved automatically"), this);
   buttonRow->addWidget(saveNotice);
   buttonRow->addStretch();
-  auto *closeBtn = new QToolButton(this);
-  closeBtn->setText("Close");
+  auto *closeBtn = new QPushButton(tr("Close"), this);
   closeBtn->setCursor(Qt::PointingHandCursor);
-  connect(closeBtn, &QToolButton::clicked, this, &QDialog::close);
+  connect(closeBtn, &QPushButton::clicked, this, &QDialog::close);
   buttonRow->addWidget(closeBtn);
   outerLayout->addLayout(buttonRow);
 
@@ -1008,6 +1007,7 @@ void Preferences::buildUi() {
                   UIStyleHelper::comboBoxStyle(definition) +
                   UIStyleHelper::spinBoxStyle(definition) +
                   UIStyleHelper::checkBoxStyle(definition) +
+                  UIStyleHelper::secondaryButtonStyle(definition) +
                   QString("QLabel[preferencesHeading=\"true\"] { "
                           "font-size: 18px; font-weight: 600; color: %1; }")
                       .arg(c.textPrimary.name()));
@@ -1117,7 +1117,7 @@ void Preferences::connectSignals() {
 
   connect(m_autoIndentCheck, &QCheckBox::toggled, this, [this](bool checked) {
     if (m_mainWindow) {
-      SettingsManager::instance().setValue("autoIndent", checked);
+      m_mainWindow->setAutoIndent(checked);
       persistAll();
     }
   });
@@ -1127,13 +1127,12 @@ void Preferences::connectSignals() {
       m_mainWindow->setAutoSaveEnabled(checked);
   });
 
-  connect(
-      m_trimWhitespaceCheck, &QCheckBox::toggled, this, [this](bool checked) {
-        SettingsManager::instance().setValue("trimTrailingWhitespace", checked);
-        SettingsManager::instance().saveSettings();
-      });
+  connect(m_trimWhitespaceCheck, &QCheckBox::toggled, this, [](bool checked) {
+    SettingsManager::instance().setValue("trimTrailingWhitespace", checked);
+    SettingsManager::instance().saveSettings();
+  });
 
-  connect(m_finalNewlineCheck, &QCheckBox::toggled, this, [this](bool checked) {
+  connect(m_finalNewlineCheck, &QCheckBox::toggled, this, [](bool checked) {
     SettingsManager::instance().setValue("insertFinalNewline", checked);
     SettingsManager::instance().saveSettings();
   });

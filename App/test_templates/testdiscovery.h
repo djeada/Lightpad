@@ -31,67 +31,72 @@ public:
 signals:
   void discoveryFinished(const QList<DiscoveredTest> &tests);
   void discoveryError(const QString &message);
-
-protected:
-  static void disposeProcess(QProcess *&process) {
-    if (!process) {
-      return;
-    }
-    QProcess *doomed = process;
-    process = nullptr;
-    doomed->disconnect();
-    if (doomed->state() != QProcess::NotRunning) {
-      doomed->kill();
-    }
-    doomed->deleteLater();
-  }
-
-  void reportStartFailure(QProcess *&process) {
-    QProcess *watched = process;
-    connect(watched, &QProcess::errorOccurred, this,
-            [this, watched, &process](QProcess::ProcessError error) {
-              if (error != QProcess::FailedToStart || process != watched) {
-                return;
-              }
-              const QString message = watched->errorString();
-              disposeProcess(process);
-              emit discoveryError(message);
-            });
-  }
 };
 
-class CTestDiscoveryAdapter : public ITestDiscoveryAdapter {
+// Lists tests by running a tool once and parsing what it prints.
+class ProcessDiscoveryAdapter : public ITestDiscoveryAdapter {
   Q_OBJECT
 
 public:
-  explicit CTestDiscoveryAdapter(QObject *parent = nullptr);
-  ~CTestDiscoveryAdapter() override;
+  using ITestDiscoveryAdapter::ITestDiscoveryAdapter;
+  ~ProcessDiscoveryAdapter() override;
+  void cancel() override;
+
+protected:
+  // The process to set up, or nullptr after reporting a missing directory.
+  QProcess *prepare(const QString &workDir);
+  void run(const QString &program, const QStringList &arguments);
+  void fail(const QString &message);
+
+  virtual QString toolName() const = 0;
+  virtual QList<DiscoveredTest> parse(const QString &output,
+                                      const QString &workDir) const = 0;
+  virtual bool accepts(int exitCode) const { return exitCode == 0; }
+  // Reads the reason for a failure from the tool's output.
+  virtual QString failureText(const QString &output,
+                              const QString &errors) const;
+  // Returns true when it started another attempt instead.
+  virtual bool retry(const QString &workDir) {
+    Q_UNUSED(workDir)
+    return false;
+  }
+
+private:
+  void onProcessFinished(int exitCode, QProcess::ExitStatus status);
+
+  QProcess *m_process = nullptr;
+};
+
+class CTestDiscoveryAdapter : public ProcessDiscoveryAdapter {
+  Q_OBJECT
+
+public:
+  using ProcessDiscoveryAdapter::ProcessDiscoveryAdapter;
 
   QString adapterId() const override { return "ctest"; }
   void discover(const QString &buildDir) override;
-  void cancel() override;
 
   static QList<DiscoveredTest> parseJsonOutput(const QByteArray &data);
   static QList<DiscoveredTest> parseDashNOutput(const QString &output);
 
-private slots:
-  void onProcessFinished(int exitCode, QProcess::ExitStatus status);
+protected:
+  QString toolName() const override { return "ctest"; }
+  QList<DiscoveredTest> parse(const QString &output,
+                              const QString &workDir) const override;
+  bool retry(const QString &workDir) override;
 
 private:
-  QProcess *m_process = nullptr;
   bool m_usingJson = false;
 };
 
-class GTestDiscoveryAdapter : public ITestDiscoveryAdapter {
+class GTestDiscoveryAdapter : public ProcessDiscoveryAdapter {
   Q_OBJECT
 
 public:
-  explicit GTestDiscoveryAdapter(QObject *parent = nullptr);
-  ~GTestDiscoveryAdapter() override;
+  using ProcessDiscoveryAdapter::ProcessDiscoveryAdapter;
 
   QString adapterId() const override { return "gtest"; }
   void discover(const QString &buildDir) override;
-  void cancel() override;
 
   void setExecutablePath(const QString &path);
 
@@ -99,20 +104,20 @@ public:
 
   static QString buildGTestFilter(const QStringList &testNames);
 
-private slots:
-  void onProcessFinished(int exitCode, QProcess::ExitStatus status);
+protected:
+  QString toolName() const override { return "GoogleTest executable"; }
+  QList<DiscoveredTest> parse(const QString &output,
+                              const QString &workDir) const override;
 
 private:
-  QProcess *m_process = nullptr;
   QString m_executablePath;
 };
 
-class PytestDiscoveryAdapter : public ITestDiscoveryAdapter {
+class PytestDiscoveryAdapter : public ProcessDiscoveryAdapter {
   Q_OBJECT
 
 public:
-  explicit PytestDiscoveryAdapter(QObject *parent = nullptr);
-  ~PytestDiscoveryAdapter() override;
+  using ProcessDiscoveryAdapter::ProcessDiscoveryAdapter;
 
   QString adapterId() const override { return "pytest"; }
   void setTestConfiguration(const TestConfiguration &config,
@@ -121,79 +126,78 @@ public:
     m_workspaceFolder = workspaceFolder;
   }
   void discover(const QString &workDir) override;
-  void cancel() override;
 
   static QList<DiscoveredTest> parseCollectOutput(const QString &output);
 
-private slots:
-  void onProcessFinished(int exitCode, QProcess::ExitStatus status);
+protected:
+  QString toolName() const override { return "pytest"; }
+  QList<DiscoveredTest> parse(const QString &output,
+                              const QString &workDir) const override;
+  // 5 means that nothing was collected.
+  bool accepts(int exitCode) const override {
+    return exitCode == 0 || exitCode == 5;
+  }
+  QString failureText(const QString &output,
+                      const QString &errors) const override;
 
 private:
   TestConfiguration m_configuration;
   QString m_workspaceFolder;
   std::unique_ptr<QTemporaryDir> m_reporterDirectory;
-  QProcess *m_process = nullptr;
 };
 
-class GoTestDiscoveryAdapter : public ITestDiscoveryAdapter {
+class GoTestDiscoveryAdapter : public ProcessDiscoveryAdapter {
   Q_OBJECT
 
 public:
-  explicit GoTestDiscoveryAdapter(QObject *parent = nullptr);
-  ~GoTestDiscoveryAdapter() override;
+  using ProcessDiscoveryAdapter::ProcessDiscoveryAdapter;
 
   QString adapterId() const override { return "go_test"; }
   void discover(const QString &workDir) override;
-  void cancel() override;
 
   static QList<DiscoveredTest> parseListOutput(const QString &output);
 
-private slots:
-  void onProcessFinished(int exitCode, QProcess::ExitStatus status);
-
-private:
-  QProcess *m_process = nullptr;
+protected:
+  QString toolName() const override { return "go test"; }
+  QList<DiscoveredTest> parse(const QString &output,
+                              const QString &workDir) const override;
 };
 
-class CargoTestDiscoveryAdapter : public ITestDiscoveryAdapter {
+class CargoTestDiscoveryAdapter : public ProcessDiscoveryAdapter {
   Q_OBJECT
 
 public:
-  explicit CargoTestDiscoveryAdapter(QObject *parent = nullptr);
-  ~CargoTestDiscoveryAdapter() override;
+  using ProcessDiscoveryAdapter::ProcessDiscoveryAdapter;
 
   QString adapterId() const override { return "cargo_test"; }
   void discover(const QString &workDir) override;
-  void cancel() override;
 
   static QList<DiscoveredTest> parseListOutput(const QString &output);
 
-private slots:
-  void onProcessFinished(int exitCode, QProcess::ExitStatus status);
-
-private:
-  QProcess *m_process = nullptr;
+protected:
+  QString toolName() const override { return "cargo test"; }
+  QList<DiscoveredTest> parse(const QString &output,
+                              const QString &workDir) const override;
 };
 
-class JestDiscoveryAdapter : public ITestDiscoveryAdapter {
+class JestDiscoveryAdapter : public ProcessDiscoveryAdapter {
   Q_OBJECT
 
 public:
-  explicit JestDiscoveryAdapter(QObject *parent = nullptr);
-  ~JestDiscoveryAdapter() override;
+  using ProcessDiscoveryAdapter::ProcessDiscoveryAdapter;
 
   QString adapterId() const override { return "jest"; }
   void discover(const QString &workDir) override;
-  void cancel() override;
 
   static QList<DiscoveredTest> parseListOutput(const QString &output);
 
-private slots:
-  void onProcessFinished(int exitCode, QProcess::ExitStatus status);
+protected:
+  QString toolName() const override { return "jest"; }
+  QList<DiscoveredTest> parse(const QString &output,
+                              const QString &workDir) const override;
 
 private:
   std::unique_ptr<QTemporaryDir> m_reporterDirectory;
-  QProcess *m_process = nullptr;
 };
 
 class TestDiscoveryAdapterFactory {

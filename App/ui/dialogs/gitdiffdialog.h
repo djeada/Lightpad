@@ -128,7 +128,6 @@ private:
   int m_totalDeleted;
   int m_currentSearchMatch;
   int m_totalSearchMatches;
-  Theme m_theme;
 };
 
 #endif

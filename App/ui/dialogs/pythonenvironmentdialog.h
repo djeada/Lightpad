@@ -16,6 +16,9 @@ public:
                                    const QString &filePath, const Theme &theme,
                                    QWidget *parent = nullptr);
 
+  using StyledDialog::applyTheme;
+  void applyTheme(const Theme &theme) override;
+
 signals:
   void configurationSaved();
 
@@ -26,8 +29,8 @@ private slots:
 private:
   QString m_workspaceFolder;
   QString m_filePath;
-  Theme m_theme;
 
+  QList<QLabel *> m_titles;
   QLabel *m_contextLabel;
   PythonEnvironmentWidget *m_environmentWidget;
   QPlainTextEdit *m_detailsEdit;

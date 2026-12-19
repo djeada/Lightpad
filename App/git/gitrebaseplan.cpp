@@ -188,6 +188,11 @@ int GitRebasePlan::applyAutosquash() {
   return moved;
 }
 
+static QString hashOf(const GitRebaseEntry &entry) {
+  return entry.commit.hash.isEmpty() ? entry.commit.shortHash
+                                     : entry.commit.hash;
+}
+
 QString GitRebasePlan::todoText() const {
   QStringList lines;
   for (const GitRebaseEntry &entry : m_entries) {
@@ -196,21 +201,20 @@ QString GitRebasePlan::todoText() const {
       continue;
     }
     lines << QStringLiteral("%1 %2 %3")
-                 .arg(gitRebaseActionKeyword(entry.action),
-                      entry.commit.hash.isEmpty() ? entry.commit.shortHash
-                                                  : entry.commit.hash,
+                 .arg(gitRebaseActionKeyword(entry.action), hashOf(entry),
                       entry.commit.subject);
   }
   return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }
 
-QStringList GitRebasePlan::pendingMessages() const {
-  QStringList messages;
+GitRebaseMessages GitRebasePlan::pendingMessages() const {
+  GitRebaseMessages messages;
   for (int i = 0; i < m_entries.size(); ++i) {
     const GitRebaseEntry &entry = m_entries.at(i);
     if (entry.action == GitRebaseAction::Reword) {
-      messages << (entry.newMessage.isEmpty() ? entry.commit.subject
-                                              : entry.newMessage);
+      messages.append({hashOf(entry), entry.newMessage.isEmpty()
+                                          ? entry.commit.subject
+                                          : entry.newMessage});
       continue;
     }
     if (entry.action != GitRebaseAction::Squash) {
@@ -238,7 +242,7 @@ QStringList GitRebasePlan::pendingMessages() const {
         }
       }
     }
-    messages << message;
+    messages.append({hashOf(entry), message});
   }
   return messages;
 }
