@@ -16,7 +16,7 @@ QT_QPA_PLATFORM=offscreen \
 LIGHTPAD_TEST_UI_LANGUAGES=1 \
 LIGHTPAD_TEST_GTEST_SOURCE=/path/to/googletest \
 LIGHTPAD_TEST_JEST_NODE_MODULES=/path/to/node_modules \
-./build/tests/test_testpanel testNativeLanguageWorkflows
+./build/tests/bin/test_testpanel testNativeLanguageWorkflows
 ```
 
 Requirements: C/C++ compilers, CMake/CTest, Rust/Cargo, Node.js/npm, and Jest.

@@ -13,7 +13,7 @@ struct DbColumnInfo {
   QString type;
   bool nullable = true;
   bool primaryKey = false;
-  QString defaultValue;
+  QString defaultValue{};
   int hidden = 0; // SQLite: 1 = hidden, 2/3 = virtual/stored generated column.
 };
 
@@ -51,6 +51,8 @@ DbSchema buildSchema(const DbResultSet &rows);
 QStringList parseDatabaseList(const DbResultSet &rows);
 
 QString quoteIdentifier(DbEngine engine, const QString &name);
+// Text as a quoted SQL string, escaped the way the engine reads it.
+QString stringLiteral(DbEngine engine, QString text);
 QString qualifiedName(DbEngine engine, const DbTableInfo &table);
 
 QString selectTopSql(DbEngine engine, const DbTableInfo &table, int limit);
@@ -65,7 +67,7 @@ QString insertTemplateSql(DbEngine engine, const DbTableInfo &table);
 QString updateTemplateSql(DbEngine engine, const DbTableInfo &table);
 QString createTableSql(DbEngine engine, const DbTableInfo &table);
 
-QString explainPrefix(DbEngine engine);
+QString explainStatement(DbEngine engine, const QString &sql);
 
 } // namespace DbCatalog
 

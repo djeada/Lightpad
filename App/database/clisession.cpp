@@ -3,6 +3,10 @@
 #include <QProcessEnvironment>
 #include <QUuid>
 
+#ifdef Q_OS_UNIX
+#include <signal.h>
+#endif
+
 namespace {
 constexpr qint64 kMaxBufferedChars = 256 * 1024 * 1024;
 constexpr int kStderrGraceMs = 250;
@@ -59,6 +63,13 @@ void CliSession::teardownProcess() {
   m_process = nullptr;
   p->disconnect(this);
   if (p->state() != QProcess::NotRunning) {
+#ifdef Q_OS_UNIX
+    // Clients pass an interrupt on as a cancel request. Just killing one
+    // leaves the statement running on the server.
+    if (m_state == State::Busy) {
+      ::kill(static_cast<pid_t>(p->processId()), SIGINT);
+    }
+#endif
     p->closeWriteChannel();
     if (!p->waitForFinished(300)) {
       p->kill();

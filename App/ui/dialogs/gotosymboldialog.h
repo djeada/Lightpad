@@ -23,15 +23,12 @@ class GoToSymbolDialog : public StyledPopupDialog {
 public:
   explicit GoToSymbolDialog(QWidget *parent = nullptr);
   ~GoToSymbolDialog();
-  using StyledPopupDialog::applyTheme;
 
   void setSymbols(const QList<LspDocumentSymbol> &symbols);
 
   void clearSymbols();
 
   void showDialog();
-
-  void applyTheme(const Theme &theme) override;
 
 signals:
 

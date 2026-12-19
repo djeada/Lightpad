@@ -16,6 +16,9 @@
 #include <QTextBlock>
 #include <QToolButton>
 #include <QtTest/QtTest>
+#ifdef Q_OS_UNIX
+#include <signal.h>
+#endif
 
 class TestTerminal : public QObject {
   Q_OBJECT
@@ -24,10 +27,11 @@ private slots:
   void initTestCase();
   void cleanupTestCase();
 
-  void testShellJobIsReportedForTypedCommands();
+#ifndef Q_OS_WIN
   void testRunStartedFromFinishedHandlerKeepsRunning();
   void testRunThatCannotStartReportsError_data();
   void testRunThatCannotStartReportsError();
+#endif
   void testConstruction();
   void testDestructor();
 
@@ -55,6 +59,8 @@ private slots:
   void testLinkDetection();
   void testSendText();
   void testInterruptActiveRunProcess();
+  void testStopEndsTheWholeRun();
+  void testRunOutputKeepsSplitCharacters();
   void testExternalRunCrashDoesNotBreakTerminal();
   void testNoEmbeddedCloseButton();
   void testCwdLabelExists();
@@ -108,7 +114,6 @@ private slots:
   void testPtyKeySequences();
   void testPtyPasteData();
   void testPtyControlKeysOverrideApplicationShortcuts();
-  void testPtyInterruptStopsForegroundJob();
   void testNewTerminalStartsInDirectoryWithoutCd();
   void testZoomOverridesApplicationEditorFont();
   void testShrinkingAfterClearKeepsPromptInPlace();
@@ -121,6 +126,8 @@ private slots:
   void testPtySavedCursorIsPerScreen();
   void testStartShellResetsTerminalModes();
 #ifndef Q_OS_WIN
+  void testPtyInterruptStopsForegroundJob();
+  void testPtyRestartFromFinishedHandler();
   void testPtyLargeWriteIsNotTruncated();
   void testPtyOutputIsDrainedBeforeFinished();
 #ifdef Q_OS_LINUX
@@ -434,6 +441,37 @@ void TestTerminal::testSendText() {
   terminal.sendText("test", true);
 
   QVERIFY(true);
+}
+
+void TestTerminal::testStopEndsTheWholeRun() {
+#ifdef Q_OS_UNIX
+  QTemporaryDir dir;
+  const QString pidFile = dir.filePath("pid");
+  Terminal terminal;
+  terminal.executeCommand(
+      "sh", {"-c", "sleep 60 & echo $! > pid.new; mv pid.new pid; wait"},
+      dir.path());
+  QTRY_VERIFY(QFile::exists(pidFile));
+  QFile file(pidFile);
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const pid_t child = file.readAll().trimmed().toInt();
+  QVERIFY(child > 0);
+  QCOMPARE(::kill(child, 0), 0);
+  terminal.stopProcess();
+  QTRY_VERIFY(::kill(child, 0) != 0);
+#endif
+}
+
+void TestTerminal::testRunOutputKeepsSplitCharacters() {
+#ifdef Q_OS_UNIX
+  Terminal terminal;
+  QSignalSpy finished(&terminal, &Terminal::processFinished);
+  terminal.executeCommand(
+      "sh", {"-c", "printf 'caf\\303'; sleep 0.3; printf '\\251!'"},
+      QDir::tempPath());
+  QTRY_COMPARE(finished.count(), 1);
+  QVERIFY(terminal.runTranscript().contains(QStringLiteral("café!")));
+#endif
 }
 
 void TestTerminal::testInterruptActiveRunProcess() {
@@ -1371,20 +1409,43 @@ void TestTerminal::testPtyControlKeysOverrideApplicationShortcuts() {
   terminal.stopShell();
 }
 
+#ifndef Q_OS_WIN
 void TestTerminal::testPtyInterruptStopsForegroundJob() {
   Terminal terminal;
-  QTRY_VERIFY_WITH_TIMEOUT(terminal.isRunning(), 3000);
+  QVERIFY(terminal.startShell(QDir::tempPath()));
+  QVERIFY(!terminal.hasShellJob());
   QPlainTextEdit *textEdit = terminal.findChild<QPlainTextEdit *>("textEdit");
-  QTRY_VERIFY_WITH_TIMEOUT(!textEdit->toPlainText().trimmed().isEmpty(), 3000);
+  QVERIFY(textEdit);
 
-  terminal.sendText("sleep 30", true);
-  QTRY_VERIFY_WITH_TIMEOUT(!terminal.isShellInForeground(), 3000);
+  // Shell startup scripts can also take the foreground. Wait for output
+  // from our job, using a marker that the echoed command can't contain.
+  terminal.sendText(R"(sh -c 'printf "LP-%s\n" READY; exec sleep 30')", true);
+  QTRY_VERIFY_WITH_TIMEOUT(textEdit->toPlainText().contains("LP-READY"), 10000);
+  QVERIFY(terminal.hasShellJob());
+  QVERIFY(!terminal.isShellInForeground());
 
   QVERIFY(terminal.interruptActiveProcess());
-  QTRY_VERIFY_WITH_TIMEOUT(terminal.isShellInForeground(), 3000);
+  QTRY_VERIFY_WITH_TIMEOUT(terminal.isShellInForeground(), 10000);
+  QVERIFY(terminal.isRunning());
+  QVERIFY(!terminal.hasShellJob());
 
   terminal.stopShell();
 }
+
+void TestTerminal::testPtyRestartFromFinishedHandler() {
+  TerminalPty pty;
+  QSignalSpy finished(&pty, &TerminalPty::finished);
+  connect(&pty, &TerminalPty::finished, this, [&]() {
+    if (finished.size() == 1)
+      QVERIFY(pty.start("/bin/sh", {"-c", "exit 7"}, QDir::tempPath(), {}));
+  });
+  QVERIFY(pty.start("/bin/sh", {"-c", "exec sleep 30"}, QDir::tempPath(), {}));
+  pty.stop();
+  QVERIFY(pty.isRunning());
+  QTRY_COMPARE(finished.size(), 2);
+  QCOMPARE(finished.last().first().toInt(), 7);
+}
+#endif
 
 void TestTerminal::testNewTerminalStartsInDirectoryWithoutCd() {
   const QString directory = QDir::tempPath();
@@ -1653,20 +1714,6 @@ void TestTerminal::testPtyChildDoesNotInheritDescriptors() {
 #endif
 
 #ifndef Q_OS_WIN
-void TestTerminal::testShellJobIsReportedForTypedCommands() {
-  Terminal terminal;
-  QVERIFY(terminal.startShell(QDir::tempPath()));
-  // Start-up scripts run jobs of their own; those do not count.
-  QVERIFY(!terminal.hasShellJob());
-  QTest::qWait(500);
-
-  terminal.sendText("sleep 30", true);
-  QTRY_VERIFY_WITH_TIMEOUT(terminal.hasShellJob(), 10000);
-
-  terminal.interruptActiveProcess();
-  QTRY_VERIFY_WITH_TIMEOUT(!terminal.hasShellJob(), 10000);
-}
-
 void TestTerminal::testRunStartedFromFinishedHandlerKeepsRunning() {
   // "Before launch" -> program -> "After stop" are chained this way.
   Terminal terminal;

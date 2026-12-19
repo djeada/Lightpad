@@ -36,14 +36,16 @@ jobs:
             build-essential \
             cmake \
             zlib1g-dev \
+            libsqlite3-dev \
             qt6-base-dev \
             qt6-base-dev-tools \
             qt6-pdf-dev \
-            libqt6sql6-sqlite \
+            gdb \
+            python3-debugpy \
             gcovr
 
       - name: Configure CMake
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON -DCMAKE_CXX_FLAGS="--coverage -fprofile-arcs -ftest-coverage"
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON -DCMAKE_CXX_FLAGS="--coverage -fprofile-update=atomic"
 
       - name: Build
         run: cmake --build build -- -j$(nproc)
@@ -55,8 +57,11 @@ jobs:
         run: |
           # Protocol helpers can be killed while writing profiles. They contain
           # no application code, so skip their raw data before invoking gcov.
+          # GCC can report negative branch counts (GCC PR 68080). Warn for
+          # those counts and keep the rest of the report.
           gcovr --root . --filter 'App/' \
             --gcov-exclude-directories '.*/CMakeFiles/(fakelsp_server|fakedap_adapter)\.dir$' \
+            --gcov-ignore-parse-errors=negative_hits.warn_once_per_file \
             --exclude '.*autogen.*' --exclude '.*moc_.*' --exclude '.*qrc_.*' \
             --print-summary \
             --xml coverage.xml

@@ -1,6 +1,7 @@
 #include "gitrepositorybrowser.h"
 
 #include "../../git/gitintegration.h"
+#include "../../theme/themeengine.h"
 #include "../gitui.h"
 #include "compareanythingdialog.h"
 #include "gitdiffdialog.h"
@@ -24,10 +25,6 @@ GitRepositoryBrowser::GitRepositoryBrowser(const QString &repository,
   setWindowTitle(tr("Git Explorer — %1").arg(QDir(repository).dirName()));
   m_git->setRepositoryPath(repository);
   m_git->setAutoRefreshInterval(0);
-  QPalette palette = this->palette();
-  palette.setColor(QPalette::Window, theme.backgroundColor);
-  palette.setColor(QPalette::WindowText, theme.foregroundColor);
-  setPalette(palette);
   setAutoFillBackground(true);
   auto *layout = new QVBoxLayout(this);
   layout->setContentsMargins(12, 12, 12, 12);
@@ -90,8 +87,8 @@ GitRepositoryBrowser::GitRepositoryBrowser(const QString &repository,
   connect(m_history, &GitLogDialog::viewCommitFileDiff, this,
           &GitRepositoryBrowser::openDiff);
   connect(m_history, &GitLogDialog::compareRequested, this,
-          [this, theme](const QString &from, const QString &to) {
-            auto *compare = new CompareAnythingDialog(m_git, theme, this);
+          [this](const QString &from, const QString &to) {
+            auto *compare = new CompareAnythingDialog(m_git, m_theme, this);
             compare->setAttribute(Qt::WA_DeleteOnClose);
             compare->setModal(false);
             compare->setEndpoints(GitCompareEndpoint::commit(from, from),
@@ -100,6 +97,26 @@ GitRepositoryBrowser::GitRepositoryBrowser(const QString &repository,
                     &GitRepositoryBrowser::fileOpenRequested);
             compare->show();
           });
+  applyTheme(theme);
+  // Connected after the pages, so that they have restyled themselves first.
+  connect(&ThemeEngine::instance(), &ThemeEngine::themeChanged, this,
+          [this](const ThemeDefinition &definition) {
+            applyTheme(definition.toClassicTheme());
+          });
+  const QSize available =
+      QGuiApplication::primaryScreen()->availableGeometry().size();
+  resize(qMin(1680, available.width() - 40),
+         qMin(960, available.height() - 40));
+  setMinimumSize(640, 600);
+  setMode(0);
+}
+
+void GitRepositoryBrowser::applyTheme(const Theme &theme) {
+  m_theme = theme;
+  QPalette palette = this->palette();
+  palette.setColor(QPalette::Window, theme.backgroundColor);
+  palette.setColor(QPalette::WindowText, theme.foregroundColor);
+  setPalette(palette);
   GitUi::polish(this, theme);
   for (auto *button : m_modes->buttons())
     button->setStyleSheet(
@@ -107,12 +124,6 @@ GitRepositoryBrowser::GitRepositoryBrowser(const QString &repository,
         QStringLiteral(
             "QPushButton:checked { background: %1; border: 2px solid %2; }")
             .arg(theme.accentSoftColor.name(), theme.accentColor.name()));
-  const QSize available =
-      QGuiApplication::primaryScreen()->availableGeometry().size();
-  resize(qMin(1680, available.width() - 40),
-         qMin(960, available.height() - 40));
-  setMinimumSize(640, 600);
-  setMode(0);
 }
 
 void GitRepositoryBrowser::openDiff(const QString &hash,

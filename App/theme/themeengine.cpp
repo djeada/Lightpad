@@ -100,8 +100,14 @@ void ThemeEngine::setActiveTheme(const QString &name) {
 
 void ThemeEngine::setActiveTheme(const ThemeDefinition &theme) {
   activate(theme);
-  m_themes.insert(m_activeThemeSource.name, m_activeThemeSource);
   emit themeChanged(m_activeTheme);
+}
+
+bool ThemeEngine::isActiveThemeRegistered() const {
+  QJsonObject active, registered;
+  m_activeThemeSource.write(active);
+  m_themes.value(m_activeThemeSource.name).write(registered);
+  return hasTheme(m_activeThemeSource.name) && active == registered;
 }
 
 QStringList ThemeEngine::availableThemes() const { return m_themes.keys(); }

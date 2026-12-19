@@ -23,6 +23,7 @@ private slots:
   void testDecodeLimitAndCorruptLooseCopy();
   void testSha256Repository();
   void testWorktreeAndBareRepository();
+  void testAlternateObjectStore_data();
   void testAlternateObjectStore();
   void testCommitTreeTagAndBinaryRelationships();
   void testBoundedPreviewAndLiteralObjectContents();
@@ -405,10 +406,24 @@ void TestGitObjectDatabase::testWorktreeAndBareRepository() {
   QVERIFY(GitObjectDatabase::search(bareStore, m_blob).totalMatches > 0);
 }
 
+void TestGitObjectDatabase::testAlternateObjectStore_data() {
+  QTest::addColumn<QString>("name");
+  QTest::newRow("spaces") << QStringLiteral("shared source");
+  QTest::newRow("utf8") << QStringLiteral("d\u00e9p\u00f4t");
+#ifdef Q_OS_UNIX
+  QTest::newRow("escaped") << QStringLiteral("source \"A\"\\B\tC");
+#endif
+}
+
 void TestGitObjectDatabase::testAlternateObjectStore() {
+  QFETCH(QString, name);
+  const QString source = m_repo + "-" + name;
+  QVERIFY(QDir().rename(m_repo, source));
+  m_repo = source;
   pack({m_head, m_tree, m_blob});
   const QString clone = m_repo + "-shared";
   git({"clone", "--shared", m_repo, clone});
+  git({"config", "core.quotePath", "true"}, {}, clone);
   const auto store = GitObjectDatabase::scan(clone);
   QCOMPARE(store.objectDirectories.size(), 2);
   QCOMPARE(store.packs.size(), 1);

@@ -1,3 +1,4 @@
+#include "../../core/editor/documenttext.h"
 #include "../../core/lightpadpage.h"
 #include "../../core/lightpadtabwidget.h"
 #include "../../core/textarea.h"
@@ -6,7 +7,6 @@
 #include "findreplacepanel.h"
 #include "spliteditorcontainer.h"
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
 #include <QKeyEvent>
 #include <QLineEdit>
@@ -38,8 +38,6 @@ void FindReplacePanel::setMainWindow(MainWindow *window) {
       if (!tabs)
         continue;
       for (int i = 0; i < tabs->count(); ++i) {
-        if (tabs->isViewerTab(i))
-          continue;
         auto *page = tabs->getPage(i);
         auto *area = page ? page->getTextArea() : nullptr;
         if (!area)
@@ -112,30 +110,23 @@ void FindReplacePanel::setMainWindow(MainWindow *window) {
       if (begin)
         m_window->m_searchReplaceWrites.insert(clean);
       else {
-        bool consistent = true;
-        for (const auto &doc : documents()) {
-          if (!doc.editor || doc.key != SearchReplace::fileKey(clean))
-            continue;
-          QFile file(clean);
-          if (!file.open(QIODevice::ReadOnly)) {
-            consistent = false;
-            continue;
+        const auto tabs = m_window->editorTabs(clean);
+        if (!tabs.isEmpty()) {
+          const auto file = FileOpenGuard::readFileCapped(clean);
+          if (file) {
+            const QString text = FileOpenGuard::decodeText(file->bytes);
+            bool consistent = true;
+            for (const auto &tab : tabs) {
+              if (text != documentText(tab.editor->document()))
+                consistent = false;
+              else if (!tab.editor->changesUnsaved())
+                tab.editor->removeIconUnsaved();
+            }
+            if (consistent)
+              m_window->recordFileState(clean, *file);
           }
-          QString content =
-              SearchReplace::normalizedText(QString::fromUtf8(file.readAll()));
-          if (content.startsWith(QChar(0xfeff)))
-            content.remove(0, 1);
-          if (content != doc.editor->toPlainText())
-            consistent = false;
-          else if (!doc.editor->document()->isModified()) {
-            if (auto *area = qobject_cast<TextArea *>(doc.editor.data()))
-              area->removeIconUnsaved();
-          }
-        }
-        if (consistent)
-          m_window->recordFileTimestamp(clean);
-        if (m_window->isFileOpenInEditor(clean))
           m_window->watchOpenFile(clean);
+        }
         m_window->m_searchReplaceWrites.remove(clean);
       }
     }

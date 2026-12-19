@@ -213,7 +213,7 @@ void WatchManager::onEvaluateResult(int requestSeq, const DapVariable &value) {
   emit watchUpdated(watch);
 }
 
-void WatchManager::onEvaluateError(int requestSeq, const QString &expression,
+void WatchManager::onEvaluateError(int requestSeq, const QString &,
                                    const QString &errorMessage) {
   if (!m_pendingEvaluations.contains(requestSeq)) {
     return;

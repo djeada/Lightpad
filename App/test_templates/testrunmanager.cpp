@@ -1,4 +1,5 @@
 #include "testrunmanager.h"
+#include "core/processgroup.h"
 #include "pytestintegration.h"
 
 #include "core/logging/logger.h"
@@ -84,9 +85,8 @@ void TestRunManager::runSuite(const TestConfiguration &config,
 }
 
 void TestRunManager::stop() {
-  if (m_process && m_process->state() != QProcess::NotRunning) {
-    m_process->kill();
-    m_process->waitForFinished(3000);
+  if (m_process) {
+    ProcessGroup::stop(m_process, 1000);
   }
   delete m_process;
   m_process = nullptr;
@@ -186,6 +186,7 @@ void TestRunManager::startProcess(const TestConfiguration &config,
           });
 
   m_process = new QProcess(this);
+  ProcessGroup::isolate(m_process);
 
   QStringList templateArgs;
   switch (mode) {

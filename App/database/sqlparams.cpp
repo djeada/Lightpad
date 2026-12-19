@@ -1,4 +1,5 @@
 #include "sqlparams.h"
+#include "dbcatalog.h"
 
 #include <QRegularExpression>
 #include <QVector>
@@ -116,12 +117,7 @@ QString literalFromInput(const QString &input, DbEngine engine) {
     }
     return isTrue ? QStringLiteral("1") : QStringLiteral("0");
   }
-  QString e = input;
-  e.replace('\'', QLatin1String("''"));
-  if (engine == DbEngine::MySql) {
-    e.replace('\\', QLatin1String("\\\\"));
-  }
-  return QLatin1Char('\'') + e + QLatin1Char('\'');
+  return DbCatalog::stringLiteral(engine, input);
 }
 
 QString bind(const QString &sql, const QHash<QString, QString> &inputs,

@@ -83,7 +83,6 @@ private:
   GitIntegration *m_git;
   QString m_filePath;
   QString m_revisionRange;
-  Theme m_theme;
 
   QLineEdit *m_searchField;
   QTabWidget *m_tabWidget;

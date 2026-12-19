@@ -344,20 +344,21 @@ QString createTableSql(DbEngine engine, const DbTableInfo &table) {
       .arg(lines.join(QStringLiteral(",\n")));
 }
 
-QString explainPrefix(DbEngine engine) {
+QString explainStatement(DbEngine engine, const QString &sql) {
   switch (engine) {
-  case DbEngine::PostgreSql:
-  case DbEngine::MySql:
-    return QStringLiteral("EXPLAIN ");
   case DbEngine::Sqlite:
-    return QStringLiteral("EXPLAIN QUERY PLAN ");
+    return QStringLiteral("EXPLAIN QUERY PLAN ") + sql;
   case DbEngine::SqlServer:
-    break;
+    // With SHOWPLAN on the server runs nothing, not even the query that marks
+    // the end of a statement, so all three batches have to travel together.
+    return QStringLiteral("SET SHOWPLAN_ALL ON\nGO\n") + sql +
+           QStringLiteral("\nGO\nSET SHOWPLAN_ALL OFF");
+  default:
+    return QStringLiteral("EXPLAIN ") + sql;
   }
-  return {};
 }
 
-static QString stringLiteral(DbEngine engine, QString text) {
+QString stringLiteral(DbEngine engine, QString text) {
   if (engine == DbEngine::MySql)
     text.replace('\\', "\\\\");
   text.replace('\'', "''");

@@ -261,7 +261,8 @@ void TestGitRebasePlan::testPendingMessagesForReword() {
                    entryFor("bbb2222", "second", GitRebaseAction::Reword)});
   plan.setMessage(1, "A better message");
 
-  QCOMPARE(plan.pendingMessages(), QStringList({"A better message"}));
+  QCOMPARE(plan.pendingMessages(),
+           GitRebaseMessages({{"bbb2222", "A better message"}}));
 }
 
 void TestGitRebasePlan::testPendingMessagesOncePerSquashGroup() {
@@ -272,7 +273,8 @@ void TestGitRebasePlan::testPendingMessagesOncePerSquashGroup() {
                    entryFor("ddd4444", "fourth")});
   plan.setMessage(2, "Combined");
 
-  QCOMPARE(plan.pendingMessages(), QStringList({"Combined"}));
+  QCOMPARE(plan.pendingMessages(),
+           GitRebaseMessages({{"ccc3333", "Combined"}}));
 }
 
 void TestGitRebasePlan::testAutosquashMovesAndSetsAction() {

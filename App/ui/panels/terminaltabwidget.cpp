@@ -724,7 +724,7 @@ void TerminalTabWidget::updateRunningState() {
   bool canStopProcess = terminal && terminal->canInterruptActiveProcess();
   m_killButton->setEnabled(canStopProcess);
 
-  auto updateTabs = [this](QTabWidget *tabs) {
+  auto updateTabs = [](QTabWidget *tabs) {
     if (!tabs) {
       return;
     }

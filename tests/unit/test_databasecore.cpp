@@ -4,6 +4,7 @@
 #include "database/connectionstore.h"
 #include "database/databasemanager.h"
 #include "database/dbcatalog.h"
+#include "database/dbconnection.h"
 #include "database/dbstatistics.h"
 #include "database/dockerdiscovery.h"
 #include "database/queryhistory.h"
@@ -21,6 +22,11 @@ class TestDatabaseCore : public QObject {
   Q_OBJECT
 
 private slots:
+  void literalsFollowTheEngine();
+  void stringsDoNotChangeTheStatementKind();
+  void postgresReportsEveryFailure();
+  void mysqlCommentCannotHideTheEnd();
+  void disconnectingFinishesTheRunningQuery();
 
   void profileJsonRoundTrip();
   void profileNeverSerialisesPasswords();
@@ -549,6 +555,69 @@ void TestDatabaseCore::exportJsonMarkdownInsert() {
   QVERIFY(ins.contains("VALUES (2, NULL, 0);"));
   QCOMPARE(ResultExporter::sqlLiteral(QString("007")), QString("'007'"));
   QCOMPARE(ResultExporter::sqlLiteral(QString("42")), QString("42"));
+}
+
+void TestDatabaseCore::literalsFollowTheEngine() {
+  const QString text = QStringLiteral("a\\'é");
+  QCOMPARE(ResultExporter::sqlLiteral(text, DbEngine::MySql),
+           QStringLiteral("'a\\\\''é'"));
+  QCOMPARE(ResultExporter::sqlLiteral(text, DbEngine::PostgreSql),
+           QStringLiteral("'a\\''é'"));
+  QCOMPARE(ResultExporter::sqlLiteral(text, DbEngine::SqlServer),
+           QStringLiteral("N'a\\''é'"));
+}
+
+void TestDatabaseCore::stringsDoNotChangeTheStatementKind() {
+  const auto kind = [](const QString &sql) {
+    return SqlStatementSplitter::classify(sql, DbEngine::PostgreSql);
+  };
+  QCOMPARE(kind("SELECT * FROM t WHERE note = 'put into box'"),
+           SqlStatementKind::Select);
+  QCOMPARE(kind("SELECT * INTO box FROM t"), SqlStatementKind::Ddl);
+}
+
+void TestDatabaseCore::postgresReportsEveryFailure() {
+  auto d = CliDialect::create(DbEngine::PostgreSql);
+  const auto parse = [&](const QString &sql, const QString &err) {
+    return d->parse(sql, SqlStatementKind::Select, {}, err, 0);
+  };
+  const auto translated =
+      parse("SELECT x", "FEHLER:  Spalte »x« existiert nicht\n"
+                        "__lp_error=true\n");
+  QVERIFY(!translated.ok);
+  QVERIFY(translated.error.contains("existiert nicht"));
+  const auto notice = parse("SELECT 1", "HINWEIS:  hallo\n__lp_error=false\n");
+  QVERIFY(notice.ok);
+  QCOMPARE(notice.messages, QStringList("HINWEIS:  hallo"));
+  QVERIFY(!parse("\\c nope", "\\connect: connection to server failed\n").ok);
+  QVERIFY(!parse("\\nope", "invalid command \\nope\n").ok);
+}
+
+void TestDatabaseCore::mysqlCommentCannotHideTheEnd() {
+  const QString sent = QString::fromUtf8(
+      CliDialect::create(DbEngine::MySql)
+          ->frame("SELECT 1 -- note", SqlStatementKind::Select, "mark"));
+  QVERIFY(sent.startsWith("SELECT 1 -- note\n;\n"));
+}
+
+void TestDatabaseCore::disconnectingFinishesTheRunningQuery() {
+  DbConnectionProfile profile;
+  profile.id = "running";
+  profile.engine = DbEngine::Sqlite;
+  profile.filePath = ":memory:";
+  DbConnection connection(profile);
+  QSignalSpy finished(&connection, &DbConnection::requestFinished);
+  connection.connectToServer({});
+  QTRY_COMPARE(connection.state(), DbConnectionState::Connected);
+  const quint64 id = connection.execute(
+      {"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE "
+       "i < 200000000) SELECT count(*) FROM n"},
+      true);
+  QTRY_VERIFY(connection.isBusy());
+  connection.disconnectFromServer();
+  QCOMPARE(finished.count(), 1);
+  QCOMPARE(finished.first().first().toULongLong(), id);
+  QVERIFY(!connection.isBusy());
 }
 
 void TestDatabaseCore::profilerNumbers() {

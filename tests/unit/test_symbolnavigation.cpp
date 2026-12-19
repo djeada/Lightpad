@@ -3,7 +3,6 @@
 
 #include "definition/idefinitionprovider.h"
 #include "definition/languagelspdefinitionprovider.h"
-#include "definition/lspdefinitionprovider.h"
 #include "definition/symbolnavigationservice.h"
 
 class MockDefinitionProvider : public IDefinitionProvider {
@@ -65,10 +64,10 @@ private slots:
   void testServiceRequestInFlight();
   void testServiceProviderFailed();
   void testServiceCancelPendingRequest();
+  void testServiceIgnoresOtherProviders();
 
   void testLspProviderUriConversion();
   void testLspProviderUriConversionRoundTrip();
-  void testLspProviderWithoutClient();
 
   void testDefaultConfigsExist();
   void testDefaultConfigsCoverPopularLanguages();
@@ -320,6 +319,35 @@ void TestSymbolNavigation::testServiceProviderFailed() {
   QVERIFY(!service.isRequestInFlight());
 }
 
+// A late answer from one language server carries the same number as the
+// request another one is working on.
+void TestSymbolNavigation::testServiceIgnoresOtherProviders() {
+  SymbolNavigationService service;
+  auto *cpp = new MockDefinitionProvider("cpp", {"cpp"}, &service);
+  auto *python = new MockDefinitionProvider("python", {"py"}, &service);
+  service.registerProvider(cpp);
+  service.registerProvider(python);
+  QSignalSpy found(&service, &SymbolNavigationService::definitionFound);
+  QSignalSpy failed(&service, &SymbolNavigationService::noDefinitionFound);
+
+  DefinitionRequest request;
+  request.filePath = "/test/file.cpp";
+  request.languageId = "cpp";
+  service.goToDefinition(request);
+  service.cancelPendingRequest();
+  request.filePath = "/test/file.py";
+  request.languageId = "py";
+  service.goToDefinition(request);
+  QCOMPARE(cpp->lastRequestId(), python->lastRequestId());
+
+  cpp->simulateReady({});
+  cpp->simulateFailed("late");
+  QCOMPARE(found.count() + failed.count(), 0);
+  QVERIFY(service.isRequestInFlight());
+  python->simulateFailed("none");
+  QCOMPARE(failed.count(), 1);
+}
+
 void TestSymbolNavigation::testServiceCancelPendingRequest() {
   SymbolNavigationService service;
   auto *provider = new MockDefinitionProvider("mock", {"cpp"}, &service);
@@ -343,42 +371,22 @@ void TestSymbolNavigation::testServiceCancelPendingRequest() {
 }
 
 void TestSymbolNavigation::testLspProviderUriConversion() {
-  QCOMPARE(LspDefinitionProvider::filePathToUri("/home/user/file.cpp"),
+  QCOMPARE(LanguageLspDefinitionProvider::filePathToUri("/home/user/file.cpp"),
            QString("file:///home/user/file.cpp"));
 
-  QCOMPARE(LspDefinitionProvider::uriToFilePath("file:///home/user/file.cpp"),
+  QCOMPARE(LanguageLspDefinitionProvider::uriToFilePath(
+               "file:///home/user/file.cpp"),
            QString("/home/user/file.cpp"));
 
-  QCOMPARE(LspDefinitionProvider::uriToFilePath("/home/user/file.cpp"),
+  QCOMPARE(LanguageLspDefinitionProvider::uriToFilePath("/home/user/file.cpp"),
            QString("/home/user/file.cpp"));
 }
 
 void TestSymbolNavigation::testLspProviderUriConversionRoundTrip() {
   QString originalPath = "/home/user/project/src/main.cpp";
-  QString uri = LspDefinitionProvider::filePathToUri(originalPath);
-  QString roundTripped = LspDefinitionProvider::uriToFilePath(uri);
+  QString uri = LanguageLspDefinitionProvider::filePathToUri(originalPath);
+  QString roundTripped = LanguageLspDefinitionProvider::uriToFilePath(uri);
   QCOMPARE(roundTripped, originalPath);
-}
-
-void TestSymbolNavigation::testLspProviderWithoutClient() {
-  LspDefinitionProvider provider(nullptr);
-
-  QCOMPARE(provider.id(), QString("lsp"));
-  QVERIFY(!provider.supports("cpp"));
-
-  QSignalSpy failedSpy(&provider, &IDefinitionProvider::definitionFailed);
-
-  DefinitionRequest req;
-  req.filePath = "/test/file.cpp";
-  req.line = 10;
-  req.column = 5;
-  req.languageId = "cpp";
-
-  int reqId = provider.requestDefinition(req);
-  QVERIFY(reqId > 0);
-
-  QVERIFY(failedSpy.wait(1000));
-  QCOMPARE(failedSpy.count(), 1);
 }
 
 void TestSymbolNavigation::testDefaultConfigsExist() {
@@ -621,7 +629,6 @@ void TestSymbolNavigation::testLspProviderUriEncodesSpaces() {
   QCOMPARE(uri, QString("file:///tmp/a%20b/c.cpp"));
   QCOMPARE(LanguageLspDefinitionProvider::uriToFilePath(uri),
            QString("/tmp/a b/c.cpp"));
-  QCOMPARE(LspDefinitionProvider::filePathToUri("/tmp/a b/c.cpp"), uri);
   QCOMPARE(
       LanguageLspDefinitionProvider::uriToFilePath("file:/tmp/a%20b/c.cpp"),
       QString("/tmp/a b/c.cpp"));

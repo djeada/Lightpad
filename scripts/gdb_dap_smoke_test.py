@@ -22,6 +22,7 @@ class DapSession:
         self.seq = 1
         self.buffer = b""
         self.pending = []
+        self.disconnect_sent = False
 
     def send_request(self, command, arguments=None):
         message = {"seq": self.seq, "type": "request", "command": command}
@@ -34,13 +35,15 @@ class DapSession:
         self.proc.stdin.write(header)
         self.proc.stdin.write(payload)
         self.proc.stdin.flush()
+        if command == "disconnect":
+            self.disconnect_sent = True
         self.seq += 1
         return message["seq"]
 
     def _read_message(self, timeout):
-        deadline = time.time() + timeout
+        deadline = time.monotonic() + timeout
         assert self.proc.stdout is not None
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             header_end = self.buffer.find(b"\r\n\r\n")
             if header_end >= 0:
                 header = self.buffer[:header_end].decode("ascii", errors="replace")
@@ -58,7 +61,7 @@ class DapSession:
                     self.buffer = self.buffer[total:]
                     return json.loads(payload.decode("utf-8"))
 
-            remaining = max(0.0, deadline - time.time())
+            remaining = max(0.0, deadline - time.monotonic())
             ready, _, _ = select.select([self.proc.stdout], [], [], remaining)
             if not ready:
                 break
@@ -71,52 +74,39 @@ class DapSession:
         raise TimeoutError("Timed out waiting for DAP message")
 
     def wait_for(self, matcher, timeout=15.0):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             for index, message in enumerate(self.pending):
                 if matcher(message):
                     return self.pending.pop(index)
 
-            message = self._read_message(timeout=max(0.1, deadline - time.time()))
+            message = self._read_message(timeout=max(0.1, deadline - time.monotonic()))
             if matcher(message):
                 return message
             self.pending.append(message)
 
         raise TimeoutError("Timed out waiting for matching DAP message")
 
-    def wait_for_response(self, command, request_seq, success=True, timeout=15.0):
-        return self.wait_for(
-            lambda message: message.get("type") == "response"
-            and message.get("command") == command
-            and message.get("request_seq") == request_seq
-            and (success is None or message.get("success") == success),
+    def wait_for_response(self, command, request_seq, timeout=15.0):
+        response = self.wait_for(
+            lambda message: (
+                message.get("type") == "response"
+                and message.get("command") == command
+                and message.get("request_seq") == request_seq
+            ),
             timeout=timeout,
         )
+        if not response.get("success"):
+            raise RuntimeError(f"{command} failed: {response!r}")
+        return response
 
     def wait_for_event(self, event, timeout=15.0):
         return self.wait_for(
-            lambda message: message.get("type") == "event"
-            and message.get("event") == event,
+            lambda message: (
+                message.get("type") == "event" and message.get("event") == event
+            ),
             timeout=timeout,
         )
-
-    def wait_for_first(self, matchers, timeout=15.0):
-        wrapped = [(name, matcher) for name, matcher in matchers]
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            for index, message in enumerate(self.pending):
-                for name, matcher in wrapped:
-                    if matcher(message):
-                        self.pending.pop(index)
-                        return name, message
-
-            message = self._read_message(timeout=max(0.1, deadline - time.time()))
-            for name, matcher in wrapped:
-                if matcher(message):
-                    return name, message
-            self.pending.append(message)
-
-        raise TimeoutError("Timed out waiting for DAP event set")
 
     def interesting_output(self):
         parts = []
@@ -125,46 +115,50 @@ class DapSession:
                 body = message.get("body", {})
                 parts.append(body.get("output", ""))
         if self.proc.stderr is not None:
+            # A silent adapter may still be alive when the request times out.
+            # Collect available diagnostics without waiting for it to exit.
             try:
-                stderr = self.proc.stderr.read1(65536).decode("utf-8", errors="replace")
-            except Exception:
-                stderr = ""
-            if stderr:
-                parts.append(stderr)
+                ready, _, _ = select.select([self.proc.stderr], [], [], 0)
+                if ready:
+                    parts.append(
+                        self.proc.stderr.read1(65536).decode("utf-8", errors="replace")
+                    )
+            except (OSError, ValueError):
+                pass
 
-        interesting_lines = []
-        for raw_line in "".join(parts).splitlines():
+        banner = (
+            "GNU gdb ",
+            "Copyright (C)",
+            "License GPLv3+",
+            "This is free software",
+            "There is NO WARRANTY",
+            "Type ",
+            "For bug reporting instructions",
+            "<https://",
+            "Find the GDB manual",
+            "<http://",
+            "This GDB was configured as",
+        )
+        for raw_line in reversed("".join(parts).splitlines()):
             line = raw_line.strip()
-            if not line:
-                continue
-            if line.startswith("GNU gdb ") or line.startswith("Copyright (C)"):
-                continue
-            if line.startswith("License GPLv3+") or line.startswith("This is free software"):
-                continue
-            if line.startswith("There is NO WARRANTY") or line.startswith("Type "):
-                continue
-            if line.startswith("For bug reporting instructions") or line.startswith("<https://"):
-                continue
-            if line.startswith("Find the GDB manual") or line.startswith("<http://"):
-                continue
-            if line.startswith("This GDB was configured as"):
-                continue
-            interesting_lines.append(line)
-
-        return interesting_lines[-1] if interesting_lines else ""
+            if line and not line.startswith(banner):
+                return line
+        return ""
 
     def close(self):
-        if self.proc.poll() is None:
+        if self.proc.poll() is None and not self.disconnect_sent:
             try:
                 seq = self.send_request("disconnect", {"terminateDebuggee": True})
-                self.wait_for_response("disconnect", seq, success=None, timeout=3.0)
-            except Exception:
+                self.wait_for_response("disconnect", seq, timeout=3.0)
+            except (OSError, RuntimeError, TimeoutError):
                 pass
+        if self.proc.poll() is None:
             self.proc.terminate()
             try:
                 self.proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait()
 
 
 def build_test_binary(tempdir):
@@ -173,19 +167,9 @@ def build_test_binary(tempdir):
     source.write_text(
         textwrap.dedent(
             """
-            #include <stdio.h>
-            #include <unistd.h>
-
             int main(void) {
               volatile int value = 7;
-              while (1) {
-                sleep(1);
-                if (value == 8) {
-                  break;
-                }
-              }
-              printf("value=%d\\n", value);
-              return 0;
+              return value - 7;
             }
             """
         ).strip()
@@ -231,194 +215,95 @@ def main():
                     "supportsRunInTerminalRequest": False,
                 },
             )
-            session.wait_for_response("initialize", init_seq, success=True, timeout=20.0)
+            session.wait_for_response("initialize", init_seq, timeout=20.0)
 
-            launch_seq = session.send_request(
-                "launch",
-                {
-                    "program": str(binary),
-                    "cwd": tempdir,
-                    "stopOnEntry": False,
-                    "MIMode": "gdb",
-                    "miDebuggerPath": gdb,
-                },
-            )
             session.wait_for_event("initialized", timeout=20.0)
 
+            # Match DebugSession. GDB 15 can run on launch, so install the
+            # breakpoint first. GDB 17 requires launch before configurationDone.
+            line = 3  # return value - 7, after initialization
             breakpoint_seq = session.send_request(
                 "setBreakpoints",
                 {
                     "source": {"path": str(source)},
-                    "breakpoints": [{"line": 7}],
+                    "breakpoints": [{"line": line}],
                     "sourceModified": False,
                 },
             )
+            launch_seq = session.send_request(
+                "launch", {"program": str(binary), "cwd": tempdir}
+            )
             configuration_seq = session.send_request("configurationDone", {})
+            response = session.wait_for_response("setBreakpoints", breakpoint_seq)
+            breakpoints = response.get("body", {}).get("breakpoints", [])
+            if len(breakpoints) != 1:
+                raise RuntimeError(f"Expected one breakpoint: {response!r}")
+            session.wait_for_response("configurationDone", configuration_seq)
+            session.wait_for_response("launch", launch_seq, timeout=20.0)
 
-            session.wait_for_response("launch", launch_seq, success=True, timeout=20.0)
-            breakpoint_response = None
-            configuration_response = None
-            stopped = None
-            outcome = None
-            message = None
-            deadline = time.time() + 20.0
-            # Remembers a thread event so the recovery path below still knows
-            # the inferior started even if nothing else arrives.
-            running = (None, None)
-            while time.time() < deadline and stopped is None:
-                try:
-                    outcome, message = session.wait_for_first(
-                        [
-                            (
-                                "setBreakpoints-response",
-                                lambda msg: msg.get("type") == "response"
-                                and msg.get("command") == "setBreakpoints"
-                                and msg.get("request_seq") == breakpoint_seq,
-                            ),
-                            (
-                                "configurationDone-response",
-                                lambda msg: msg.get("type") == "response"
-                                and msg.get("command") == "configurationDone"
-                                and msg.get("request_seq") == configuration_seq,
-                            ),
-                            (
-                                "thread-started",
-                                lambda msg: msg.get("type") == "event"
-                                and msg.get("event") == "thread"
-                                and msg.get("body", {}).get("reason") == "started",
-                            ),
-                            (
-                                "stopped",
-                                lambda msg: msg.get("type") == "event"
-                                and msg.get("event") == "stopped",
-                            ),
-                            (
-                                "terminated",
-                                lambda msg: msg.get("type") == "event"
-                                and msg.get("event") == "terminated",
-                            ),
-                        ],
-                        timeout=max(0.1, deadline - time.time()),
+            try:
+                stopped = session.wait_for(
+                    lambda msg: (
+                        msg.get("type") == "event"
+                        and msg.get("event") in ("stopped", "terminated")
+                    ),
+                    timeout=20.0,
+                )
+            except TimeoutError:
+                return skip(
+                    "GDB did not report a stop. " + session.interesting_output()
+                )
+            if stopped["event"] == "terminated":
+                if any(msg.get("event") == "exited" for msg in session.pending):
+                    raise RuntimeError(
+                        "The sample exited without hitting its breakpoint"
                     )
-                except TimeoutError:
-                    # gdb has gone quiet: the inferior is running and will not
-                    # stop by itself. Fall through to the explicit pause rather
-                    # than failing, which is what the code below already
-                    # expects to handle.
-                    outcome, message = running
-                    break
+                return skip(
+                    "GDB terminated before the breakpoint. "
+                    + session.interesting_output()
+                )
 
-                if outcome == "thread-started":
-                    running = (outcome, message)
-                    continue
-
-                if outcome == "setBreakpoints-response":
-                    breakpoint_response = message
-                    if not breakpoint_response.get("success", False):
-                        raise RuntimeError(f"setBreakpoints failed: {message!r}")
-                    continue
-
-                if outcome == "configurationDone-response":
-                    configuration_response = message
-                    if (
-                        configuration_response.get("success") is False
-                        and configuration_response.get("message") != "notStopped"
-                    ):
-                        raise RuntimeError(
-                            f"configurationDone failed: {configuration_response!r}"
-                        )
-                    continue
-
-                if outcome == "stopped":
-                    stopped = message
-                    break
-
-                if outcome == "terminated":
-                    break
-
-            if outcome == "terminated":
-                details = "GDB DAP launched but the inferior terminated before any stop event."
-                extra = session.interesting_output()
-                if extra and ("error" in extra.lower() or "warning" in extra.lower()):
-                    details = f"{details} {extra}"
-                return skip(details)
-
-            if stopped is None and outcome == "thread-started":
-                thread_id = message.get("body", {}).get("threadId")
-                try:
-                    if thread_id:
-                        pause_seq = session.send_request("pause", {"threadId": thread_id})
-                        session.wait_for_response(
-                            "pause", pause_seq, success=True, timeout=10.0
-                        )
-                    outcome, message = session.wait_for_first(
-                        [
-                            (
-                                "stopped",
-                                lambda msg: msg.get("type") == "event"
-                                and msg.get("event") == "stopped",
-                            ),
-                            (
-                                "terminated",
-                                lambda msg: msg.get("type") == "event"
-                                and msg.get("event") == "terminated",
-                            ),
-                        ],
-                        timeout=20.0,
-                    )
-                except TimeoutError:
-                    # The adapter stopped answering. Handled by the no-stop
-                    # check below, which reports it as a skip rather than
-                    # pretending Lightpad regressed.
-                    outcome, message = None, None
-
-            if outcome == "terminated":
-                details = "GDB DAP started the inferior but could not pause it before exit."
-                extra = session.interesting_output()
-                if extra and ("error" in extra.lower() or "warning" in extra.lower()):
-                    details = f"{details} {extra}"
-                return skip(details)
-
-            if breakpoint_response is not None:
-                breakpoints = breakpoint_response.get("body", {}).get("breakpoints", [])
-                if not breakpoints or not breakpoints[0].get("verified"):
-                    raise RuntimeError(f"Breakpoint not verified: {breakpoints!r}")
-
-            if stopped is None and outcome != "stopped":
-                # Neither the breakpoint nor the explicit pause produced a stop.
-                # That is an environment problem rather than a regression, so
-                # report it as a skip with what gdb had to say.
-                details = "GDB DAP never reported a stop event for the inferior."
-                extra = session.interesting_output()
-                # Same filter the other skip paths use: gdb's start-up banner
-                # is not worth repeating, an error or warning is.
-                if extra and ("error" in extra.lower() or "warning" in extra.lower()):
-                    details = f"{details} {extra}"
-                return skip(details)
-
-            stopped = message if stopped is None else stopped
-            thread_id = stopped.get("body", {}).get("threadId")
+            # Check the stop itself. An unrelated pause must not pass even
+            # when the requested breakpoint was initially verified.
+            body = stopped.get("body", {})
+            hits = body.get("hitBreakpointIds", [])
+            breakpoint_id = breakpoints[0].get("id")
+            if body.get("reason") != "breakpoint" or (
+                hits and breakpoint_id is not None and breakpoint_id not in hits
+            ):
+                raise RuntimeError(f"Unexpected stop: {stopped!r}")
+            thread_id = body.get("threadId")
             if not thread_id:
                 raise RuntimeError(f"Stopped event missing threadId: {stopped!r}")
 
             stack_seq = session.send_request("stackTrace", {"threadId": thread_id})
-            stack = session.wait_for_response("stackTrace", stack_seq, success=True)
+            stack = session.wait_for_response("stackTrace", stack_seq)
             frames = stack.get("body", {}).get("stackFrames", [])
             if not frames:
                 raise RuntimeError("No stack frames returned")
-            frame_id = frames[0]["id"]
+            frame = frames[0]
+            path = frame.get("source", {}).get("path")
+            if (
+                frame.get("line") != line
+                or not path
+                or pathlib.Path(path).resolve() != source.resolve()
+            ):
+                raise RuntimeError(f"Stopped at the wrong location: {frame!r}")
+            frame_id = frame["id"]
 
             eval_seq = session.send_request(
                 "evaluate",
                 {"expression": "value", "frameId": frame_id, "context": "watch"},
             )
-            evaluation = session.wait_for_response("evaluate", eval_seq, success=True)
+            evaluation = session.wait_for_response("evaluate", eval_seq)
             result = evaluation.get("body", {}).get("result", "")
-            if "7" not in result:
+            if result.strip() != "7":
                 raise RuntimeError(f"Unexpected evaluation result: {result!r}")
 
-            disconnect_seq = session.send_request("disconnect", {"terminateDebuggee": True})
-            session.wait_for_response("disconnect", disconnect_seq, success=True, timeout=20.0)
+            disconnect_seq = session.send_request(
+                "disconnect", {"terminateDebuggee": True}
+            )
+            session.wait_for_response("disconnect", disconnect_seq, timeout=20.0)
             try:
                 session.wait_for_event("terminated", timeout=5.0)
             except TimeoutError:

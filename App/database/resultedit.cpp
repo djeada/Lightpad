@@ -1,5 +1,6 @@
 #include "resultedit.h"
 
+#include "dbcatalog.h"
 #include "sqlstatementsplitter.h"
 
 #include <QMap>
@@ -64,14 +65,7 @@ bool literalFor(DbEngine engine, const DbColumnInfo &column,
   case ValueKind::Text:
     break;
   }
-  QString s = text;
-  s.replace('\'', QLatin1String("''"));
-  if (engine == DbEngine::MySql) {
-    s.replace('\\', QLatin1String("\\\\"));
-  }
-  *literal = (engine == DbEngine::SqlServer ? QStringLiteral("N'")
-                                            : QStringLiteral("'")) +
-             s + QLatin1Char('\'');
+  *literal = DbCatalog::stringLiteral(engine, text);
   return true;
 }
 

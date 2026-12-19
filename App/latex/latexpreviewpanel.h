@@ -30,7 +30,7 @@ public:
 public slots:
   void build();
   void clean();
-  void onSourceSaved();
+  void onSourceSaved(const QString &path);
   void updatePreview();
 
 signals:

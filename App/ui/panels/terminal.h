@@ -134,7 +134,6 @@ private slots:
   void onReadyReadStandardError();
   void onProcessError(QProcess::ProcessError error);
   void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
-  void onInputSubmitted();
   void onLinkActivated(const QString &link);
 #ifndef Q_OS_WIN
   void onPtyReadyRead(const QByteArray &data);
@@ -183,7 +182,6 @@ private:
   QString formatPythonBanner(const PythonEnvironmentInfo &info) const;
   QString filterShellStartupNoise(const QString &text) const;
   bool isShellStartupNoiseLine(const QString &line) const;
-  QString processTextForLinks(const QString &text);
   void enforceScrollbackLimit();
   QTextCursor clampedInputCursor(bool moveToEndWhenOutsideInput = false) const;
   void copySelectionToClipboard() const;
@@ -238,7 +236,9 @@ private:
   QProcess *m_runProcess;
   QTimer *m_restartTimer;
   QString m_workingDirectory;
-  QString m_currentInput;
+  // Output arrives in chunks that can end in the middle of a character.
+  QStringDecoder m_runStdout{QStringDecoder::Utf8};
+  QStringDecoder m_runStderr{QStringDecoder::Utf8};
   QStringList m_commandHistory;
   int m_historyIndex;
   bool m_processRunning;

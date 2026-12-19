@@ -1,33 +1,12 @@
 #include "autosavemanager.h"
 #include "../ui/mainwindow.h"
-#include "io/filemanager.h"
-#include "lightpadtabwidget.h"
-#include "textarea.h"
+#include <QApplication>
+#include <QDir>
 #include <QFileInfo>
 
-namespace {
-
-const QString UNTITLED_PREFIX = "Untitled";
-
-bool isUntitledFile(const QString &filePath) {
-  if (filePath.isEmpty()) {
-    return true;
-  }
-  QFileInfo fileInfo(filePath);
-  return fileInfo.fileName().startsWith(UNTITLED_PREFIX) && !fileInfo.exists();
-}
-} // namespace
-
 AutoSaveManager::AutoSaveManager(MainWindow *mainWindow, QObject *parent)
-    : QObject(parent), m_mainWindow(mainWindow), m_timer(new QTimer(this)),
-      m_enabled(false), m_delaySeconds(DEFAULT_DELAY_SECONDS) {
+    : QObject(parent), m_mainWindow(mainWindow), m_timer(new QTimer(this)) {
   connect(m_timer, &QTimer::timeout, this, &AutoSaveManager::onTimer);
-}
-
-AutoSaveManager::~AutoSaveManager() {
-  if (m_timer->isActive()) {
-    m_timer->stop();
-  }
 }
 
 void AutoSaveManager::setEnabled(bool enabled) {
@@ -61,7 +40,7 @@ void AutoSaveManager::markModified(const QString &filePath) {
     return;
   }
 
-  m_pendingFiles.insert(filePath);
+  m_pendingFiles.insert(QDir::cleanPath(filePath));
 
   if (m_enabled && !m_timer->isActive()) {
     m_timer->start(m_delaySeconds * 1000);
@@ -69,7 +48,7 @@ void AutoSaveManager::markModified(const QString &filePath) {
 }
 
 void AutoSaveManager::markSaved(const QString &filePath) {
-  m_pendingFiles.remove(filePath);
+  m_pendingFiles.remove(QDir::cleanPath(filePath));
 
   if (m_pendingFiles.isEmpty()) {
     m_timer->stop();
@@ -81,37 +60,30 @@ void AutoSaveManager::saveAllPending() {
     return;
   }
 
-  QSet<QString> toSave = m_pendingFiles;
-
+  // Saving changes the pending set via the document's modification signals.
+  const QSet<QString> toSave = m_pendingFiles;
   for (const QString &filePath : toSave) {
-
-    if (isUntitledFile(filePath)) {
-      continue;
-    }
-
-    QFileInfo fileInfo(filePath);
-    if (!fileInfo.exists() || !fileInfo.isWritable()) {
-      m_pendingFiles.remove(filePath);
+    const QFileInfo file(filePath);
+    if (!file.isFile() || !file.isWritable() ||
+        !m_mainWindow->isOpenFileModified(filePath)) {
+      markSaved(filePath);
       continue;
     }
 
     if (m_mainWindow->save(filePath, true)) {
-      m_pendingFiles.remove(filePath);
       emit fileSaved(filePath);
     } else {
-      emit saveError(filePath, "Failed to save file");
+      emit saveError(filePath, tr("Failed to save file"));
     }
-  }
-
-  if (m_pendingFiles.isEmpty()) {
-    m_timer->stop();
   }
 }
 
 int AutoSaveManager::pendingCount() const { return m_pendingFiles.size(); }
 
 void AutoSaveManager::onTimer() {
-  if (m_enabled && !m_pendingFiles.isEmpty()) {
+  // Save As and close prompts run nested event loops. Let the user decide
+  // which file to write, or whether to discard the draft, before autosaving.
+  if (m_enabled && !QApplication::activeModalWidget()) {
     saveAllPending();
   }
 }

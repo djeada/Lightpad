@@ -287,6 +287,8 @@ QString CliParsing::joinNonEmpty(const QStringList &lines) {
 
 namespace {
 
+const QString kPgErrorFlag = QStringLiteral("__lp_error=");
+
 class PostgresDialect : public CliDialect {
 public:
   DbEngine engine() const override { return DbEngine::PostgreSql; }
@@ -328,7 +330,9 @@ public:
     if (text.startsWith('\\')) {
       out = text + QLatin1Char('\n');
     } else {
-      out = text + QStringLiteral("\n;\n");
+      // psql knows whether it failed in every language the server speaks.
+      out = text + QStringLiteral("\n;\n\\warn ") + kPgErrorFlag +
+            QStringLiteral(":ERROR\n");
     }
     out += QStringLiteral("\\echo ") + marker + QLatin1Char('\n');
     out += QStringLiteral("\\warn ") + marker + QLatin1Char('\n');
@@ -344,8 +348,18 @@ public:
     const QStringList errLines = CliParsing::splitLines(err);
     QStringList errorBlock;
     bool inError = false;
+    bool failed = false;
+    static const QRegularExpression commandError(
+        QStringLiteral("^(\\\\\\w+: |invalid command )"));
+    const bool isCommand = sql.trimmed().startsWith(QLatin1Char('\\'));
     for (const QString &line : errLines) {
-      if (line.startsWith(QLatin1String("ERROR:")) ||
+      if (line.startsWith(kPgErrorFlag)) {
+        failed = failed || line == kPgErrorFlag + QLatin1String("true");
+        inError = false;
+        continue;
+      }
+      if ((isCommand && commandError.match(line).hasMatch()) ||
+          line.startsWith(QLatin1String("ERROR:")) ||
           line.startsWith(QLatin1String("FATAL:")) ||
           line.startsWith(QLatin1String("PANIC:"))) {
         inError = true;
@@ -367,9 +381,12 @@ public:
         res.messages << line;
       }
     }
-    if (!errorBlock.isEmpty()) {
+    if (failed && errorBlock.isEmpty()) {
+      errorBlock.swap(res.messages);
+    }
+    if (failed || !errorBlock.isEmpty()) {
       res.ok = false;
-      QString first = errorBlock.first();
+      QString first = errorBlock.value(0);
       first.remove(
           QRegularExpression(QStringLiteral("^(ERROR|FATAL|PANIC):\\s+")));
       QStringList rest = errorBlock.mid(1);
@@ -482,7 +499,8 @@ public:
 
   QByteArray frame(const QString &statement, SqlStatementKind kind,
                    const QString &marker) const override {
-    QString out = statement.trimmed() + QStringLiteral(";\n");
+    // On its own line, or a trailing "-- comment" would swallow it.
+    QString out = statement.trimmed() + QStringLiteral("\n;\n");
     if (kind == SqlStatementKind::Dml || kind == SqlStatementKind::Ddl) {
       out += QStringLiteral("SELECT ROW_COUNT() AS lp_rows;\n");
     }

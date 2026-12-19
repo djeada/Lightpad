@@ -17,6 +17,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,14 @@
 #include <unistd.h>
 
 namespace {
+pid_t waitForChild(pid_t pid, int *status, int flags) {
+  pid_t result;
+  do {
+    result = ::waitpid(pid, status, flags);
+  } while (result < 0 && errno == EINTR);
+  return result;
+}
+
 void closeInheritedDescriptors() {
 #if defined(Q_OS_LINUX) && defined(SYS_close_range)
   if (::syscall(SYS_close_range, 3U, ~0U, 0U) == 0) {
@@ -56,12 +65,17 @@ TerminalPty::TerminalPty(QObject *parent)
   connect(m_reapTimer, &QTimer::timeout, this, &TerminalPty::reapChild);
 }
 
-TerminalPty::~TerminalPty() { stop(); }
+TerminalPty::~TerminalPty() {
+  blockSignals(true);
+  stop();
+}
 
 bool TerminalPty::start(const QString &program, const QStringList &arguments,
                         const QString &workingDirectory,
                         const QMap<QString, QString> &environment) {
   stop();
+  if (m_running)
+    return false; // A finished() handler already started a new session.
 
   QByteArray programBytes = QFile::encodeName(program);
   QByteArray cwdBytes = QFile::encodeName(workingDirectory);
@@ -94,9 +108,25 @@ bool TerminalPty::start(const QString &program, const QStringList &arguments,
   memset(&initialSize, 0, sizeof(initialSize));
   initialSize.ws_col = static_cast<unsigned short>(qMax(1, m_columns));
   initialSize.ws_row = static_cast<unsigned short>(qMax(1, m_rows));
-  pid_t childPid = forkpty(&masterFd, nullptr, nullptr, &initialSize);
+  // An immediate stop or resize can signal the child before it has reset
+  // the application's handlers. Block these signals across fork on this
+  // thread only. The child unblocks after installing its own dispositions.
+  sigset_t blocked, previous;
+  sigemptyset(&blocked);
+  sigaddset(&blocked, SIGHUP);
+  sigaddset(&blocked, SIGINT);
+  sigaddset(&blocked, SIGWINCH);
+  const int maskError = ::pthread_sigmask(SIG_BLOCK, &blocked, &previous);
+  if (maskError) {
+    emit errorOccurred(QString::fromLocal8Bit(strerror(maskError)));
+    return false;
+  }
+  const pid_t childPid = forkpty(&masterFd, nullptr, nullptr, &initialSize);
+  const int forkError = errno;
+  if (childPid != 0)
+    ::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
   if (childPid < 0) {
-    emit errorOccurred(QString::fromLocal8Bit(strerror(errno)));
+    emit errorOccurred(QString::fromLocal8Bit(strerror(forkError)));
     return false;
   }
 
@@ -161,35 +191,29 @@ bool TerminalPty::start(const QString &program, const QStringList &arguments,
 
 void TerminalPty::stop() {
   if (m_running && m_pid > 0) {
-    pid_t pid = static_cast<pid_t>(m_pid);
+    const pid_t pid = static_cast<pid_t>(m_pid);
     ::kill(-pid, SIGHUP);
     ::kill(pid, SIGHUP);
     ::kill(-pid, SIGCONT);
-    for (int i = 0; i < 4; ++i) {
-      int status = 0;
-      pid_t result = ::waitpid(pid, &status, WNOHANG);
-      if (result == pid) {
-        finishFromStatus(status);
-        break;
-      }
+    int status = 0;
+    pid_t result = waitForChild(pid, &status, WNOHANG);
+    for (int i = 0; result == 0 && i < 4; ++i) {
       usleep(25000);
+      result = waitForChild(pid, &status, WNOHANG);
     }
-    if (m_running) {
+    if (result == 0) {
       ::kill(-pid, SIGKILL);
       ::kill(pid, SIGKILL);
-      int status = 0;
-      if (::waitpid(pid, &status, 0) == pid) {
-        finishFromStatus(status);
-      }
+      result = waitForChild(pid, &status, 0);
+    }
+    if (result == pid) {
+      // finished() can synchronously start another process on this PTY.
+      finishFromStatus(status);
+      return;
     }
   }
 
   closeMaster();
-  m_running = false;
-  m_pid = -1;
-  if (m_reapTimer) {
-    m_reapTimer->stop();
-  }
 }
 
 bool TerminalPty::isRunning() const { return m_running; }
@@ -246,17 +270,6 @@ void TerminalPty::writePending() {
   if (m_writeNotifier) {
     m_writeNotifier->setEnabled(!m_writeBuffer.isEmpty());
   }
-}
-
-bool TerminalPty::interruptProcessGroup() {
-  if (!m_running || m_pid <= 0) {
-    return false;
-  }
-  pid_t pid = static_cast<pid_t>(m_pid);
-  if (::kill(-pid, SIGINT) == 0) {
-    return true;
-  }
-  return ::kill(pid, SIGINT) == 0;
 }
 
 void TerminalPty::resize(int columns, int rows) {
@@ -323,10 +336,15 @@ void TerminalPty::reapChild() {
   }
 
   int status = 0;
-  pid_t result = ::waitpid(static_cast<pid_t>(m_pid), &status, WNOHANG);
+  const pid_t result =
+      waitForChild(static_cast<pid_t>(m_pid), &status, WNOHANG);
   if (result == m_pid) {
+    // The pid is no longer ours. A readyRead() handler may stop or replace
+    // the session while the remaining output is being delivered.
+    m_pid = -1;
     drainOutput();
-    finishFromStatus(status);
+    if (m_running && m_pid < 0)
+      finishFromStatus(status);
   }
 }
 
@@ -347,7 +365,7 @@ void TerminalPty::drainOutput() {
       if (data.size() >= kMaxBytesPerRead) {
         emit readyRead(data);
         data.clear();
-        if (m_masterFd < 0) {
+        if (m_masterFd < 0 || m_pid > 0) {
           return;
         }
       }
@@ -364,6 +382,9 @@ void TerminalPty::drainOutput() {
 }
 
 void TerminalPty::closeMaster() {
+  m_running = false;
+  m_pid = -1;
+  m_reapTimer->stop();
   if (m_writeNotifier) {
     m_writeNotifier->setEnabled(false);
     m_writeNotifier->deleteLater();
@@ -391,11 +412,6 @@ void TerminalPty::finishFromStatus(int status) {
   }
 
   closeMaster();
-  m_running = false;
-  m_pid = -1;
-  if (m_reapTimer) {
-    m_reapTimer->stop();
-  }
   emit finished(exitCode, crashed);
 }
 

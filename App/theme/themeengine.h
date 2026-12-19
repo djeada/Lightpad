@@ -20,6 +20,9 @@ public:
   void setActiveTheme(const QString &name);
   void setActiveTheme(const ThemeDefinition &theme);
 
+  // False for an edited or unsaved theme: its name alone cannot restore it.
+  bool isActiveThemeRegistered() const;
+
   QStringList availableThemes() const;
   ThemeDefinition themeByName(const QString &name) const;
   bool hasTheme(const QString &name) const;

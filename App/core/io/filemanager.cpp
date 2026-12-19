@@ -122,9 +122,8 @@ FileManager::FileResult FileManager::writeFile(const QString &filePath,
 
   QSaveFile file(filePath);
   if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-    result.errorMessage =
-        QString("Cannot open %1 for writing: %2")
-            .arg(filePath, file.errorString());
+    result.errorMessage = QString("Cannot open %1 for writing: %2")
+                              .arg(filePath, file.errorString());
     LOG_ERROR(result.errorMessage);
     emit fileError(filePath, result.errorMessage);
     return result;

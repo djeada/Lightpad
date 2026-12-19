@@ -1,8 +1,8 @@
 #include "core/io/filemanager.h"
 #include <QFile>
-#include <QTemporaryDir>
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QtTest/QtTest>
 #ifdef Q_OS_UNIX
 #include <csignal>

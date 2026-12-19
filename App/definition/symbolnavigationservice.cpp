@@ -20,8 +20,10 @@ void SymbolNavigationService::registerProvider(IDefinitionProvider *provider) {
     m_providers.append(provider);
 
     connect(provider, &IDefinitionProvider::definitionReady, this,
-            [this](int requestId, QList<DefinitionTarget> targets) {
-              if (requestId != m_activeRequestId) {
+            [this, provider](int requestId, QList<DefinitionTarget> targets) {
+              // Every provider counts its requests from 1.
+              if (provider != m_activeProvider ||
+                  requestId != m_activeRequestId) {
                 return;
               }
               m_activeRequestId = 0;
@@ -36,8 +38,9 @@ void SymbolNavigationService::registerProvider(IDefinitionProvider *provider) {
             });
 
     connect(provider, &IDefinitionProvider::definitionFailed, this,
-            [this](int requestId, QString error) {
-              if (requestId != m_activeRequestId) {
+            [this, provider](int requestId, QString error) {
+              if (provider != m_activeProvider ||
+                  requestId != m_activeRequestId) {
                 return;
               }
               m_activeRequestId = 0;
@@ -63,6 +66,7 @@ void SymbolNavigationService::goToDefinition(const DefinitionRequest &req) {
 
   emit definitionRequestStarted();
 
+  m_activeProvider = provider;
   m_activeRequestId = provider->requestDefinition(req);
   m_timeoutTimer.start(REQUEST_TIMEOUT_MS);
 }

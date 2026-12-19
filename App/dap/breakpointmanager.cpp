@@ -67,11 +67,7 @@ int BreakpointManager::addBreakpoint(const Breakpoint &bp) {
                 .arg(newBp.line));
 
   emit breakpointAdded(newBp);
-  emit fileBreakpointsChanged(newBp.filePath);
-
-  if (m_dapClient && m_dapClient->isDebugging()) {
-    syncFileBreakpoints(newBp.filePath);
-  }
+  fileChanged(newBp.filePath);
 
   return newBp.id;
 }
@@ -94,11 +90,7 @@ void BreakpointManager::removeBreakpoint(int id) {
                 .arg(bp.line));
 
   emit breakpointRemoved(id, bp.filePath, bp.line);
-  emit fileBreakpointsChanged(bp.filePath);
-
-  if (m_dapClient && m_dapClient->isDebugging()) {
-    syncFileBreakpoints(bp.filePath);
-  }
+  fileChanged(bp.filePath);
 }
 
 void BreakpointManager::removeBreakpoint(const QString &filePath, int line) {
@@ -108,50 +100,7 @@ void BreakpointManager::removeBreakpoint(const QString &filePath, int line) {
   }
 }
 
-void BreakpointManager::clearAll() {
-  QStringList affectedFiles = m_fileBreakpoints.keys();
-  const bool hadFunctionBreakpoints = !m_functionBreakpoints.isEmpty();
-  const bool hadDataBreakpoints = !m_dataBreakpoints.isEmpty();
-  const bool hadExceptionBreakpoints = !m_enabledExceptionFilters.isEmpty();
-
-  m_breakpoints.clear();
-  m_fileBreakpoints.clear();
-  m_functionBreakpoints.clear();
-  m_dataBreakpoints.clear();
-  for (auto it = m_sessionDataBreakpoints.begin();
-       it != m_sessionDataBreakpoints.end(); ++it) {
-    if (it.key() && it.key() != m_dapClient && it.key()->isDebugging())
-      it.key()->setDataBreakpoints({});
-    it.value().clear();
-  }
-  m_enabledExceptionFilters.clear();
-
-  emit allBreakpointsCleared();
-  if (hadFunctionBreakpoints) {
-    emit functionBreakpointsChanged();
-  }
-  if (hadDataBreakpoints) {
-    emit dataBreakpointsChanged();
-  }
-  if (hadExceptionBreakpoints) {
-    emit exceptionBreakpointsChanged();
-  }
-
-  if (m_dapClient && m_dapClient->isDebugging()) {
-    for (const QString &file : affectedFiles) {
-      syncFileBreakpoints(file);
-    }
-    if (hadFunctionBreakpoints) {
-      syncFunctionBreakpoints();
-    }
-    if (hadDataBreakpoints) {
-      syncDataBreakpoints();
-    }
-    if (hadExceptionBreakpoints) {
-      m_dapClient->setExceptionBreakpoints({});
-    }
-  }
-}
+void BreakpointManager::clearAll() { loadFromJson({}); }
 
 void BreakpointManager::clearFile(const QString &filePath) {
   const QString normalizedPath = normalizePath(filePath);
@@ -162,11 +111,7 @@ void BreakpointManager::clearFile(const QString &filePath) {
     emit breakpointRemoved(id, normalizedPath, bp.line);
   }
 
-  emit fileBreakpointsChanged(normalizedPath);
-
-  if (m_dapClient && m_dapClient->isDebugging()) {
-    syncFileBreakpoints(normalizedPath);
-  }
+  fileChanged(normalizedPath);
 }
 
 Breakpoint BreakpointManager::breakpoint(int id) const {
@@ -208,6 +153,17 @@ Breakpoint BreakpointManager::breakpointAt(const QString &filePath,
   return displayed.id > 0 ? displayed : requested;
 }
 
+bool BreakpointManager::canSync() const {
+  return m_dapClient && m_dapClient->acceptsBreakpoints();
+}
+
+void BreakpointManager::fileChanged(const QString &filePath) {
+  emit fileBreakpointsChanged(filePath);
+  if (canSync()) {
+    syncFileBreakpoints(filePath);
+  }
+}
+
 void BreakpointManager::setEnabled(int id, bool enabled) {
   if (!m_breakpoints.contains(id)) {
     return;
@@ -215,10 +171,7 @@ void BreakpointManager::setEnabled(int id, bool enabled) {
 
   m_breakpoints[id].enabled = enabled;
   emit breakpointChanged(m_breakpoints[id]);
-
-  if (m_dapClient && m_dapClient->isDebugging()) {
-    syncFileBreakpoints(m_breakpoints[id].filePath);
-  }
+  fileChanged(m_breakpoints[id].filePath);
 }
 
 void BreakpointManager::setCondition(int id, const QString &condition) {
@@ -229,10 +182,7 @@ void BreakpointManager::setCondition(int id, const QString &condition) {
   m_breakpoints[id].condition = condition;
   m_breakpoints[id].isLogpoint = !m_breakpoints[id].logMessage.isEmpty();
   emit breakpointChanged(m_breakpoints[id]);
-
-  if (m_dapClient && m_dapClient->isDebugging()) {
-    syncFileBreakpoints(m_breakpoints[id].filePath);
-  }
+  fileChanged(m_breakpoints[id].filePath);
 }
 
 void BreakpointManager::setHitCondition(int id, const QString &hitCondition) {
@@ -242,10 +192,7 @@ void BreakpointManager::setHitCondition(int id, const QString &hitCondition) {
 
   m_breakpoints[id].hitCondition = hitCondition;
   emit breakpointChanged(m_breakpoints[id]);
-
-  if (m_dapClient && m_dapClient->isDebugging()) {
-    syncFileBreakpoints(m_breakpoints[id].filePath);
-  }
+  fileChanged(m_breakpoints[id].filePath);
 }
 
 void BreakpointManager::setLogMessage(int id, const QString &message) {
@@ -256,10 +203,7 @@ void BreakpointManager::setLogMessage(int id, const QString &message) {
   m_breakpoints[id].logMessage = message;
   m_breakpoints[id].isLogpoint = !message.isEmpty();
   emit breakpointChanged(m_breakpoints[id]);
-
-  if (m_dapClient && m_dapClient->isDebugging()) {
-    syncFileBreakpoints(m_breakpoints[id].filePath);
-  }
+  fileChanged(m_breakpoints[id].filePath);
 }
 
 void BreakpointManager::setDapClient(DapClient *client) {
@@ -272,6 +216,12 @@ void BreakpointManager::setDapClient(DapClient *client) {
     m_dataBreakpoints = m_sessionDataBreakpoints.value(client);
     if (client && !m_sessionDataBreakpoints.contains(client)) {
       m_sessionDataBreakpoints.insert(client, {});
+      connect(client, &DapClient::restarting, this, [this, client]() {
+        // The new run binds its breakpoints again, possibly elsewhere.
+        if (client == m_dapClient) {
+          resetVerification();
+        }
+      });
       connect(client, &QObject::destroyed, this, [this, client]() {
         m_sessionDataBreakpoints.remove(client);
         if (!m_dapClient) {
@@ -282,6 +232,11 @@ void BreakpointManager::setDapClient(DapClient *client) {
     }
     m_dapClient = client;
     emit dataBreakpointsChanged();
+    // What is shown as bound belongs to the session that was in focus before.
+    if (canSync()) {
+      resetVerification();
+      syncAllBreakpoints();
+    }
     return;
   }
   m_dapClient = client;
@@ -441,7 +396,7 @@ int BreakpointManager::addFunctionBreakpoint(const QString &functionName) {
   m_functionBreakpoints[fbp.id] = fbp;
   emit functionBreakpointsChanged();
 
-  if (m_dapClient && m_dapClient->isDebugging()) {
+  if (canSync()) {
     syncFunctionBreakpoints();
   }
 
@@ -454,7 +409,7 @@ void BreakpointManager::removeFunctionBreakpoint(int id) {
   }
   emit functionBreakpointsChanged();
 
-  if (m_dapClient && m_dapClient->isDebugging()) {
+  if (canSync()) {
     syncFunctionBreakpoints();
   }
 }
@@ -468,7 +423,7 @@ void BreakpointManager::setFunctionBreakpointEnabled(int id, bool enabled) {
   it->enabled = enabled;
   emit functionBreakpointsChanged();
 
-  if (m_dapClient && m_dapClient->isDebugging()) {
+  if (canSync()) {
     syncFunctionBreakpoints();
   }
 }
@@ -499,7 +454,7 @@ void BreakpointManager::setDataBreakpointEnabled(int id, bool enabled) {
   }
   it->enabled = enabled;
   emit dataBreakpointsChanged();
-  if (m_dapClient && m_dapClient->isDebugging()) {
+  if (canSync()) {
     syncDataBreakpoints();
   }
 }
@@ -536,7 +491,7 @@ int BreakpointManager::addDataBreakpoint(const QString &dataId,
 
   emit dataBreakpointsChanged();
 
-  if (m_dapClient && m_dapClient->isDebugging()) {
+  if (canSync()) {
     syncDataBreakpoints();
   }
 
@@ -547,7 +502,7 @@ void BreakpointManager::removeDataBreakpoint(int id) {
   if (m_dataBreakpoints.remove(id) > 0) {
     emit dataBreakpointsChanged();
 
-    if (m_dapClient && m_dapClient->isDebugging()) {
+    if (canSync()) {
       syncDataBreakpoints();
     }
   }
@@ -584,7 +539,7 @@ void BreakpointManager::setExceptionBreakpoints(const QStringList &filterIds) {
 
   emit exceptionBreakpointsChanged();
 
-  if (m_dapClient && m_dapClient->isDebugging()) {
+  if (canSync()) {
     m_dapClient->setExceptionBreakpoints(filterIds);
   }
 }
@@ -628,8 +583,25 @@ QJsonObject BreakpointManager::saveToJson() const {
   return root;
 }
 
+// Nothing is announced until the new state is complete: listeners save what
+// they see, and a half-loaded state would replace the user's file.
 void BreakpointManager::loadFromJson(const QJsonObject &json) {
-  clearAll();
+  const QStringList previousFiles = m_fileBreakpoints.keys();
+  const bool functionsChanged = !m_functionBreakpoints.isEmpty();
+  const bool dataChanged = !m_dataBreakpoints.isEmpty();
+  const bool exceptionsChanged = !m_enabledExceptionFilters.isEmpty();
+
+  m_breakpoints.clear();
+  m_fileBreakpoints.clear();
+  m_functionBreakpoints.clear();
+  m_dataBreakpoints.clear();
+  for (auto it = m_sessionDataBreakpoints.begin();
+       it != m_sessionDataBreakpoints.end(); ++it) {
+    if (it.key() && it.key() != m_dapClient && it.key()->acceptsBreakpoints())
+      it.key()->setDataBreakpoints({});
+    it.value().clear();
+  }
+
   const QJsonObject sourceBreakpoints = json["sourceBreakpoints"].toObject();
   if (!sourceBreakpoints.isEmpty()) {
     for (auto it = sourceBreakpoints.begin(); it != sourceBreakpoints.end();
@@ -703,14 +675,34 @@ void BreakpointManager::loadFromJson(const QJsonObject &json) {
   }
   m_enabledExceptionFilters = enabledExceptionFilters;
 
-  if (!m_functionBreakpoints.isEmpty()) {
+  emit allBreakpointsCleared();
+  if (canSync()) {
+    for (const QString &file : previousFiles) {
+      if (!m_fileBreakpoints.contains(file)) {
+        syncFileBreakpoints(file);
+      }
+    }
+  }
+  for (const QString &file : m_fileBreakpoints.keys()) {
+    fileChanged(file);
+  }
+  if (functionsChanged || !m_functionBreakpoints.isEmpty()) {
     emit functionBreakpointsChanged();
+    if (canSync()) {
+      syncFunctionBreakpoints();
+    }
   }
-  if (!m_dataBreakpoints.isEmpty()) {
+  if (dataChanged || !m_dataBreakpoints.isEmpty()) {
     emit dataBreakpointsChanged();
+    if (canSync()) {
+      syncDataBreakpoints();
+    }
   }
-  if (!m_enabledExceptionFilters.isEmpty()) {
+  if (exceptionsChanged || !m_enabledExceptionFilters.isEmpty()) {
     emit exceptionBreakpointsChanged();
+    if (canSync()) {
+      m_dapClient->setExceptionBreakpoints(m_enabledExceptionFilters);
+    }
   }
 }
 

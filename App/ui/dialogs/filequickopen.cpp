@@ -35,6 +35,7 @@ void FileQuickOpen::setupUI() {
   m_status = new QLabel(this);
   m_status->setObjectName("quickOpenStatus");
   m_status->setTextFormat(Qt::PlainText);
+  styleSubduedLabel(m_status);
   m_layout->addWidget(m_status);
 
   m_resultsList = new QListWidget(this);
@@ -152,8 +153,12 @@ void FileQuickOpen::runSearch() {
   m_cancelled = token;
   ProjectSearch::Options options;
   options.rootPath = m_rootPath;
-  options.query = m_searchBox->text().trimmed().isEmpty() ? QStringLiteral("*")
-                                                          : m_searchBox->text();
+  options.query = m_searchBox->text();
+  if (options.query.trimmed().isEmpty()) {
+    // Lightpad's own files are found by name but do not head the list.
+    options.query = QStringLiteral("*");
+    options.excludes += QStringLiteral(",.lightpad");
+  }
   options.includeDirectories = false;
   options.maxResults = 50;
   auto results = std::make_shared<ProjectSearch::Results>();
@@ -170,9 +175,11 @@ void FileQuickOpen::runSearch() {
     for (const auto &match : results->matches) {
       m_filteredFiles.append(match.relativePath);
       auto *item = new QListWidgetItem(m_resultsList);
-      item->setText(QFileInfo(match.relativePath).fileName() +
-                    QStringLiteral("  ·  ") +
-                    QFileInfo(match.relativePath).path());
+      const QFileInfo file(match.relativePath);
+      item->setText(file.path() == "."
+                        ? file.fileName()
+                        : file.fileName() + QStringLiteral("  ·  ") +
+                              file.path());
       item->setToolTip(match.filePath);
       item->setData(Qt::UserRole, match.relativePath);
     }
@@ -217,7 +224,8 @@ void FileQuickOpen::selectFile(int row) {
     m_filteredFiles.removeAt(row);
     delete m_resultsList->takeItem(row);
     m_status->setText(tr("\"%1\" is no longer available. Choose another file "
-                         "or search again.").arg(file.fileName()));
+                         "or search again.")
+                          .arg(file.fileName()));
     return;
   }
 
@@ -238,8 +246,4 @@ void FileQuickOpen::selectPrevious() {
   if (current > 0) {
     m_resultsList->setCurrentRow(current - 1);
   }
-}
-
-void FileQuickOpen::applyTheme(const Theme &theme) {
-  StyledPopupDialog::applyTheme(theme);
 }

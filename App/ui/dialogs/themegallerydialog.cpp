@@ -1,4 +1,5 @@
 #include "themegallerydialog.h"
+#include "../../theme/colorcontrast.h"
 #include "../../theme/themeengine.h"
 
 #include <QColorDialog>
@@ -87,7 +88,7 @@ protected:
       y += lh;
     };
 
-    line({{"// hacker mode engaged", c.syntaxComment}});
+    line({{"// build the output path", c.syntaxComment}});
     line({{"def ", c.syntaxKeyword},
           {"compile", c.syntaxFunction},
           {"(", c.textPrimary},
@@ -128,7 +129,7 @@ protected:
       p.setBrush(s.color);
       p.setPen(QPen(c.borderSubtle, 1));
       p.drawRoundedRect(r2, 2, 2);
-      p.setPen(c.textMuted);
+      p.setPen(ColorContrast::isDark(s.color) ? Qt::white : Qt::black);
       p.drawText(r2, Qt::AlignCenter, s.label);
       sx += sw + 4;
     }
@@ -146,7 +147,7 @@ ThemeGalleryDialog::ThemeGalleryDialog(QWidget *parent) : StyledDialog(parent) {
   root->setContentsMargins(16, 16, 16, 16);
   root->setSpacing(12);
 
-  auto *title = new QLabel(tr("◆ Theme Gallery"), this);
+  auto *title = new QLabel(tr("Theme Gallery"), this);
   styleTitleLabel(title);
   root->addWidget(title);
 
@@ -237,6 +238,7 @@ ThemeGalleryDialog::ThemeGalleryDialog(QWidget *parent) : StyledDialog(parent) {
       m_authorEdit, &QLineEdit::textChanged, this,
       [this](const QString &text) { m_workingTheme.author = text.trimmed(); });
 
+  m_workingTheme.name = ThemeEngine::instance().activeTheme().name;
   populateThemes();
   StyledDialog::applyTheme(ThemeEngine::instance().activeTheme());
 }

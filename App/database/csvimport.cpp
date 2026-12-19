@@ -1,4 +1,5 @@
 #include "csvimport.h"
+#include "dbcatalog.h"
 
 #include <QDate>
 #include <QDateTime>
@@ -317,15 +318,8 @@ static QString literal(DbEngine e, const Column &c, const QString &raw) {
   default:
     break;
   }
-  QString s = c.kind == ColumnKind::Text ? raw : v;
-  s.replace('\'', QLatin1String("''"));
-  if (e == DbEngine::MySql) {
-    s.replace('\\', QLatin1String("\\\\"));
-  }
-  const QString quoted = QLatin1Char('\'') + s + QLatin1Char('\'');
-  return (e == DbEngine::SqlServer && c.kind == ColumnKind::Text)
-             ? QLatin1Char('N') + quoted
-             : quoted;
+  return c.kind == ColumnKind::Text ? DbCatalog::stringLiteral(e, raw)
+                                    : QLatin1Char('\'') + v + QLatin1Char('\'');
 }
 
 QStringList insertSql(DbEngine e, const QString &tableName,

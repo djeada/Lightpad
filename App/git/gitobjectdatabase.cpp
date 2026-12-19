@@ -1,5 +1,6 @@
 #include "gitobjectdatabase.h"
 
+#include <QByteArrayView>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
@@ -95,6 +96,43 @@ bool isHash(const QString &text, int minLength, int maxLength) {
   static const QRegularExpression hex(QStringLiteral("^[0-9a-fA-F]+$"));
   return text.size() >= minLength && text.size() <= maxLength &&
          hex.match(text).hasMatch();
+}
+
+// Git C-quotes alternate directories in count-objects -v. Decode octal
+// escapes byte by byte before interpreting the path as UTF-8.
+QString alternateDirectory(QByteArrayView path) {
+  if (!path.startsWith('"'))
+    return QString::fromUtf8(path);
+  if (path.size() < 2 || !path.endsWith('"'))
+    return {};
+
+  constexpr QByteArrayView escapes = "abtnvfr\\\"";
+  constexpr QByteArrayView literals = "\a\b\t\n\v\f\r\\\"";
+  QByteArray bytes;
+  bytes.reserve(path.size() - 2);
+  const qsizetype end = path.size() - 1;
+  for (qsizetype i = 1; i < end; ++i) {
+    if (path[i] != '\\') {
+      bytes += path[i];
+      continue;
+    }
+    if (++i == end)
+      return {};
+    const auto index = escapes.indexOf(path[i]);
+    if (index >= 0) {
+      bytes += literals[index];
+      continue;
+    }
+    if (end - i < 3)
+      return {};
+    bool ok;
+    const int value = path.sliced(i, 3).toInt(&ok, 8);
+    if (!ok || value <= 0 || value > 255)
+      return {};
+    bytes += static_cast<char>(value);
+    i += 2;
+  }
+  return QString::fromUtf8(bytes);
 }
 
 class PackIndex {
@@ -449,8 +487,10 @@ GitObjectStore GitObjectDatabase::scan(const QString &repositoryPath,
       store.looseObjects = line.mid(7).toLongLong();
     if (line.startsWith("alternate: ")) {
       const QString alternate =
-          QDir::cleanPath(QString::fromUtf8(line.mid(11)));
-      if (!store.objectDirectories.contains(alternate))
+          QDir::cleanPath(alternateDirectory(QByteArrayView(line).sliced(11)));
+      if (alternate.isEmpty())
+        store.errors << QStringLiteral("Invalid alternate object directory.");
+      else if (!store.objectDirectories.contains(alternate))
         store.objectDirectories << alternate;
     }
   }

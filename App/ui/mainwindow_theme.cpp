@@ -10,7 +10,14 @@ void MainWindow::setTheme(Theme theme) {
 }
 
 void MainWindow::setTheme(const ThemeDefinition &requestedTheme) {
+  // Every window restyles itself on ThemeEngine::themeChanged.
   ThemeEngine::instance().setActiveTheme(requestedTheme);
+  if (m_globalSettingsLoaded && !m_restoringSession) {
+    saveSettings();
+  }
+}
+
+void MainWindow::applyActiveTheme() {
   const ThemeDefinition &themeDefinition =
       ThemeEngine::instance().activeTheme();
   Theme theme = themeDefinition.toClassicTheme();
@@ -23,7 +30,7 @@ void MainWindow::setTheme(const ThemeDefinition &requestedTheme) {
   if (tc.accentGlow.isValid()) {
     QColor accentGlow = tc.accentGlow;
     accentGlow.setAlpha(255);
-    glowSource = blendColor(accentGlow, glowSource, 0.55);
+    glowSource = ColorContrast::mix(accentGlow, glowSource, 0.55);
   }
   const bool panelBordersEnabled = themeDefinition.ui.panelBorders;
 
@@ -1041,37 +1048,12 @@ void MainWindow::setTheme(const ThemeDefinition &requestedTheme) {
         [w = terminalWidget, theme] { w->applyTheme(theme); });
   }
 
-  // Hidden popups and panels are restyled when they are next shown: a
-  // closed Debug or Database dock is hundreds of widgets, and styling it now
-  // would also make every later theme switch re-polish it.
+  // Dialogs follow ThemeEngine themselves. Hidden panels are restyled when they
+  // are next shown: a closed Debug or Database dock is hundreds of widgets, and
+  // styling it now would also make every later theme switch re-polish it.
   const auto deferTheme = [](QWidget *widget, std::function<void()> update) {
     DeferredRestyle::apply(widget, QStringLiteral("theme"), std::move(update));
   };
-  if (commandPalette) {
-    deferTheme(commandPalette, [w = commandPalette, themeDefinition] {
-      w->applyTheme(themeDefinition);
-    });
-  }
-  if (goToLineDialog) {
-    deferTheme(goToLineDialog, [w = goToLineDialog, themeDefinition] {
-      w->applyTheme(themeDefinition);
-    });
-  }
-  if (goToSymbolDialog) {
-    deferTheme(goToSymbolDialog, [w = goToSymbolDialog, themeDefinition] {
-      w->applyTheme(themeDefinition);
-    });
-  }
-  if (fileQuickOpen) {
-    deferTheme(fileQuickOpen, [w = fileQuickOpen, themeDefinition] {
-      w->applyTheme(themeDefinition);
-    });
-  }
-  if (recentFilesDialog) {
-    deferTheme(recentFilesDialog, [w = recentFilesDialog, themeDefinition] {
-      w->applyTheme(themeDefinition);
-    });
-  }
   if (breadcrumbWidget) {
     deferTheme(breadcrumbWidget, [w = breadcrumbWidget, themeDefinition] {
       w->applyTheme(themeDefinition);
@@ -1111,10 +1093,6 @@ void MainWindow::setTheme(const ThemeDefinition &requestedTheme) {
     });
   }
   restyleStatusBarItems();
-  for (StyledDialog *dialog : findChildren<StyledDialog *>()) {
-    if (dialog->isVisible())
-      dialog->applyTheme(theme);
-  }
   for (QDockWidget *dock : {debugDock, databaseDock, testDock}) {
     if (dock && dock->titleBarWidget()) {
       DeferredRestyle::apply(dock->titleBarWidget(), QStringLiteral("font"),
@@ -1144,10 +1122,6 @@ void MainWindow::setTheme(const ThemeDefinition &requestedTheme) {
     }
   }
   setScanlineEffectEnabled(themeDefinition.ui.scanlineEffect);
-
-  if (m_globalSettingsLoaded && !m_restoringSession) {
-    saveSettings();
-  }
 }
 
 void MainWindow::updateInspectionFonts() {

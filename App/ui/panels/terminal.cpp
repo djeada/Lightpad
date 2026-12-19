@@ -1,4 +1,5 @@
 #include "terminal.h"
+#include "../../core/processgroup.h"
 #include "../../run_templates/runtemplatemanager.h"
 #include "../../theme/colorcontrast.h"
 #include "../../theme/themeengine.h"
@@ -32,11 +33,6 @@
 #include <QUrl>
 #include <QWheelEvent>
 #include <utility>
-
-#ifndef Q_OS_WIN
-#include <signal.h>
-#include <unistd.h>
-#endif
 
 namespace {
 QString rgba(const QColor &color, qreal alpha) {
@@ -1390,41 +1386,15 @@ bool Terminal::interruptActiveProcess() {
     return true;
   }
 
-#ifndef Q_OS_WIN
-  if (isPtyShellActive()) {
-
-    writeToShell(QByteArray(1, '\x03'));
-    return true;
-  }
-#endif
-
-  if (!isRunning() || !m_process) {
+  if (!isRunning())
     return false;
-  }
 
-  bool interrupted = false;
-
-#ifndef Q_OS_WIN
-  if (m_shellPty && m_shellPty->isRunning()) {
-    interrupted = m_shellPty->interruptProcessGroup();
-  } else {
-    const qint64 processId = m_process->processId();
-    if (processId > 0) {
-      interrupted = (::kill(-static_cast<pid_t>(processId), SIGINT) == 0);
-    }
-  }
-#endif
-
-  if (!interrupted) {
-    writeToShell(QByteArray(1, '\x03'));
-    interrupted = true;
-  }
-
-  if (interrupted) {
+  // Let the terminal driver deliver Ctrl+C to the foreground job. The
+  // PTY echoes the key itself, a pipe-backed shell needs a local echo.
+  writeToShell(QByteArray(1, '\x03'));
+  if (!isPtyShellActive())
     appendOutput("^C\n");
-  }
-
-  return interrupted;
+  return true;
 }
 
 qint64 Terminal::runProcessId() const {
@@ -1516,6 +1486,9 @@ void Terminal::executeCommand(const QString &command, const QStringList &args,
   }
 
   m_runProcess = new QProcess(this);
+  ProcessGroup::isolate(m_runProcess);
+  m_runStdout = QStringDecoder(QStringDecoder::Utf8);
+  m_runStderr = QStringDecoder(QStringDecoder::Utf8);
 
   connect(m_runProcess, &QProcess::readyReadStandardOutput, this,
           &Terminal::onRunProcessReadyReadStdout);
@@ -1641,13 +1614,8 @@ void Terminal::cleanupRunProcess(bool restartShell) {
   if (QProcess *process = std::exchange(m_runProcess, nullptr)) {
     disconnect(process, nullptr, this, nullptr);
 
-    if (process->error() != QProcess::FailedToStart &&
-        process->state() != QProcess::NotRunning) {
-      process->terminate();
-      if (!process->waitForFinished(3000)) {
-        process->kill();
-        process->waitForFinished(1000);
-      }
+    if (process->error() != QProcess::FailedToStart) {
+      ProcessGroup::stop(process, 3000);
     }
     // This can run from inside one of the process's own signals.
     process->deleteLater();
@@ -1828,7 +1796,7 @@ void Terminal::recordRunOutput(const QString &text) {
 
 void Terminal::onRunProcessReadyReadStdout() {
   if (m_runProcess) {
-    QString output = QString::fromUtf8(m_runProcess->readAllStandardOutput());
+    QString output = m_runStdout.decode(m_runProcess->readAllStandardOutput());
     recordRunOutput(output);
     QString pending = takePendingInput();
 
@@ -1846,7 +1814,7 @@ void Terminal::onRunProcessReadyReadStdout() {
 
 void Terminal::onRunProcessReadyReadStderr() {
   if (m_runProcess) {
-    QString output = QString::fromUtf8(m_runProcess->readAllStandardError());
+    QString output = m_runStderr.decode(m_runProcess->readAllStandardError());
     recordRunOutput(output);
     QString pending = takePendingInput();
 
@@ -2069,13 +2037,6 @@ void Terminal::onPtyError(const QString &message) {
   emit errorOccurred(message);
 }
 #endif
-
-void Terminal::onInputSubmitted() {
-  if (!m_currentInput.isEmpty()) {
-    executeCommand(m_currentInput);
-    m_currentInput.clear();
-  }
-}
 
 bool Terminal::eventFilter(QObject *obj, QEvent *event) {
   const bool terminalTextObject =
@@ -3086,14 +3047,6 @@ QString Terminal::getLinkAtPosition(const QPoint &pos) {
   }
 
   return QString();
-}
-
-QString Terminal::processTextForLinks(const QString &text) {
-  if (!m_linkDetectionEnabled) {
-    return text;
-  }
-
-  return text;
 }
 
 void Terminal::updateCwdLabel() {

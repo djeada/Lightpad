@@ -211,24 +211,8 @@ void DebugSession::onClientStateChanged(DapClient::State state) {
 
   switch (state) {
   case DapClient::State::Ready:
-
-    if (m_state == State::Starting) {
-      const bool launchesFirst =
-          m_adapter && m_adapter->launchesBeforeInitialized();
-
-      if (m_adapterInitializedReceived) {
-
-        startConfigurationSequence();
-      } else if (launchesFirst) {
-
-        LOG_DEBUG("DAP session: sending early launch/attach for "
-                  "launch-first adapter");
-        sendLaunchOrAttach();
-      } else {
-        LOG_DEBUG("DAP session: waiting for initialized event before "
-                  "configuration");
-      }
-    }
+    if (m_state == State::Starting)
+      continueStartup();
     break;
 
   case DapClient::State::Running:
@@ -272,33 +256,7 @@ void DebugSession::onClientAdapterInitialized() {
                 .arg(m_launchRequestSent)
                 .arg(m_configurationDoneSent));
   m_adapterInitializedReceived = true;
-
-  if (m_launchRequestSent) {
-
-    syncSessionBreakpoints();
-    if (!m_configurationDoneSent) {
-      m_client->configurationDone();
-      m_configurationDoneSent = true;
-    }
-    return;
-  }
-
-  startConfigurationSequence();
-}
-
-void DebugSession::startConfigurationSequence() {
-  if (m_configurationDoneSent && m_launchRequestSent) {
-    return;
-  }
-
-  syncSessionBreakpoints();
-
-  if (!m_configurationDoneSent) {
-    m_client->configurationDone();
-    m_configurationDoneSent = true;
-  }
-
-  sendLaunchOrAttach();
+  continueStartup();
 }
 
 void DebugSession::syncSourceBreakpoints(const QString &filePath) {
@@ -365,21 +323,24 @@ void DebugSession::provideInferiorTerminal(const QString &ttyPath) {
       emit m_client->output(note);
     }
   }
-  sendLaunchOrAttach();
+  continueStartup();
 }
 
-void DebugSession::sendLaunchOrAttach() {
-  if (m_launchRequestSent || m_awaitingInferiorTerminal) {
+void DebugSession::continueStartup() {
+  if (!m_client->isReady() || m_configurationDoneSent ||
+      m_awaitingInferiorTerminal || !m_adapter)
     return;
-  }
 
-  if (m_configuration.request != "attach" && !m_inferiorTerminalResolved &&
-      m_adapter && m_adapter->needsInferiorTerminal(m_configuration) &&
+  // Some adapters (debugpy) only send initialized in response to launch.
+  if (!m_adapterInitializedReceived && !m_adapter->launchesBeforeInitialized())
+    return;
+
+  if (!m_launchRequestSent && m_configuration.request != "attach" &&
+      !m_inferiorTerminalResolved &&
+      m_adapter->needsInferiorTerminal(m_configuration) &&
       isSignalConnected(
           QMetaMethod::fromSignal(&DebugSession::inferiorTerminalRequested))) {
-    m_awaitingInferiorTerminal = true;
-    emit inferiorTerminalRequested();
-    // Never block the launch on a UI that fails to answer.
+    // Arm the fallback first. The UI can answer synchronously.
     if (!m_inferiorTerminalTimer) {
       m_inferiorTerminalTimer = new QTimer(this);
       m_inferiorTerminalTimer->setSingleShot(true);
@@ -387,20 +348,28 @@ void DebugSession::sendLaunchOrAttach() {
       connect(m_inferiorTerminalTimer, &QTimer::timeout, this,
               [this]() { provideInferiorTerminal({}); });
     }
+    m_awaitingInferiorTerminal = true;
     m_inferiorTerminalTimer->start();
+    emit inferiorTerminalRequested();
     return;
   }
 
-  if (m_configuration.request == "attach") {
-    LOG_DEBUG("DAP session: sending attach request");
-    m_client->attach(m_adapter ? m_adapter->attachArguments(m_configuration)
-                               : QJsonObject{});
-  } else {
-    LOG_DEBUG("DAP session: sending launch request");
-    m_client->launch(m_adapter ? m_adapter->launchArguments(m_configuration)
-                               : QJsonObject{});
+  // GDB 15 can run immediately on launch. GDB 17 defers launch or attach
+  // until configurationDone, and rejects configurationDone without it.
+  if (m_adapterInitializedReceived)
+    syncSessionBreakpoints();
+
+  if (!m_launchRequestSent) {
+    m_launchRequestSent = true;
+    if (m_configuration.request == "attach")
+      m_client->attach(m_adapter->attachArguments(m_configuration));
+    else
+      m_client->launch(m_adapter->launchArguments(m_configuration));
   }
-  m_launchRequestSent = true;
+  if (m_adapterInitializedReceived) {
+    m_configurationDoneSent = true;
+    m_client->configurationDone();
+  }
 }
 
 void DebugSession::onClientStopped(const DapStoppedEvent &event) {

@@ -35,7 +35,8 @@ QList<GitBranchHealth> GitBranchHygieneReport::cleanupCandidates() const {
   QList<GitBranchHealth> candidates;
   for (const GitBranchHealth &branch : branches) {
 
-    if (!branch.isRemote && branch.safeToDelete()) {
+    // Every branch is merged into itself.
+    if (!branch.isRemote && branch.name != baseRef && branch.safeToDelete()) {
       candidates.append(branch);
     }
   }

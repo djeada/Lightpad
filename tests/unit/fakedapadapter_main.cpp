@@ -426,6 +426,9 @@ void handleRequest(Channel *channel, const QJsonObject &request) {
       body["type"] = "list";
       body["variablesReference"] = 2000;
       body["indexedVariables"] = 3;
+    } else if (expression == "(record).data") {
+      body["type"] = "char *";
+      body["result"] = "0x1000";
     } else if (expression.startsWith("((record).data)[") ||
                expression.startsWith("((record).other)[") ||
                expression.startsWith("((*((record).row)))[")) {

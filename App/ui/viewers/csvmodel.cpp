@@ -112,9 +112,9 @@ QVariant CsvTableModel::data(const QModelIndex &index, int role) const {
   case FullTextRole:
     return cell(index.row(), index.column());
   case Qt::TextAlignmentRole:
-    return int((columnIsNumeric(index.column()) ? Qt::AlignRight
-                                                : Qt::AlignLeft) |
-               Qt::AlignVCenter);
+    return int(
+        (columnIsNumeric(index.column()) ? Qt::AlignRight : Qt::AlignLeft) |
+        Qt::AlignVCenter);
   default:
     return QVariant();
   }
@@ -132,8 +132,7 @@ QVariant CsvTableModel::headerData(int section, Qt::Orientation orientation,
   return QVariant();
 }
 
-CsvProxyModel::CsvProxyModel(QObject *parent)
-    : QSortFilterProxyModel(parent) {}
+CsvProxyModel::CsvProxyModel(QObject *parent) : QSortFilterProxyModel(parent) {}
 
 void CsvProxyModel::setFilterText(const QString &text) {
   if (text == m_filterText) {
@@ -143,8 +142,7 @@ void CsvProxyModel::setFilterText(const QString &text) {
   invalidateFilter();
 }
 
-bool CsvProxyModel::filterAcceptsRow(int sourceRow,
-                                     const QModelIndex &) const {
+bool CsvProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex &) const {
   if (m_filterText.isEmpty()) {
     return true;
   }
@@ -153,8 +151,7 @@ bool CsvProxyModel::filterAcceptsRow(int sourceRow,
     return true;
   }
   for (int c = 0; c < model->columnCount(); ++c) {
-    if (model->cell(sourceRow, c).contains(m_filterText,
-                                           Qt::CaseInsensitive)) {
+    if (model->cell(sourceRow, c).contains(m_filterText, Qt::CaseInsensitive)) {
       return true;
     }
   }

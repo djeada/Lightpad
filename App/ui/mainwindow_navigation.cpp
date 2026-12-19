@@ -372,7 +372,8 @@ void MainWindow::goToDefinitionAtCursor() {
 void MainWindow::renameSymbolAtCursor() {
   TextArea *textArea = getCurrentTextArea();
   LightpadTabWidget *tabWidget = currentTabWidget();
-  if (!textArea || !tabWidget || !m_languageFeatureManager) {
+  if (!textArea || textArea->isReadOnly() || !tabWidget ||
+      !m_languageFeatureManager) {
     return;
   }
 
@@ -437,20 +438,9 @@ void MainWindow::renameSymbolAtCursor() {
           if (!isFileOpenInEditor(path)) {
             openFileAndAddToNewTab(path);
           }
-          TextArea *target = nullptr;
-          for (LightpadTabWidget *tw : allTabWidgets()) {
-            for (int i = 0; tw && i < tw->count() && !target; ++i) {
-              if (QDir::cleanPath(tw->getFilePath(i)) ==
-                  QDir::cleanPath(path)) {
-                if (auto *page = tw->getPage(i)) {
-                  target = page->getTextArea();
-                }
-              }
-            }
-          }
-          if (!target) {
+          auto *target = findEditorTab(path).editor;
+          if (!target || target->isReadOnly())
             continue;
-          }
 
           QList<LspTextEdit> edits = it.value();
           std::sort(edits.begin(), edits.end(),

@@ -35,7 +35,7 @@ PythonEnvironmentDialog::PythonEnvironmentDialog(const QString &workspaceFolder,
                                                  const Theme &theme,
                                                  QWidget *parent)
     : StyledDialog(parent), m_workspaceFolder(workspaceFolder),
-      m_filePath(filePath), m_theme(theme), m_contextLabel(nullptr),
+      m_filePath(filePath), m_contextLabel(nullptr),
       m_environmentWidget(nullptr), m_detailsEdit(nullptr),
       m_saveButton(nullptr), m_closeButton(nullptr) {
   setAttribute(Qt::WA_DeleteOnClose);
@@ -94,13 +94,19 @@ PythonEnvironmentDialog::PythonEnvironmentDialog(const QString &workspaceFolder,
           &PythonEnvironmentDialog::saveConfiguration);
   connect(m_closeButton, &QPushButton::clicked, this, &QDialog::close);
 
+  m_titles = {titleLabel, detailsTitle};
   applyTheme(theme);
+  refreshDiagnostics();
+}
+
+void PythonEnvironmentDialog::applyTheme(const Theme &theme) {
+  StyledDialog::applyTheme(theme);
   m_environmentWidget->applyTheme(theme);
-  styleTitleLabel(titleLabel);
-  styleTitleLabel(detailsTitle);
+  for (QLabel *title : m_titles) {
+    styleTitleLabel(title);
+  }
   styleSubduedLabel(m_contextLabel);
   stylePrimaryButton(m_saveButton);
-  refreshDiagnostics();
 }
 
 void PythonEnvironmentDialog::refreshDiagnostics() {

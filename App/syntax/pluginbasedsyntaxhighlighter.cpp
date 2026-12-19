@@ -23,7 +23,7 @@ PluginBasedSyntaxHighlighter::PluginBasedSyntaxHighlighter(
             Qt::QueuedConnection);
   }
 
-  m_searchFormat.setBackground(QColor("#646464"));
+  m_searchFormat.setBackground(theme.searchFormat);
 }
 
 void PluginBasedSyntaxHighlighter::setSearchPattern(

@@ -1,5 +1,6 @@
 #include "documentrecovery.h"
 #include "async/asyncworker.h"
+#include "editor/documenttext.h"
 #include <QDir>
 #include <QMutex>
 #include <QMutexLocker>
@@ -163,7 +164,7 @@ void DocumentRecovery::checkpoint() {
         !document.editor->document()->isModified())
       continue;
     Recovery::Draft draft = document.draft;
-    draft.text = document.editor->toPlainText();
+    draft.text = documentText(document.editor->document());
     draft.cursor = document.editor->textCursor().position();
     draft.updated = QDateTime::currentDateTimeUtc();
     document.hasSnapshot = true;
@@ -202,7 +203,7 @@ void DocumentRecovery::checkpoint() {
       if (job.saved) {
         current->pending =
             job.editor->document()->isModified() &&
-            (job.editor->toPlainText() != job.draft.text ||
+            (documentText(job.editor->document()) != job.draft.text ||
              current->draft.originalPath != job.draft.originalPath ||
              current->draft.title != job.draft.title ||
              current->draft.format.encoding != job.draft.format.encoding ||
@@ -237,7 +238,8 @@ Recovery::Scan DocumentRecovery::recoverable() const {
 bool DocumentRecovery::adopt(const Recovery::Draft &draft,
                              QPlainTextEdit *editor, QString *error) {
   auto it = m_documents.find(editor);
-  if (it == m_documents.end() || !editor || editor->toPlainText() != draft.text)
+  if (it == m_documents.end() || !editor ||
+      documentText(editor->document()) != draft.text)
     return false;
   ++it->version->value;
   Recovery::Draft adopted;

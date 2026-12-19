@@ -32,7 +32,8 @@ void TestFileDirTreeController::testCancelledMoveLeavesEverySourceInPlace() {
   bool prompted = false;
   bool cancelIsDefault = false;
   QTimer::singleShot(0, &controller, [&]() {
-    auto *box = qobject_cast<ThemedMessageBox *>(QApplication::activeModalWidget());
+    auto *box =
+        qobject_cast<ThemedMessageBox *>(QApplication::activeModalWidget());
     if (!box)
       return;
     prompted = true;
@@ -40,8 +41,10 @@ void TestFileDirTreeController::testCancelledMoveLeavesEverySourceInPlace() {
     // Enter must choose cancellation, including for accidental drops.
     QTest::keyClick(box, Qt::Key_Return);
   });
-  QVERIFY(controller.handleTransfer({first, second},
-                                     dir.filePath("destination"), false).isEmpty());
+  QVERIFY(
+      controller
+          .handleTransfer({first, second}, dir.filePath("destination"), false)
+          .isEmpty());
   QVERIFY(prompted);
   QVERIFY(cancelIsDefault);
   QVERIFY(QFile::exists(first));
@@ -61,7 +64,8 @@ void TestFileDirTreeController::testConfirmedMoveTransfersEverySource() {
   FileDirTreeModel model;
   FileDirTreeController controller(&model);
   QTimer::singleShot(0, &controller, []() {
-    auto *box = qobject_cast<ThemedMessageBox *>(QApplication::activeModalWidget());
+    auto *box =
+        qobject_cast<ThemedMessageBox *>(QApplication::activeModalWidget());
     if (box)
       box->button(ThemedMessageBox::Yes)->click();
   });
@@ -89,8 +93,8 @@ void TestFileDirTreeController::testCopyDoesNotAskForMoveConfirmation() {
       box->close();
     }
   });
-  const QStringList result = controller.handleTransfer(
-      {source}, dir.filePath("destination"), true);
+  const QStringList result =
+      controller.handleTransfer({source}, dir.filePath("destination"), true);
   QCoreApplication::processEvents();
   QVERIFY(!prompted);
   QCOMPARE(result.size(), 1);
@@ -106,7 +110,8 @@ void TestFileDirTreeController::testPermanentDeletionDefaultsToNo() {
   FileDirTreeModel model;
   FileDirTreeController controller(&model);
   QTimer::singleShot(0, &controller, []() {
-    auto *box = qobject_cast<ThemedMessageBox *>(QApplication::activeModalWidget());
+    auto *box =
+        qobject_cast<ThemedMessageBox *>(QApplication::activeModalWidget());
     if (box)
       QTest::keyClick(box, Qt::Key_Return);
   });

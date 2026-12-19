@@ -35,7 +35,7 @@
 
 GitLogDialog::GitLogDialog(GitIntegration *git, const Theme &theme,
                            QWidget *parent)
-    : GitDialog(parent), m_git(git), m_theme(theme), m_compareLabel(nullptr),
+    : GitDialog(parent), m_git(git), m_compareLabel(nullptr),
       m_firstParentCheck(nullptr), m_allBranchesCheck(nullptr),
       m_zoomInButton(nullptr), m_zoomOutButton(nullptr),
       m_zoomResetButton(nullptr), m_detailFiles(nullptr),
@@ -43,6 +43,7 @@ GitLogDialog::GitLogDialog(GitIntegration *git, const Theme &theme,
       m_detailTagButton(nullptr), m_detailCherryPickButton(nullptr),
       m_detailRevertButton(nullptr), m_detailResetButton(nullptr),
       m_detailCompareHeadButton(nullptr) {
+  m_theme = theme;
   setWindowTitle(tr("Commit Graph"));
   setGitDescription(tr("Explore commit history, branches and merges."));
   setMinimumSize(480, 520);

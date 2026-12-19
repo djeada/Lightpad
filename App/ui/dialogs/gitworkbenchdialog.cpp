@@ -73,10 +73,8 @@ public:
 class CommitGraphDelegate : public QStyledItemDelegate {
 public:
   CommitGraphDelegate(const QList<WorkbenchRebaseEntry> *entries,
-                      const QMap<QString, int> *hashIndex, const Theme *theme,
-                      QObject *parent = nullptr)
-      : QStyledItemDelegate(parent), m_entries(entries), m_hashIndex(hashIndex),
-        m_theme(theme) {}
+                      const Theme *theme, QObject *parent = nullptr)
+      : QStyledItemDelegate(parent), m_entries(entries), m_theme(theme) {}
 
   void paint(QPainter *painter, const QStyleOptionViewItem &option,
              const QModelIndex &index) const override {
@@ -223,7 +221,6 @@ public:
 
 private:
   const QList<WorkbenchRebaseEntry> *m_entries;
-  const QMap<QString, int> *m_hashIndex;
   const Theme *m_theme;
 };
 
@@ -501,8 +498,7 @@ void GitWorkbenchDialog::buildCommitCanvas(QVBoxLayout *layout) {
   m_commitTree->header()->resizeSection(3, 100);
 
   m_commitTree->setItemDelegateForColumn(
-      0, new CommitGraphDelegate(&m_entries, &m_hashToEntryIndex, &m_theme,
-                                 m_commitTree));
+      0, new CommitGraphDelegate(&m_entries, &m_theme, m_commitTree));
 
   layout->addWidget(m_commitTree, 1);
 
@@ -1174,7 +1170,6 @@ void GitWorkbenchDialog::loadCommits(const QString &branch) {
   m_entries.clear();
   m_loadedOrder.clear();
   m_loadedBranch = branch;
-  m_hashToEntryIndex.clear();
   m_selectedCommitHash.clear();
   m_commitRefsCache.clear();
 
@@ -1205,7 +1200,6 @@ void GitWorkbenchDialog::loadCommits(const QString &branch) {
     entry.refs = m_commitRefsCache.value(c.hash);
     m_entries.append(entry);
     m_loadedOrder.append(c.hash);
-    m_hashToEntryIndex[c.hash] = i;
 
     auto *item = new QTreeWidgetItem(m_commitTree);
     populateCommitRow(item, i);
@@ -1395,9 +1389,7 @@ void GitWorkbenchDialog::syncEntriesFromTree() {
     }
   }
   m_entries = reordered;
-  m_hashToEntryIndex.clear();
   for (int i = 0; i < m_entries.size(); ++i) {
-    m_hashToEntryIndex[m_entries[i].hash] = i;
     auto *item = m_commitTree->topLevelItem(i);
     if (item)
       item->setData(0, Qt::UserRole, i);
@@ -1941,7 +1933,7 @@ void GitWorkbenchDialog::onCommitContextMenu(const QPoint &pos) {
     headerAction->setEnabled(false);
     menu.addSeparator();
 
-    menu.addAction(tr("Copy Hashes (%1)").arg(selCount), [this, &selected]() {
+    menu.addAction(tr("Copy Hashes (%1)").arg(selCount), [&selected]() {
       QStringList hashes;
       for (auto *sel : selected)
         hashes << sel->data(0, Qt::UserRole + 1).toString().left(8);
@@ -2290,8 +2282,6 @@ void GitWorkbenchDialog::onMoveUp() {
   m_commitTree->setCurrentItem(item);
 
   m_entries.swapItemsAt(row, row - 1);
-  m_hashToEntryIndex[m_entries[row].hash] = row;
-  m_hashToEntryIndex[m_entries[row - 1].hash] = row - 1;
 
   item->setData(0, Qt::UserRole, row - 1);
   m_commitTree->topLevelItem(row)->setData(0, Qt::UserRole, row);
@@ -2315,8 +2305,6 @@ void GitWorkbenchDialog::onMoveDown() {
   m_commitTree->setCurrentItem(item);
 
   m_entries.swapItemsAt(row, row + 1);
-  m_hashToEntryIndex[m_entries[row].hash] = row;
-  m_hashToEntryIndex[m_entries[row + 1].hash] = row + 1;
 
   item->setData(0, Qt::UserRole, row + 1);
   m_commitTree->topLevelItem(row)->setData(0, Qt::UserRole, row);
@@ -2756,12 +2744,7 @@ void GitWorkbenchDialog::onEditCommitMessage() {
                         risk, !isHead))
     return;
 
-  bool ok = false;
-  if (isHead) {
-    ok = m_git->commitAmend(newMsg);
-  } else {
-    ok = m_git->rewordCommit(m_selectedCommitHash, newMsg);
-  }
+  const bool ok = m_git->rewordCommit(m_selectedCommitHash, newMsg);
 
   if (ok) {
     m_commitStatusLabel->setText(

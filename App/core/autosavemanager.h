@@ -13,7 +13,6 @@ class AutoSaveManager : public QObject {
 
 public:
   explicit AutoSaveManager(MainWindow *mainWindow, QObject *parent = nullptr);
-  ~AutoSaveManager();
 
   void setEnabled(bool enabled);
 
@@ -46,9 +45,8 @@ private:
   MainWindow *m_mainWindow;
   QTimer *m_timer;
   QSet<QString> m_pendingFiles;
-  bool m_enabled;
-  int m_delaySeconds;
-  static const int DEFAULT_DELAY_SECONDS = 5;
+  bool m_enabled = false;
+  int m_delaySeconds = 5;
 };
 
 #endif

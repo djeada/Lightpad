@@ -32,6 +32,14 @@ namespace {
 
 constexpr int kAdapterTimeoutMs = 30000;
 
+// Start GDB the way the app does, including its start-up commands.
+QStringList gdbArguments() {
+  return DebugAdapterRegistry::instance()
+      .adapter("cppdbg-gdb")
+      ->config()
+      .arguments;
+}
+
 QString findTool(const QString &name) {
   return QStandardPaths::findExecutable(name);
 }
@@ -290,7 +298,7 @@ void TestDapIntegration::cppBreakpointInspectEvaluateContinue() {
   QSignalSpy readySpy(&client, &DapClient::initialized);
   QSignalSpy stoppedSpy(&client, &DapClient::stopped);
 
-  QVERIFY(client.start(gdb, {"--interpreter=dap"}));
+  QVERIFY(client.start(gdb, gdbArguments()));
   QTRY_COMPARE_WITH_TIMEOUT(readySpy.count(), 1, kAdapterTimeoutMs);
   QTRY_COMPARE_WITH_TIMEOUT(initializedSpy.count(), 1, kAdapterTimeoutMs);
   QCOMPARE(client.state(), DapClient::State::Ready);
@@ -298,12 +306,12 @@ void TestDapIntegration::cppBreakpointInspectEvaluateContinue() {
   DapSourceBreakpoint bp;
   bp.line = sample.breakpointLine;
   client.setBreakpoints(sample.sourcePath, {bp});
-  client.configurationDone();
 
   client.launch(QJsonObject{{"program", sample.binaryPath},
                             {"cwd", m_dir.path()},
                             {"MIMode", "gdb"},
                             {"externalConsole", false}});
+  client.configurationDone();
 
   QTRY_COMPARE_WITH_TIMEOUT(stoppedSpy.count(), 1, kAdapterTimeoutMs);
   const DapStoppedEvent stop =
@@ -393,16 +401,16 @@ void TestDapIntegration::cppStepOverMovesExecution() {
   QSignalSpy readySpy(&client, &DapClient::initialized);
   QSignalSpy adapterInit(&client, &DapClient::adapterInitialized);
   QSignalSpy stoppedSpy(&client, &DapClient::stopped);
-  QVERIFY(client.start(gdb, {"--interpreter=dap"}));
+  QVERIFY(client.start(gdb, gdbArguments()));
   QTRY_COMPARE_WITH_TIMEOUT(readySpy.count(), 1, kAdapterTimeoutMs);
   QTRY_COMPARE_WITH_TIMEOUT(adapterInit.count(), 1, kAdapterTimeoutMs);
 
   DapSourceBreakpoint bp;
   bp.line = sample.breakpointLine;
   client.setBreakpoints(sample.sourcePath, {bp});
-  client.configurationDone();
   client.launch(
       QJsonObject{{"program", sample.binaryPath}, {"cwd", m_dir.path()}});
+  client.configurationDone();
 
   QTRY_COMPARE_WITH_TIMEOUT(stoppedSpy.count(), 1, kAdapterTimeoutMs);
   const DapStoppedEvent firstStop =
@@ -479,7 +487,7 @@ void TestDapIntegration::cppConditionalBreakpointVerified() {
   QSignalSpy stoppedSpy(&client, &DapClient::stopped);
   QSignalSpy bpSetSpy(&client, &DapClient::breakpointsSet);
   QSignalSpy bpChangedSpy(&client, &DapClient::breakpointChanged);
-  QVERIFY(client.start(gdb, {"--interpreter=dap"}));
+  QVERIFY(client.start(gdb, gdbArguments()));
   QTRY_COMPARE_WITH_TIMEOUT(readySpy.count(), 1, kAdapterTimeoutMs);
   QTRY_COMPARE_WITH_TIMEOUT(adapterInit.count(), 1, kAdapterTimeoutMs);
 
@@ -487,9 +495,9 @@ void TestDapIntegration::cppConditionalBreakpointVerified() {
   bp.line = sample.breakpointLine;
   bp.condition = "input == 21";
   client.setBreakpoints(sample.sourcePath, {bp});
-  client.configurationDone();
   client.launch(
       QJsonObject{{"program", sample.binaryPath}, {"cwd", m_dir.path()}});
+  client.configurationDone();
 
   QTRY_COMPARE_WITH_TIMEOUT(bpSetSpy.count(), 1, kAdapterTimeoutMs);
   const QList<DapBreakpoint> bound =
@@ -534,13 +542,13 @@ void TestDapIntegration::cppCrashStopsWithExceptionInfo() {
   QSignalSpy readySpy(&client, &DapClient::initialized);
   QSignalSpy adapterInit(&client, &DapClient::adapterInitialized);
   QSignalSpy stoppedSpy(&client, &DapClient::stopped);
-  QVERIFY(client.start(gdb, {"--interpreter=dap"}));
+  QVERIFY(client.start(gdb, gdbArguments()));
   QTRY_COMPARE_WITH_TIMEOUT(readySpy.count(), 1, kAdapterTimeoutMs);
   QTRY_COMPARE_WITH_TIMEOUT(adapterInit.count(), 1, kAdapterTimeoutMs);
 
-  client.configurationDone();
   client.launch(
       QJsonObject{{"program", sample.binaryPath}, {"cwd", m_dir.path()}});
+  client.configurationDone();
 
   QTRY_COMPARE_WITH_TIMEOUT(stoppedSpy.count(), 1, kAdapterTimeoutMs);
   const DapStoppedEvent stop = stoppedSpy.at(0).at(0).value<DapStoppedEvent>();

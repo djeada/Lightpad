@@ -98,7 +98,7 @@ void MainWindow::openDialog(Dialog dialog) {
 
   case Dialog::shortcuts:
     if (findChildren<ShortcutsDialog *>().isEmpty())
-      new ShortcutsDialog(this);
+      (new ShortcutsDialog(this))->show();
     break;
 
   default:

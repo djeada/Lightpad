@@ -15,9 +15,8 @@ class SplitEditorContainer : public QWidget {
   Q_OBJECT
 
 public:
-  explicit SplitEditorContainer(QWidget *parent = nullptr);
-  ~SplitEditorContainer();
-  void adoptTabWidget(LightpadTabWidget *tabWidget);
+  explicit SplitEditorContainer(QWidget *parent = nullptr,
+                                LightpadTabWidget *initial = nullptr);
 
   void setMainWindow(MainWindow *window);
 
@@ -51,26 +50,17 @@ signals:
 
   void splitCountChanged(int count);
 
-protected:
-  bool eventFilter(QObject *watched, QEvent *event) override;
-
-private slots:
-  void onTabWidgetFocused();
-
 private:
-  void setupUI();
   LightpadTabWidget *createTabWidget();
-  void updateFocus(LightpadTabWidget *tabWidget);
-  void cleanupEmptySplitters();
+  void removeGroup(LightpadTabWidget *tabs);
+  void focusRelativeGroup(int delta);
   void updateSidebarHosting();
-  QSplitter *findParentSplitter(QWidget *widget) const;
-  int findTabWidgetIndex(LightpadTabWidget *tabWidget) const;
 
-  MainWindow *m_mainWindow;
+  MainWindow *m_mainWindow = nullptr;
   QSplitter *m_rootSplitter;
   QList<QPointer<LightpadTabWidget>> m_tabWidgets;
   QPointer<LightpadTabWidget> m_currentTabWidget;
-  int m_tabWidgetCounter;
+  int m_tabWidgetCounter = 0;
 };
 
 #endif

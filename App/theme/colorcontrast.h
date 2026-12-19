@@ -43,7 +43,8 @@ inline QColor mix(const QColor &from, const QColor &to, qreal t) {
   t = qBound(0.0, t, 1.0);
   return QColor::fromRgbF(from.redF() + (to.redF() - from.redF()) * t,
                           from.greenF() + (to.greenF() - from.greenF()) * t,
-                          from.blueF() + (to.blueF() - from.blueF()) * t);
+                          from.blueF() + (to.blueF() - from.blueF()) * t,
+                          from.alphaF() + (to.alphaF() - from.alphaF()) * t);
 }
 
 inline QColor ensure(const QColor &foreground, const QColor &background,

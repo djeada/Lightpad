@@ -592,6 +592,14 @@ void CommitCraftingDialog::onCommitBucket() {
     return;
   }
 
+  if (m_git->repositoryState().operation != GitOperation::None) {
+    ThemedMessageBox::warning(
+        this, tr("An operation is in progress"),
+        tr("Finish or abort it first. A merge, for example, has to be "
+           "committed as a whole."));
+    return;
+  }
+
   if (!m_git->unstageAll()) {
     ThemedMessageBox::warning(
         this, tr("Could not prepare the index"),

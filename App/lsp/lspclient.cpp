@@ -1,5 +1,6 @@
 #include "lspclient.h"
 #include "../core/logging/logger.h"
+#include "../core/serverprocess.h"
 
 #include <QDir>
 #include <QJsonDocument>
@@ -11,7 +12,18 @@ LspClient::LspClient(QObject *parent)
     : QObject(parent), m_process(nullptr), m_state(State::Disconnected),
       m_nextRequestId(1) {}
 
-LspClient::~LspClient() { stop(); }
+LspClient::~LspClient() {
+  blockSignals(true);
+  stop();
+  // Keep the response handler alive long enough to finish the shutdown
+  // handshake when no further event loop iteration is guaranteed.
+  if (m_process && m_process->state() != QProcess::NotRunning)
+    m_process->waitForFinished(200);
+}
+
+QString LspClient::program() const {
+  return m_process ? m_process->program() : QString();
+}
 
 bool LspClient::start(const QString &program, const QStringList &arguments,
                       const QString &workingDirectory,
@@ -21,7 +33,9 @@ bool LspClient::start(const QString &program, const QStringList &arguments,
     return false;
   }
 
-  m_process = new QProcess(this);
+  m_buffer.clear();
+  m_capabilities = {};
+  m_process = new ServerProcess(this);
   m_process->setProgram(program);
   m_process->setArguments(arguments);
   m_process->setWorkingDirectory(workingDirectory);
@@ -39,7 +53,8 @@ bool LspClient::start(const QString &program, const QStringList &arguments,
 
   connect(m_process, &QProcess::started, this, [this]() {
     LOG_INFO(QString("LSP server started"));
-    doInitialize();
+    if (m_state == State::Connecting)
+      doInitialize();
   });
 
   setState(State::Connecting);
@@ -50,32 +65,14 @@ bool LspClient::start(const QString &program, const QStringList &arguments,
 }
 
 void LspClient::stop() {
-  if (!m_process) {
+  if (!m_process || m_state == State::ShuttingDown)
     return;
-  }
 
   setState(State::ShuttingDown);
-
-  QJsonObject params;
-  sendRequest("shutdown", params, m_nextRequestId++);
-
-  sendNotification("exit", {});
-
-  QTimer::singleShot(3000, this, [this]() {
-    if (m_process && m_process->state() != QProcess::NotRunning) {
-      LOG_WARNING("LSP server did not exit gracefully, terminating");
-      m_process->terminate();
-
-      QTimer::singleShot(2000, this, [this]() {
-        if (m_process && m_process->state() != QProcess::NotRunning) {
-          LOG_WARNING("LSP server did not terminate, killing");
-          m_process->kill();
-        }
-      });
-    }
-  });
-
-  LOG_INFO("LSP server shutdown initiated (async)");
+  sendTracked("shutdown", {});
+  // The timer belongs to this process. A restarted client may already be
+  // talking to a different server when the deadline expires.
+  QTimer::singleShot(3000, m_process, &ServerProcess::terminateWithTimeout);
 }
 
 LspClient::State LspClient::state() const { return m_state; }
@@ -115,49 +112,6 @@ void LspClient::didChange(const QString &uri, int version,
   sendNotification("textDocument/didChange", params);
 }
 
-void LspClient::didChangeDebounced(const QString &uri, int version,
-                                   const QString &text) {
-
-  m_pendingChangeUri = uri;
-  m_pendingChangeVersion = version;
-  m_pendingChangeText = text;
-
-  if (!m_changeDebounceTimer) {
-    m_changeDebounceTimer = new QTimer(this);
-    m_changeDebounceTimer->setSingleShot(true);
-    connect(m_changeDebounceTimer, &QTimer::timeout, this, [this]() {
-      if (!m_pendingChangeUri.isEmpty()) {
-        didChange(m_pendingChangeUri, m_pendingChangeVersion,
-                  m_pendingChangeText);
-        m_pendingChangeUri.clear();
-        m_pendingChangeText.clear();
-      }
-    });
-  }
-
-  m_changeDebounceTimer->start(100);
-}
-
-void LspClient::didChangeIncremental(const QString &uri, int version,
-                                     LspRange range, const QString &text) {
-  QJsonObject textDocument;
-  textDocument["uri"] = uri;
-  textDocument["version"] = version;
-
-  QJsonObject contentChange;
-  contentChange["range"] = range.toJson();
-  contentChange["text"] = text;
-
-  QJsonArray contentChanges;
-  contentChanges.append(contentChange);
-
-  QJsonObject params;
-  params["textDocument"] = textDocument;
-  params["contentChanges"] = contentChanges;
-
-  sendNotification("textDocument/didChange", params);
-}
-
 void LspClient::didSave(const QString &uri) {
   QJsonObject textDocument;
   textDocument["uri"] = uri;
@@ -178,21 +132,23 @@ void LspClient::didClose(const QString &uri) {
   sendNotification("textDocument/didClose", params);
 }
 
-void LspClient::requestCompletion(const QString &uri, LspPosition position) {
+static QJsonObject positionParams(const QString &uri, LspPosition position) {
+  return {{"textDocument", QJsonObject{{"uri", uri}}},
+          {"position", position.toJson()}};
+}
 
+int LspClient::sendTracked(const QString &method, const QJsonObject &params) {
+  const int id = m_nextRequestId++;
+  m_pendingRequests[id] = method;
+  sendRequest(method, params, id);
+  return id;
+}
+
+int LspClient::requestCompletion(const QString &uri, LspPosition position) {
   cancelPendingCompletionRequest();
-
-  QJsonObject textDocument;
-  textDocument["uri"] = uri;
-
-  QJsonObject params;
-  params["textDocument"] = textDocument;
-  params["position"] = position.toJson();
-
-  int id = m_nextRequestId++;
-  m_pendingRequests[id] = "textDocument/completion";
-  m_pendingCompletionRequestId = id;
-  sendRequest("textDocument/completion", params, id);
+  m_pendingCompletionRequestId =
+      sendTracked("textDocument/completion", positionParams(uri, position));
+  return m_pendingCompletionRequestId;
 }
 
 void LspClient::cancelPendingCompletionRequest() {
@@ -208,174 +164,27 @@ void LspClient::cancelPendingCompletionRequest() {
 }
 
 int LspClient::requestHover(const QString &uri, LspPosition position) {
-  QJsonObject textDocument;
-  textDocument["uri"] = uri;
-
-  QJsonObject params;
-  params["textDocument"] = textDocument;
-  params["position"] = position.toJson();
-
-  int id = m_nextRequestId++;
-  m_pendingRequests[id] = "textDocument/hover";
-  sendRequest("textDocument/hover", params, id);
-  return id;
+  return sendTracked("textDocument/hover", positionParams(uri, position));
 }
 
 int LspClient::requestDefinition(const QString &uri, LspPosition position) {
-  QJsonObject textDocument;
-  textDocument["uri"] = uri;
-
-  QJsonObject params;
-  params["textDocument"] = textDocument;
-  params["position"] = position.toJson();
-
-  int id = m_nextRequestId++;
-  m_pendingRequests[id] = "textDocument/definition";
-  sendRequest("textDocument/definition", params, id);
-  return id;
-}
-
-void LspClient::requestReferences(const QString &uri, LspPosition position) {
-  QJsonObject textDocument;
-  textDocument["uri"] = uri;
-
-  QJsonObject context;
-  context["includeDeclaration"] = true;
-
-  QJsonObject params;
-  params["textDocument"] = QJsonObject{{"uri", uri}};
-  params["position"] = position.toJson();
-  params["context"] = context;
-
-  int id = m_nextRequestId++;
-  m_pendingRequests[id] = "textDocument/references";
-  sendRequest("textDocument/references", params, id);
-}
-
-void LspClient::requestSignatureHelp(const QString &uri, LspPosition position) {
-  QJsonObject textDocument;
-  textDocument["uri"] = uri;
-
-  QJsonObject params;
-  params["textDocument"] = textDocument;
-  params["position"] = position.toJson();
-
-  int id = m_nextRequestId++;
-  m_pendingRequests[id] = "textDocument/signatureHelp";
-  sendRequest("textDocument/signatureHelp", params, id);
-}
-
-void LspClient::requestDocumentSymbols(const QString &uri) {
-  QJsonObject textDocument;
-  textDocument["uri"] = uri;
-
-  QJsonObject params;
-  params["textDocument"] = textDocument;
-
-  int id = m_nextRequestId++;
-  m_pendingRequests[id] = "textDocument/documentSymbol";
-  sendRequest("textDocument/documentSymbol", params, id);
+  return sendTracked("textDocument/definition", positionParams(uri, position));
 }
 
 int LspClient::requestRename(const QString &uri, LspPosition position,
                              const QString &newName) {
-  QJsonObject textDocument;
-  textDocument["uri"] = uri;
-
-  QJsonObject params;
-  params["textDocument"] = textDocument;
-  params["position"] = position.toJson();
+  QJsonObject params = positionParams(uri, position);
   params["newName"] = newName;
-
-  int id = m_nextRequestId++;
-  m_pendingRequests[id] = "textDocument/rename";
-  sendRequest("textDocument/rename", params, id);
-  return id;
-}
-
-void LspClient::requestCodeAction(const QString &uri, LspRange range,
-                                  const QList<LspDiagnostic> &diagnostics) {
-  QJsonObject textDocument;
-  textDocument["uri"] = uri;
-
-  QJsonObject context;
-  QJsonArray diagArray;
-  for (const LspDiagnostic &diag : diagnostics) {
-    QJsonObject diagObj;
-    diagObj["range"] = diag.range.toJson();
-    diagObj["severity"] = static_cast<int>(diag.severity);
-    diagObj["message"] = diag.message;
-    if (!diag.code.isEmpty())
-      diagObj["code"] = diag.code;
-    if (!diag.source.isEmpty())
-      diagObj["source"] = diag.source;
-    diagArray.append(diagObj);
-  }
-  context["diagnostics"] = diagArray;
-
-  QJsonObject params;
-  params["textDocument"] = textDocument;
-  params["range"] = range.toJson();
-  params["context"] = context;
-
-  int id = m_nextRequestId++;
-  m_pendingRequests[id] = "textDocument/codeAction";
-  sendRequest("textDocument/codeAction", params, id);
-}
-
-void LspClient::requestFormatting(const QString &uri, int tabSize,
-                                  bool insertSpaces) {
-  QJsonObject textDocument;
-  textDocument["uri"] = uri;
-
-  QJsonObject options;
-  options["tabSize"] = tabSize;
-  options["insertSpaces"] = insertSpaces;
-
-  QJsonObject params;
-  params["textDocument"] = textDocument;
-  params["options"] = options;
-
-  int id = m_nextRequestId++;
-  m_pendingRequests[id] = "textDocument/formatting";
-  sendRequest("textDocument/formatting", params, id);
+  return sendTracked("textDocument/rename", params);
 }
 
 int LspClient::requestDeclaration(const QString &uri, LspPosition position) {
-  QJsonObject textDocument;
-  textDocument["uri"] = uri;
-
-  QJsonObject params;
-  params["textDocument"] = textDocument;
-  params["position"] = position.toJson();
-
-  int id = m_nextRequestId++;
-  m_pendingRequests[id] = "textDocument/declaration";
-  sendRequest("textDocument/declaration", params, id);
-  return id;
+  return sendTracked("textDocument/declaration", positionParams(uri, position));
 }
 
 int LspClient::requestTypeDefinition(const QString &uri, LspPosition position) {
-  QJsonObject textDocument;
-  textDocument["uri"] = uri;
-
-  QJsonObject params;
-  params["textDocument"] = textDocument;
-  params["position"] = position.toJson();
-
-  int id = m_nextRequestId++;
-  m_pendingRequests[id] = "textDocument/typeDefinition";
-  sendRequest("textDocument/typeDefinition", params, id);
-  return id;
-}
-
-void LspClient::requestWorkspaceSymbols(const QString &query) {
-  QJsonObject params;
-  params["query"] = query;
-
-  int id = m_nextRequestId++;
-  m_pendingRequests[id] = "workspace/symbol";
-  sendRequest("workspace/symbol", params, id);
+  return sendTracked("textDocument/typeDefinition",
+                     positionParams(uri, position));
 }
 
 void LspClient::setRootUri(const QString &rootUri) { m_rootUri = rootUri; }
@@ -597,6 +406,15 @@ void LspClient::onProcessError(QProcess::ProcessError processError) {
     errorMsg = QString("Could not start '%1' (%2). Install the language server "
                        "or change its command in the language server settings.")
                    .arg(m_process->program(), errorMsg);
+    // FailedToStart is not followed by finished(). Allow another start.
+    m_process->deleteLater();
+    m_process = nullptr;
+    failPendingRequests(errorMsg);
+  }
+  if (m_state == State::ShuttingDown) {
+    if (!m_process)
+      setState(State::Disconnected);
+    return;
   }
   LOG_ERROR(QString("LSP process error: %1").arg(errorMsg));
 
@@ -700,12 +518,25 @@ void LspClient::handleServerRequest(const QJsonValue &id, const QString &method,
 void LspClient::handleResponse(int id, const QJsonValue &result,
                                const QJsonValue &errorVal) {
   QString method = m_pendingRequests.take(id);
+  if (id == m_pendingCompletionRequestId)
+    m_pendingCompletionRequestId = -1;
+  if (m_state == State::ShuttingDown) {
+    if (method == "shutdown" && m_process) {
+      sendNotification("exit", {});
+      m_process->closeWriteChannel();
+    }
+    return;
+  }
 
   if (!errorVal.isNull() && !errorVal.isUndefined()) {
     m_pendingContentUris.remove(id);
     QJsonObject errorObj = errorVal.toObject();
     const QString errorMessage = errorObj["message"].toString();
     LOG_ERROR(QString("LSP error for %1: %2").arg(method).arg(errorMessage));
+    if (method == QLatin1String("initialize")) {
+      setState(State::Error);
+      emit error(errorMessage);
+    }
     emit requestFailed(id, method, errorMessage);
     return;
   }
@@ -764,112 +595,22 @@ void LspClient::handleResponse(int id, const QJsonValue &result,
   } else if (method == "textDocument/definition") {
     const QList<LspLocation> locations = parseLocations(result);
     emit definitionReceived(id, locations);
-  } else if (method == "textDocument/references") {
-    const QList<LspLocation> locations = parseLocations(result);
-    emit referencesReceived(id, locations);
-  } else if (method == "textDocument/signatureHelp") {
-    LspSignatureHelp signatureHelp;
-    QJsonObject obj = result.toObject();
-    signatureHelp.activeSignature = obj["activeSignature"].toInt(0);
-    signatureHelp.activeParameter = obj["activeParameter"].toInt(0);
-
-    QJsonArray signaturesArray = obj["signatures"].toArray();
-    for (const QJsonValue &sigVal : signaturesArray) {
-      QJsonObject sigObj = sigVal.toObject();
-      LspSignatureInfo sigInfo;
-      sigInfo.label = sigObj["label"].toString();
-      sigInfo.activeParameter = sigObj["activeParameter"].toInt(-1);
-
-      QJsonValue docVal = sigObj["documentation"];
-      if (docVal.isString()) {
-        sigInfo.documentation = docVal.toString();
-      } else if (docVal.isObject()) {
-        sigInfo.documentation = docVal.toObject()["value"].toString();
-      }
-
-      QJsonArray paramsArray = sigObj["parameters"].toArray();
-      for (const QJsonValue &paramVal : paramsArray) {
-        QJsonObject paramObj = paramVal.toObject();
-        LspParameterInfo paramInfo;
-
-        QJsonValue labelVal = paramObj["label"];
-        if (labelVal.isString()) {
-          paramInfo.label = labelVal.toString();
-        } else if (labelVal.isArray()) {
-          QJsonArray labelArray = labelVal.toArray();
-
-          paramInfo.label =
-              sigInfo.label.mid(labelArray[0].toInt(),
-                                labelArray[1].toInt() - labelArray[0].toInt());
-        }
-
-        QJsonValue paramDocVal = paramObj["documentation"];
-        if (paramDocVal.isString()) {
-          paramInfo.documentation = paramDocVal.toString();
-        } else if (paramDocVal.isObject()) {
-          paramInfo.documentation = paramDocVal.toObject()["value"].toString();
-        }
-
-        sigInfo.parameters.append(paramInfo);
-      }
-      signatureHelp.signatures.append(sigInfo);
-    }
-    emit signatureHelpReceived(id, signatureHelp);
-  } else if (method == "textDocument/documentSymbol") {
-    QList<LspDocumentSymbol> symbols;
-    QJsonArray symbolsArray = result.toArray();
-
-    std::function<LspDocumentSymbol(const QJsonObject &)> parseSymbol;
-    parseSymbol = [&parseSymbol](const QJsonObject &obj) -> LspDocumentSymbol {
-      LspDocumentSymbol symbol;
-      symbol.name = obj["name"].toString();
-      symbol.detail = obj["detail"].toString();
-      symbol.kind = static_cast<LspSymbolKind>(obj["kind"].toInt());
-      symbol.range = LspRange::fromJson(obj["range"].toObject());
-      symbol.selectionRange =
-          LspRange::fromJson(obj["selectionRange"].toObject());
-
-      QJsonArray childrenArray = obj["children"].toArray();
-      for (const QJsonValue &childVal : childrenArray) {
-        symbol.children.append(parseSymbol(childVal.toObject()));
-      }
-      return symbol;
-    };
-
-    for (const QJsonValue &val : symbolsArray) {
-      QJsonObject obj = val.toObject();
-
-      if (obj.contains("range")) {
-
-        symbols.append(parseSymbol(obj));
-      } else if (obj.contains("location")) {
-
-        LspDocumentSymbol symbol;
-        symbol.name = obj["name"].toString();
-        symbol.kind = static_cast<LspSymbolKind>(obj["kind"].toInt());
-        QJsonObject location = obj["location"].toObject();
-        symbol.range = LspRange::fromJson(location["range"].toObject());
-        symbol.selectionRange = symbol.range;
-        symbols.append(symbol);
-      }
-    }
-    emit documentSymbolsReceived(id, symbols);
   } else if (method == "textDocument/rename") {
+    const auto parseEdits = [](const QJsonValue &value) {
+      QList<LspTextEdit> edits;
+      for (const QJsonValue &item : value.toArray()) {
+        const QJsonObject object = item.toObject();
+        edits.append({LspRange::fromJson(object["range"].toObject()),
+                      object["newText"].toString()});
+      }
+      return edits;
+    };
     LspWorkspaceEdit workspaceEdit;
     QJsonObject obj = result.toObject();
 
     QJsonObject changesObj = obj["changes"].toObject();
     for (const QString &uri : changesObj.keys()) {
-      QList<LspTextEdit> edits;
-      QJsonArray editsArray = changesObj[uri].toArray();
-      for (const QJsonValue &editVal : editsArray) {
-        QJsonObject editObj = editVal.toObject();
-        LspTextEdit edit;
-        edit.range = LspRange::fromJson(editObj["range"].toObject());
-        edit.newText = editObj["newText"].toString();
-        edits.append(edit);
-      }
-      workspaceEdit.changes[uri] = edits;
+      workspaceEdit.changes[uri] = parseEdits(changesObj[uri]);
     }
 
     QJsonArray docChangesArray = obj["documentChanges"].toArray();
@@ -878,99 +619,16 @@ void LspClient::handleResponse(int id, const QJsonValue &result,
       if (docChangeObj.contains("textDocument") &&
           docChangeObj.contains("edits")) {
         QString uri = docChangeObj["textDocument"].toObject()["uri"].toString();
-        QList<LspTextEdit> edits;
-        QJsonArray editsArray = docChangeObj["edits"].toArray();
-        for (const QJsonValue &editVal : editsArray) {
-          QJsonObject editObj = editVal.toObject();
-          LspTextEdit edit;
-          edit.range = LspRange::fromJson(editObj["range"].toObject());
-          edit.newText = editObj["newText"].toString();
-          edits.append(edit);
-        }
-        if (workspaceEdit.changes.contains(uri)) {
-          workspaceEdit.changes[uri].append(edits);
-        } else {
-          workspaceEdit.changes[uri] = edits;
-        }
+        workspaceEdit.changes[uri].append(parseEdits(docChangeObj["edits"]));
       }
     }
     emit renameReceived(id, workspaceEdit);
-  } else if (method == "textDocument/codeAction") {
-    QList<LspCodeAction> actions;
-    QJsonArray actionsArray = result.toArray();
-    for (const QJsonValue &val : actionsArray) {
-      QJsonObject obj = val.toObject();
-      LspCodeAction action;
-      action.title = obj["title"].toString();
-      action.kind = obj["kind"].toString();
-      action.isPreferred = obj["isPreferred"].toBool(false);
-
-      QJsonArray diagArray = obj["diagnostics"].toArray();
-      for (const QJsonValue &diagVal : diagArray) {
-        QJsonObject diagObj = diagVal.toObject();
-        LspDiagnostic diag;
-        diag.range = LspRange::fromJson(diagObj["range"].toObject());
-        diag.severity =
-            static_cast<LspDiagnosticSeverity>(diagObj["severity"].toInt(1));
-        diag.code = diagObj["code"].toString();
-        diag.source = diagObj["source"].toString();
-        diag.message = diagObj["message"].toString();
-        action.diagnostics.append(diag);
-      }
-
-      QJsonObject editObj = obj["edit"].toObject();
-      if (!editObj.isEmpty()) {
-        QJsonObject changesObj = editObj["changes"].toObject();
-        for (const QString &uri : changesObj.keys()) {
-          QList<LspTextEdit> edits;
-          QJsonArray editsArray = changesObj[uri].toArray();
-          for (const QJsonValue &editVal : editsArray) {
-            QJsonObject editItem = editVal.toObject();
-            LspTextEdit edit;
-            edit.range = LspRange::fromJson(editItem["range"].toObject());
-            edit.newText = editItem["newText"].toString();
-            edits.append(edit);
-          }
-          action.edit.changes[uri] = edits;
-        }
-      }
-
-      actions.append(action);
-    }
-    emit codeActionReceived(id, actions);
-  } else if (method == "textDocument/formatting") {
-    QList<LspTextEdit> edits;
-    QJsonArray editsArray = result.toArray();
-    for (const QJsonValue &val : editsArray) {
-      QJsonObject obj = val.toObject();
-      LspTextEdit edit;
-      edit.range = LspRange::fromJson(obj["range"].toObject());
-      edit.newText = obj["newText"].toString();
-      edits.append(edit);
-    }
-    emit formattingReceived(id, edits);
   } else if (method == "textDocument/declaration") {
     const QList<LspLocation> locations = parseLocations(result);
     emit declarationReceived(id, locations);
   } else if (method == "textDocument/typeDefinition") {
     const QList<LspLocation> locations = parseLocations(result);
     emit typeDefinitionReceived(id, locations);
-  } else if (method == "workspace/symbol") {
-    QList<LspDocumentSymbol> symbols;
-    QJsonArray symbolsArray = result.toArray();
-    for (const QJsonValue &val : symbolsArray) {
-      QJsonObject obj = val.toObject();
-      LspDocumentSymbol symbol;
-      symbol.name = obj["name"].toString();
-      symbol.kind = static_cast<LspSymbolKind>(obj["kind"].toInt());
-      if (obj.contains("location")) {
-        QJsonObject location = obj["location"].toObject();
-        symbol.range = LspRange::fromJson(location["range"].toObject());
-        symbol.selectionRange = symbol.range;
-      }
-      symbols.append(symbol);
-    }
-    emit workspaceSymbolsReceived(id, symbols);
   }
 }
 
@@ -987,7 +645,7 @@ void LspClient::handleNotification(const QString &method,
       diag.range = LspRange::fromJson(obj["range"].toObject());
       diag.severity =
           static_cast<LspDiagnosticSeverity>(obj["severity"].toInt(1));
-      diag.code = obj["code"].toString();
+      diag.code = obj["code"].toVariant().toString();
       diag.source = obj["source"].toString();
       diag.message = obj["message"].toString();
       diagnostics.append(diag);

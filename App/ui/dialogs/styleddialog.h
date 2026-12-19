@@ -27,7 +27,7 @@ public:
                         Qt::WindowFlags flags = Qt::WindowFlags());
 
   virtual void applyTheme(const Theme &theme);
-  void applyTheme(const ThemeDefinition &theme);
+  virtual void applyTheme(const ThemeDefinition &theme);
 
   struct SemanticStyleCache {
     QString formDialog;
@@ -51,9 +51,10 @@ public:
   };
 
 protected:
+  void showEvent(QShowEvent *event) override;
+
   Theme m_theme;
   SemanticStyleCache m_semanticStyles;
-  bool m_hasSemanticStyles = false;
 
   void setKeyboardDefault(QPushButton *button);
 
@@ -69,8 +70,18 @@ protected:
 
 private:
   void applySemanticStyles();
+  void preferPrimaryButton();
+
+  // Roles are kept on the widget so that every restyle applies them again.
+  void styleButton(QPushButton *button, const char *role);
+  void styleLabel(QLabel *label, const char *role,
+                  UIStyleHelper::Tone tone = UIStyleHelper::Tone::Neutral);
+  void applyRole(QPushButton *button);
+  void applyRole(QLabel *label);
 
   const ThemeDefinition *m_pendingDefinition = nullptr;
+  // The active theme changed, or none was applied yet.
+  bool m_themeOutdated = true;
 };
 
 #endif

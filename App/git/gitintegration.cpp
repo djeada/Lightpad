@@ -1,9 +1,13 @@
 #include "gitintegration.h"
+#include "../core/io/fileopenguard.h"
 #include "../core/logging/logger.h"
+#include "gitworktreemap.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QEvent>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
@@ -13,6 +17,7 @@
 #include <QSettings>
 #include <QTemporaryFile>
 #include <QTextStream>
+#include <QThread>
 #include <QThreadPool>
 #include <QTimer>
 
@@ -101,10 +106,79 @@ QProcessEnvironment gitProcessEnvironment(
     const QMap<QString, QString> &extraEnv = QMap<QString, QString>()) {
   QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
   env.insert(QStringLiteral("GIT_TERMINAL_PROMPT"), QStringLiteral("0"));
+  // Paths come from file lists, never from typed patterns: "a[1].txt" or "*"
+  // has to mean the file of that name.
+  env.insert(QStringLiteral("GIT_LITERAL_PATHSPECS"), QStringLiteral("1"));
   for (auto it = extraEnv.constBegin(); it != extraEnv.constEnd(); ++it) {
     env.insert(it.key(), it.value());
   }
   return env;
+}
+
+// Closing a window would delete the objects that are waiting for git.
+class CloseBlocker : public QObject {
+  bool eventFilter(QObject *, QEvent *event) override {
+    if (event->type() != QEvent::Close) {
+      return false;
+    }
+    event->ignore();
+    return true;
+  }
+};
+
+// A remote can take minutes. Keep painting meanwhile, but take no input: the
+// caller expects to come back to the state it left.
+bool waitForGit(QProcess &process, const QStringList &args, int timeoutMs) {
+  static const QSet<QString> networkCommands = {"push", "pull", "fetch",
+                                                "clone", "submodule"};
+  auto *app = QCoreApplication::instance();
+  if (!app || QThread::currentThread() != app->thread() ||
+      !networkCommands.contains(gitSubcommand(args))) {
+    return process.waitForFinished(timeoutMs);
+  }
+  CloseBlocker blocker;
+  app->installEventFilter(&blocker);
+  QEventLoop loop;
+  QObject::connect(&process, &QProcess::finished, &loop, &QEventLoop::quit);
+  QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+  if (process.state() != QProcess::NotRunning) {
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+  }
+  return process.state() == QProcess::NotRunning;
+}
+
+const QStringList commitRefsArgs{
+    "for-each-ref",
+    "--format=%(objectname)%00%(*objectname)%00%(refname)%00"
+    "%(HEAD)",
+    "refs/heads", "refs/tags", "refs/remotes"};
+
+QMap<QString, QList<GitRefDecoration>> parseCommitRefs(const QString &output) {
+  QMap<QString, QList<GitRefDecoration>> refs;
+  using Kind = GitRefDecoration::Kind;
+  static const QList<QPair<QString, Kind>> prefixes = {
+      {"refs/heads/", Kind::LocalBranch},
+      {"refs/remotes/", Kind::RemoteBranch},
+      {"refs/tags/", Kind::Tag}};
+  for (const QString &line : output.split('\n', Qt::SkipEmptyParts)) {
+    const QStringList parts = line.split(QChar('\0'));
+    if (parts.size() < 4) {
+      continue;
+    }
+    const QString hash = parts[1].isEmpty() ? parts[0] : parts[1];
+    for (const auto &[prefix, kind] : prefixes) {
+      if (hash.isEmpty() || parts[2].size() <= prefix.size() ||
+          !parts[2].startsWith(prefix)) {
+        continue;
+      }
+      GitRefDecoration decoration;
+      decoration.kind = kind;
+      decoration.name = parts[2].mid(prefix.size());
+      decoration.isHead = parts[3] == QLatin1String("*");
+      refs[hash].append(decoration);
+    }
+  }
+  return refs;
 }
 
 GitProcessResult
@@ -119,7 +193,8 @@ runGitProcess(const QString &workingDirectory, const QStringList &args,
   QProcess process;
   process.setWorkingDirectory(workingDirectory);
   process.setProcessEnvironment(gitProcessEnvironment(extraEnv));
-  process.start("git", args);
+  // Without this, git prints "\303\251.txt" for é.txt.
+  process.start("git", QStringList{"-c", "core.quotePath=false"} + args);
   if (!process.waitForStarted(GIT_COMMAND_TIMEOUT_MS)) {
     LOG_WARNING("Git command failed to start: git " + args.join(" "));
     result.error = QStringLiteral("Could not start git");
@@ -132,7 +207,7 @@ runGitProcess(const QString &workingDirectory, const QStringList &args,
   }
   process.closeWriteChannel();
 
-  if (!process.waitForFinished(timeoutMs)) {
+  if (!waitForGit(process, args, timeoutMs)) {
     LOG_WARNING("Git command timed out: git " + args.join(" "));
     process.kill();
     process.waitForFinished(1000);
@@ -243,7 +318,7 @@ QString shellQuote(const QString &value) {
 } // namespace
 
 GitIntegration::GitIntegration(QObject *parent)
-    : QObject(parent), m_isValid(false), m_autoRefreshTimer(new QTimer(this)),
+    : QObject(parent), m_autoRefreshTimer(new QTimer(this)),
       m_rebaselineTimer(new QTimer(this)) {
   m_autoRefreshTimer->setInterval(GIT_AUTO_REFRESH_INTERVAL_MS);
   connect(m_autoRefreshTimer, &QTimer::timeout, this,
@@ -262,7 +337,7 @@ GitIntegration::GitIntegration(QObject *parent)
   });
 }
 
-GitIntegration::~GitIntegration() {}
+GitIntegration::~GitIntegration() = default;
 
 bool GitIntegration::setRepositoryPath(const QString &path) {
   QString repoRoot = findRepositoryRoot(path);
@@ -447,10 +522,7 @@ GitFileInfo GitIntegration::getFileStatus(const QString &filePath) const {
     return info;
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   bool success;
   QString output = executeGitCommand(
@@ -538,10 +610,7 @@ GitIntegration::getDiffLines(const QString &filePath) const {
     return result;
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   bool success;
 
@@ -679,10 +748,7 @@ bool GitIntegration::stageFile(const QString &filePath) {
     return false;
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   bool success;
   executeGitCommand({"add", "--", relativePath}, &success);
@@ -716,19 +782,35 @@ bool GitIntegration::stageAll() {
   return success;
 }
 
+QString GitIntegration::repositoryRelativePath(const QString &filePath) const {
+  const QString root = m_repositoryPath + QLatin1Char('/');
+  return filePath.startsWith(root) ? filePath.mid(root.size()) : filePath;
+}
+
 bool GitIntegration::unstageFile(const QString &filePath) {
   if (!m_isValid) {
     emit errorOccurred("Not in a git repository");
     return false;
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
+  const QString relativePath = repositoryRelativePath(filePath);
+
+  QStringList paths{relativePath};
+  // Half of a staged rename is the deletion of the old name. Left behind, it
+  // would be committed on its own.
+  const QStringList renames =
+      executeGitCommand(
+          {"diff", "--cached", "--name-status", "-z", "-M", "--diff-filter=R"},
+          nullptr)
+          .split(QChar('\0'));
+  for (int i = 0; i + 2 < renames.size(); i += 3) {
+    if (renames.at(i + 2) == relativePath) {
+      paths << renames.at(i + 1);
+    }
   }
 
   bool success;
-  executeGitCommand({"reset", "HEAD", "--", relativePath}, &success);
+  executeGitCommand(QStringList{"reset", "--quiet", "--"} + paths, &success);
 
   if (success) {
     emit operationCompleted("File unstaged: " + relativePath);
@@ -917,10 +999,7 @@ QString GitIntegration::getFileDiff(const QString &filePath,
     return QString();
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   bool success;
   if (staged) {
@@ -955,10 +1034,7 @@ bool GitIntegration::discardChanges(const QString &filePath) {
     return false;
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   bool success;
   executeGitCommand({"checkout", "--", relativePath}, &success);
@@ -979,10 +1055,7 @@ bool GitIntegration::restoreFileFromHead(const QString &filePath) {
     return false;
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   bool success;
   executeGitCommand({"checkout", "HEAD", "--", relativePath}, &success);
@@ -1077,68 +1150,11 @@ QList<GitCommitInfo> GitIntegration::getCommitLogPage(const QString &branch,
 
 QMap<QString, QList<GitRefDecoration>>
 GitIntegration::getCommitRefsMap() const {
-  QMap<QString, QList<GitRefDecoration>> result;
-
-  if (!m_isValid) {
-    return result;
-  }
-
   bool success = false;
-  const QString headHash =
-      executeGitCommand({"rev-parse", "HEAD"}, &success).trimmed();
-  const bool headValid = success && !headHash.isEmpty();
-
-  const QString refsOutput = executeGitCommand(
-      {"for-each-ref", "--format=%(objectname)%00%(*objectname)%00%(refname)",
-       "refs/heads", "refs/tags", "refs/remotes"},
-      &success);
-
-  if (success && !refsOutput.isEmpty()) {
-    const QStringList lines = refsOutput.split('\n', Qt::SkipEmptyParts);
-    for (const QString &line : lines) {
-      const QStringList parts = line.split(QChar('\0'));
-      if (parts.size() < 3) {
-        continue;
-      }
-
-      QString hash = parts[0];
-      if (!parts[1].isEmpty()) {
-        hash = parts[1];
-      }
-      if (hash.isEmpty()) {
-        continue;
-      }
-
-      GitRefDecoration decoration;
-      const QString refname = parts[2];
-      if (refname.startsWith("refs/heads/")) {
-        decoration.kind = GitRefDecoration::Kind::LocalBranch;
-        decoration.name = refname.mid(11);
-      } else if (refname.startsWith("refs/remotes/")) {
-        decoration.kind = GitRefDecoration::Kind::RemoteBranch;
-        decoration.name = refname.mid(13);
-      } else if (refname.startsWith("refs/tags/")) {
-        decoration.kind = GitRefDecoration::Kind::Tag;
-        decoration.name = refname.mid(10);
-      } else {
-        continue;
-      }
-
-      if (decoration.name.isEmpty()) {
-        continue;
-      }
-
-      if (headValid && hash == headHash &&
-          decoration.kind == GitRefDecoration::Kind::LocalBranch &&
-          decoration.name == m_currentBranch) {
-        decoration.isHead = true;
-      }
-
-      result[hash].append(decoration);
-    }
-  }
-
-  return result;
+  const QString output =
+      m_isValid ? executeGitCommand(commitRefsArgs, &success) : QString();
+  return success ? parseCommitRefs(output)
+                 : QMap<QString, QList<GitRefDecoration>>();
 }
 
 void GitIntegration::getCommitLogPageAsync(
@@ -1196,59 +1212,10 @@ void GitIntegration::getCommitRefsMapAsync(
     QList<GitAsyncRecord> records;
 
     if (!repoPath.isEmpty()) {
-      const QStringList headArgs{"rev-parse", "HEAD"};
-      const GitProcessResult headResult = runGitProcess(repoPath, headArgs);
-      records.append(GitAsyncRecord{headArgs, headResult});
-      const bool headSuccess = headResult.succeeded();
-      const QString headHash = headResult.output.trimmed();
-
-      const QStringList refsArgs{
-          "for-each-ref",
-          "--format=%(objectname)%00%(*objectname)%00%(refname)", "refs/heads",
-          "refs/tags", "refs/remotes"};
-      const GitProcessResult refsResult = runGitProcess(repoPath, refsArgs);
-      records.append(GitAsyncRecord{refsArgs, refsResult});
-      const QString refsOutput = refsResult.output;
-
-      if (refsResult.succeeded() && !refsOutput.isEmpty()) {
-        const QStringList lines = refsOutput.split('\n', Qt::SkipEmptyParts);
-        for (const QString &line : lines) {
-          const QStringList parts = line.split(QChar('\0'));
-          if (parts.size() < 3) {
-            continue;
-          }
-
-          QString hash = parts[1].isEmpty() ? parts[0] : parts[1];
-          if (hash.isEmpty()) {
-            continue;
-          }
-
-          GitRefDecoration decoration;
-          const QString refname = parts[2];
-          if (refname.startsWith("refs/heads/")) {
-            decoration.kind = GitRefDecoration::Kind::LocalBranch;
-            decoration.name = refname.mid(11);
-          } else if (refname.startsWith("refs/remotes/")) {
-            decoration.kind = GitRefDecoration::Kind::RemoteBranch;
-            decoration.name = refname.mid(13);
-          } else if (refname.startsWith("refs/tags/")) {
-            decoration.kind = GitRefDecoration::Kind::Tag;
-            decoration.name = refname.mid(10);
-          } else {
-            continue;
-          }
-
-          if (decoration.name.isEmpty()) {
-            continue;
-          }
-
-          if (headSuccess && !headHash.isEmpty() && hash == headHash &&
-              decoration.kind == GitRefDecoration::Kind::LocalBranch) {
-            decoration.isHead = true;
-          }
-
-          refs[hash].append(decoration);
-        }
+      const GitProcessResult result = runGitProcess(repoPath, commitRefsArgs);
+      records.append(GitAsyncRecord{commitRefsArgs, result});
+      if (result.succeeded()) {
+        refs = parseCommitRefs(result.output);
       }
     }
 
@@ -1371,10 +1338,7 @@ GitIntegration::getBlameInfo(const QString &filePath) const {
     return result;
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   bool success;
   QString output = executeGitCommand(
@@ -1539,10 +1503,7 @@ GitDiffHunk GitIntegration::getDiffHunkAtLine(const QString &filePath,
     return result;
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   bool success;
   QString output =
@@ -1575,14 +1536,9 @@ GitDiffHunk GitIntegration::getDiffHunkAtLine(const QString &filePath,
     QStringList hunkLines;
     ++i;
 
-    int newLine = hunkStart;
     while (i < lines.size() && !lines[i].startsWith("@@") &&
            !lines[i].startsWith("diff ")) {
-      hunkLines.append(lines[i]);
-      if (!lines[i].isEmpty() && lines[i][0] != '-') {
-        ++newLine;
-      }
-      ++i;
+      hunkLines.append(lines[i++]);
     }
 
     if (lineNumber >= hunkStart && lineNumber < hunkStart + hunkCount) {
@@ -1646,10 +1602,7 @@ QList<GitCommitInfo> GitIntegration::getFileLog(const QString &filePath,
     return result;
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   QString format = "%H%x00%h%x00%an%x00%ae%x00%aI%x00%ar%x00%s%x00%P%x00%b";
   bool success;
@@ -1721,10 +1674,7 @@ QList<GitCommitInfo> GitIntegration::getLineHistory(const QString &filePath,
     return result;
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   QString range =
       QString("-L%1,%2:%3").arg(startLine).arg(endLine).arg(relativePath);
@@ -1762,10 +1712,7 @@ QString GitIntegration::getFileAtRevision(const QString &filePath,
     return QString();
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   bool success;
   QString content = executeGitCommand(
@@ -1828,10 +1775,7 @@ bool GitIntegration::stageHunkAtLine(const QString &filePath, int lineNumber) {
     return false;
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   QString patch = QString("diff --git a/%1 b/%1\n--- a/%1\n+++ b/%1\n%2\n")
                       .arg(relativePath)
@@ -1850,42 +1794,6 @@ bool GitIntegration::stageHunkAtLine(const QString &filePath, int lineNumber) {
 
   bool success;
   executeGitCommand({"apply", "--cached", tempPath}, &success);
-  QFile::remove(tempPath);
-
-  if (success) {
-    emit statusChanged();
-  }
-  return success;
-}
-
-bool GitIntegration::revertHunkAtLine(const QString &filePath, int lineNumber) {
-  GitDiffHunk hunk = getDiffHunkAtLine(filePath, lineNumber);
-  if (hunk.lines.isEmpty()) {
-    return false;
-  }
-
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
-
-  QString patch = QString("diff --git a/%1 b/%1\n--- a/%1\n+++ b/%1\n%2\n")
-                      .arg(relativePath)
-                      .arg(hunk.header);
-  for (const QString &line : hunk.lines) {
-    patch += line + '\n';
-  }
-
-  QString tempPath = QDir::temp().filePath("lightpad_revert_hunk.patch");
-  QFile tempFile(tempPath);
-  if (!tempFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
-    return false;
-  }
-  tempFile.write(patch.toUtf8());
-  tempFile.close();
-
-  bool success;
-  executeGitCommand({"apply", "--reverse", tempPath}, &success);
   QFile::remove(tempPath);
 
   if (success) {
@@ -2224,58 +2132,50 @@ GitIntegration::getConflictMarkers(const QString &filePath) const {
 }
 
 bool GitIntegration::resolveConflictOurs(const QString &filePath) {
-  if (!m_isValid) {
-    emit errorOccurred("Not in a git repository");
-    return false;
-  }
-
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
-
-  bool success;
-  executeGitCommand({"checkout", "--ours", "--", relativePath}, &success);
-
-  if (success) {
-
-    executeGitCommand({"add", "--", relativePath}, &success);
-    if (success) {
-      emit operationCompleted("Conflict resolved (ours): " + relativePath);
-      emit statusChanged();
-    }
-  } else {
-    emit errorOccurred("Failed to resolve conflict: " + relativePath);
-  }
-
-  return success;
+  return resolveConflictWithSide(filePath, true);
 }
 
 bool GitIntegration::resolveConflictTheirs(const QString &filePath) {
+  return resolveConflictWithSide(filePath, false);
+}
+
+bool GitIntegration::resolveConflictWithSide(const QString &filePath,
+                                             bool ours) {
   if (!m_isValid) {
     emit errorOccurred("Not in a git repository");
     return false;
   }
+  const QString relativePath = repositoryRelativePath(filePath);
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
+  bool success = false;
+  const QString stages = executeGitCommand(
+      {"ls-files", "--unmerged", "-z", "--", relativePath}, &success);
+  const QString wanted = ours ? QStringLiteral(" 2\t") : QStringLiteral(" 3\t");
+  QString error;
+  if (success && !stages.isEmpty() && !stages.contains(wanted)) {
+    // That side deleted the file, so choosing it means deleting it.
+    executeGitCommandWithEnv({"rm", "--quiet", "--", relativePath}, {},
+                             &success, &error);
+  } else if (success) {
+    executeGitCommandWithEnv(
+        {"checkout", ours ? "--ours" : "--theirs", "--", relativePath}, {},
+        &success, &error);
+    if (success) {
+      executeGitCommandWithEnv({"add", "--", relativePath}, {}, &success,
+                               &error);
+    }
   }
-
-  bool success;
-  executeGitCommand({"checkout", "--theirs", "--", relativePath}, &success);
 
   if (success) {
-
-    executeGitCommand({"add", "--", relativePath}, &success);
-    if (success) {
-      emit operationCompleted("Conflict resolved (theirs): " + relativePath);
-      emit statusChanged();
-    }
+    emit operationCompleted(
+        QStringLiteral("Conflict resolved (%1): %2")
+            .arg(ours ? QStringLiteral("ours") : QStringLiteral("theirs"),
+                 relativePath));
+    emit statusChanged();
   } else {
-    emit errorOccurred("Failed to resolve conflict: " + relativePath);
+    emit errorOccurred("Failed to resolve conflict: " + relativePath + "\n" +
+                       error.trimmed());
   }
-
   return success;
 }
 
@@ -2285,10 +2185,7 @@ bool GitIntegration::markConflictResolved(const QString &filePath) {
     return false;
   }
 
-  QString relativePath = filePath;
-  if (filePath.startsWith(m_repositoryPath)) {
-    relativePath = filePath.mid(m_repositoryPath.length() + 1);
-  }
+  const QString relativePath = repositoryRelativePath(filePath);
 
   bool success;
   executeGitCommand({"add", "--", relativePath}, &success);
@@ -2567,13 +2464,26 @@ bool GitIntegration::writeWorkingFile(const QString &filePath,
     return false;
   }
 
-  QFile file(QDir(m_repositoryPath).filePath(filePath));
-  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-    emit errorOccurred("Could not write " + filePath);
+  const QString path = QDir(m_repositoryPath).filePath(filePath);
+  QFile current(path);
+  if (current.open(QIODevice::ReadOnly)) {
+    const QByteArray bytes = current.readAll();
+    if (bytes == content.toUtf8()) {
+      return true;
+    }
+    if (QString::fromUtf8(bytes).toUtf8() != bytes) {
+      emit errorOccurred(filePath +
+                         " is not UTF-8 text, so it was left untouched. "
+                         "Choose one side, or resolve it outside Lightpad.");
+      return false;
+    }
+    current.close();
+  }
+  QString error;
+  if (!FileOpenGuard::writeFileAtomically(path, content.toUtf8(), &error)) {
+    emit errorOccurred("Could not write " + filePath + ": " + error);
     return false;
   }
-  file.write(content.toUtf8());
-  file.close();
   emit statusChanged();
   return true;
 }
@@ -2895,7 +2805,9 @@ bool GitIntegration::rewordCommit(const QString &commitHash,
   }
 
   if (headHash.startsWith(commitHash) || commitHash.startsWith(headHash)) {
-    executeGitCommand({"commit", "--amend", "-m", newMessage}, &success);
+    // --only leaves whatever is staged out of the reworded commit.
+    executeGitCommand({"commit", "--amend", "--only", "-m", newMessage},
+                      &success);
 
     if (success) {
       emit operationCompleted(
@@ -3240,33 +3152,11 @@ bool GitIntegration::moveCommitToBranch(const QString &commitHash,
 
 QList<QPair<QString, QString>> GitIntegration::listWorktrees() const {
   QList<QPair<QString, QString>> result;
-  if (!m_isValid)
-    return result;
-
-  bool success;
-  QString output =
-      executeGitCommand({"worktree", "list", "--porcelain"}, &success);
-  if (!success)
-    return result;
-
-  QString currentPath;
-  for (const QString &line : output.split('\n')) {
-    if (line.startsWith("worktree ")) {
-      currentPath = line.mid(9);
-    } else if (line.startsWith("branch ")) {
-      QString branch = line.mid(7);
-      if (branch.startsWith("refs/heads/"))
-        branch = branch.mid(11);
-      result.append({currentPath, branch});
-    } else if (line.trimmed().isEmpty()) {
-      if (!currentPath.isEmpty() &&
-          (result.isEmpty() || result.last().first != currentPath)) {
-        result.append({currentPath, "(detached)"});
-      }
-      currentPath.clear();
-    }
+  for (const GitWorktreeCard &card : parseWorktreeList(worktreeListRaw())) {
+    result.append({card.path, card.branch.isEmpty()
+                                  ? QStringLiteral("(detached)")
+                                  : card.branch});
   }
-
   return result;
 }
 
@@ -3745,39 +3635,12 @@ void GitIntegration::getLogPageAsync(
 
 QMap<QString, QStringList> GitIntegration::getWorktreeAnchors() const {
   QMap<QString, QStringList> anchors;
-  if (!m_isValid) {
-    return anchors;
-  }
-
-  bool success = false;
-  const QString output =
-      executeGitCommand({"worktree", "list", "--porcelain"}, &success);
-  if (!success) {
-    return anchors;
-  }
-
-  QString path;
-  QString head;
-  const auto flush = [&]() {
-    if (!path.isEmpty() && !head.isEmpty() &&
-        QDir(path).absolutePath() != QDir(m_repositoryPath).absolutePath()) {
-      anchors[head] << QDir(path).dirName();
-    }
-    path.clear();
-    head.clear();
-  };
-
-  const QStringList lines = output.split('\n');
-  for (const QString &line : lines) {
-    if (line.startsWith(QLatin1String("worktree "))) {
-      flush();
-      path = line.mid(9).trimmed();
-    } else if (line.startsWith(QLatin1String("HEAD "))) {
-      head = line.mid(5).trimmed();
+  const QString here = QDir(m_repositoryPath).absolutePath();
+  for (const GitWorktreeCard &card : parseWorktreeList(worktreeListRaw())) {
+    if (!card.headHash.isEmpty() && QDir(card.path).absolutePath() != here) {
+      anchors[card.headHash] << card.name;
     }
   }
-  flush();
-
   return anchors;
 }
 
@@ -4029,7 +3892,8 @@ bool GitIntegration::unstageAll() {
   }
 
   bool success = false;
-  executeGitCommand({"reset", "--mixed", "HEAD"}, &success);
+  // With a pathspec, reset keeps an unfinished merge; "--mixed HEAD" ends it.
+  executeGitCommand({"reset", "--quiet", "--", "."}, &success);
   if (success) {
     emit statusChanged();
   }
@@ -4263,13 +4127,14 @@ QString GitIntegration::executeGitCommandWithEnv(
 
 QString
 GitIntegration::prepareRebaseHelpers(const QString &todoText,
-                                     const QStringList &messages) const {
+                                     const GitRebaseMessages &messages) const {
   const QString gitDir = gitDirPath();
   if (gitDir.isEmpty()) {
     return QString();
   }
 
   const QString dir = gitDir + "/lightpad-rebase";
+  QDir(dir).removeRecursively();
   QDir().mkpath(dir);
 
   const auto writeFile = [](const QString &path, const QString &content,
@@ -4291,15 +4156,8 @@ GitIntegration::prepareRebaseHelpers(const QString &todoText,
     return QString();
   }
 
-  QFile::remove(dir + "/counter");
-  const QStringList staleMessages =
-      QDir(dir).entryList({QStringLiteral("msg-[0-9]*")}, QDir::Files);
-  for (const QString &stale : staleMessages) {
-    QFile::remove(dir + QLatin1Char('/') + stale);
-  }
-  for (int i = 0; i < messages.size(); ++i) {
-    writeFile(dir + QStringLiteral("/msg-%1").arg(i + 1), messages.at(i),
-              false);
+  for (const auto &[hash, message] : messages) {
+    writeFile(dir + QStringLiteral("/msg-") + hash, message, false);
   }
 
   writeFile(dir + "/seq-editor.sh",
@@ -4307,15 +4165,21 @@ GitIntegration::prepareRebaseHelpers(const QString &todoText,
                 .arg(shellQuote(dir + "/todo")),
             true);
 
+  // Git also opens the editor for a commit whose conflicts were just resolved,
+  // so the message has to be looked up by the commit being replayed.
   writeFile(dir + "/msg-editor.sh",
             QStringLiteral("#!/bin/sh\n"
                            "d=%1\n"
-                           "n=`cat \"$d/counter\" 2>/dev/null || echo 0`\n"
-                           "n=`expr $n + 1`\n"
-                           "echo $n > \"$d/counter\"\n"
-                           "if [ -f \"$d/msg-$n\" ]; then\n"
-                           "  cat \"$d/msg-$n\" > \"$1\"\n"
-                           "fi\n"
+                           "read_done() { while read -r c h r; do"
+                           " cmd=$c; hash=$h; done; }\n"
+                           "read_done < \"$d/../rebase-merge/done\"\n"
+                           "case \"$cmd\" in reword|squash) ;;"
+                           " *) exit 0 ;; esac\n"
+                           "for f in \"$d\"/msg-*; do\n"
+                           "  case \"${f##*/msg-}\" in\n"
+                           "    \"$hash\"*) cat \"$f\" > \"$1\" ;;\n"
+                           "  esac\n"
+                           "done\n"
                            "exit 0\n")
                 .arg(shellQuote(dir)),
             true);
@@ -4598,19 +4462,7 @@ GitConflictIdentities GitIntegration::conflictIdentities() const {
 
 bool GitIntegration::resolveConflictWith(const QString &filePath,
                                          const QString &content) {
-  if (!m_isValid || filePath.isEmpty()) {
-    return false;
-  }
-
-  QFile file(QDir(m_repositoryPath).filePath(filePath));
-  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-    emit errorOccurred("Could not write " + filePath);
-    return false;
-  }
-  file.write(content.toUtf8());
-  file.close();
-
-  return markConflictResolved(filePath);
+  return writeWorkingFile(filePath, content) && markConflictResolved(filePath);
 }
 
 QList<GitCommitInfo> GitIntegration::getFileLogRange(const QString &filePath,
@@ -4914,26 +4766,9 @@ QSet<QString> GitIntegration::mergedBranchNames(const QString &baseRef) const {
 
 QMap<QString, QString> GitIntegration::branchWorktreePaths() const {
   QMap<QString, QString> paths;
-  if (!m_isValid) {
-    return paths;
-  }
-
-  bool success = false;
-  const QString output =
-      executeGitCommand({"worktree", "list", "--porcelain"}, &success);
-  if (!success) {
-    return paths;
-  }
-
-  QString path;
-  for (const QString &line : output.split('\n')) {
-    if (line.startsWith(QLatin1String("worktree "))) {
-      path = line.mid(9).trimmed();
-    } else if (line.startsWith(QLatin1String("branch "))) {
-      const QString ref = line.mid(7).trimmed();
-      if (ref.startsWith(QLatin1String("refs/heads/"))) {
-        paths.insert(ref.mid(11), path);
-      }
+  for (const GitWorktreeCard &card : parseWorktreeList(worktreeListRaw())) {
+    if (!card.branch.isEmpty()) {
+      paths.insert(card.branch, card.path);
     }
   }
   return paths;
@@ -5291,11 +5126,10 @@ void GitIntegration::startFingerprintCheck(bool announceChanges) {
         QStringList conflicts;
         const QByteArray fingerprint =
             repositoryFingerprint(repositoryPath, &conflicts);
-        if (!self) {
-          return;
-        }
+        // The repository browser can close while git is running. Resolve
+        // the weak pointer only on the UI thread, as with the history jobs.
         QMetaObject::invokeMethod(
-            self,
+            QCoreApplication::instance(),
             [self, generation, fingerprint, conflicts, announceChanges]() {
               if (self) {
                 self->applyFingerprint(generation, fingerprint, conflicts,

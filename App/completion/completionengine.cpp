@@ -1,14 +1,15 @@
 #include "completionengine.h"
-#include "../core/logging/logger.h"
 #include "../language/languagecatalog.h"
+#include <QPointer>
 #include <algorithm>
+#include <utility>
 
 CompletionEngine::CompletionEngine(QObject *parent)
     : QObject(parent), m_debounceTimer(new QTimer(this)),
       m_responseTimer(new QTimer(this)) {
   m_debounceTimer->setSingleShot(true);
   connect(m_debounceTimer, &QTimer::timeout, this,
-          &CompletionEngine::onDebounceTimeout);
+          &CompletionEngine::executeCompletionRequest);
 
   m_responseTimer->setSingleShot(true);
   connect(m_responseTimer, &QTimer::timeout, this,
@@ -21,57 +22,65 @@ void CompletionEngine::setLanguage(const QString &languageId) {
   m_languageId = LanguageCatalog::normalize(languageId);
 }
 
+QStringList
+CompletionEngine::triggerCharacters(const QString &languageId) const {
+  auto triggers = m_localProviders.allTriggerCharacters(languageId);
+  triggers.append(
+      CompletionProviderRegistry::instance().allTriggerCharacters(languageId));
+  triggers.removeDuplicates();
+  return triggers;
+}
+
 void CompletionEngine::requestCompletions(const CompletionContext &context) {
-
+  // Retire the previous request now, including while the debounce timer runs.
+  cancelPendingRequests();
   m_currentContext = context;
-
+  m_lastResults.clear();
   if (context.isAutoComplete && context.prefix.length() < m_minPrefixLength) {
-    cancelPendingRequests();
     emit completionsReady({});
-    return;
-  }
-
-  if (context.isAutoComplete) {
-
+  } else if (context.isAutoComplete) {
     m_debounceTimer->start(m_autoTriggerDelay);
   } else {
-
-    cancelPendingRequests();
     executeCompletionRequest();
   }
 }
 
 void CompletionEngine::executeCompletionRequest() {
   m_pendingItems.clear();
-  m_currentRequestId++;
-
   QString langId =
       m_currentContext.languageId.isEmpty()
           ? m_languageId
           : LanguageCatalog::normalize(m_currentContext.languageId);
-  if (langId.isEmpty()) {
+  if (langId.isEmpty())
     langId = m_currentContext.languageId.trimmed().toLower();
-  }
-  auto providers =
-      CompletionProviderRegistry::instance().providersForLanguage(langId);
 
+  auto providers = m_localProviders.providersForLanguage(langId);
+  const auto shared =
+      CompletionProviderRegistry::instance().providersForLanguage(langId);
+  for (const auto &provider : shared) {
+    if (!m_localProviders.getProvider(provider->id()))
+      providers.append(provider);
+  }
   if (providers.isEmpty()) {
-    Logger::instance().warning(
-        QString("No completion providers for language '%1'").arg(langId));
     emit completionsReady({});
     return;
   }
 
-  m_pendingProviders = providers.size();
+  // Register everyone before calling the first provider. Replies can be
+  // synchronous, and a provider can outlive the requesting window.
+  for (const auto &provider : providers)
+    m_pendingProviders.insert(provider->id(), provider);
   m_responseTimer->start(m_responseTimeout);
-
-  int requestId = m_currentRequestId;
-
-  for (auto &provider : providers) {
+  const int requestId = m_currentRequestId;
+  QPointer<CompletionEngine> engine(this);
+  for (const auto &provider : providers) {
+    if (!engine || requestId != m_currentRequestId)
+      return;
     provider->requestCompletions(
-        m_currentContext,
-        [this, requestId](const QList<CompletionItem> &items) {
-          collectProviderResults(requestId, items);
+        m_currentContext, [engine, requestId, id = provider->id()](
+                              const QList<CompletionItem> &items) {
+          if (engine)
+            engine->collectProviderResults(requestId, id, items);
         });
   }
 }
@@ -79,27 +88,19 @@ void CompletionEngine::executeCompletionRequest() {
 void CompletionEngine::cancelPendingRequests() {
   m_debounceTimer->stop();
   m_responseTimer->stop();
-  m_pendingProviders = 0;
-  m_currentRequestId++;
-
-  auto providers =
-      CompletionProviderRegistry::instance().providersForLanguage(m_languageId);
-  for (auto &provider : providers) {
+  ++m_currentRequestId;
+  const auto pending = std::exchange(m_pendingProviders, {});
+  for (const auto &provider : pending)
     provider->cancelPendingRequests();
-  }
 }
 
 void CompletionEngine::collectProviderResults(
-    int requestId, const QList<CompletionItem> &items) {
-
-  if (requestId != m_currentRequestId) {
+    int requestId, const QString &providerId,
+    const QList<CompletionItem> &items) {
+  if (requestId != m_currentRequestId || !m_pendingProviders.remove(providerId))
     return;
-  }
-
   m_pendingItems.append(items);
-  m_pendingProviders--;
-
-  if (m_pendingProviders <= 0) {
+  if (m_pendingProviders.isEmpty()) {
     m_responseTimer->stop();
     mergeAndSortResults();
     notifyResults();
@@ -107,11 +108,9 @@ void CompletionEngine::collectProviderResults(
 }
 
 void CompletionEngine::onResponseTimeout() {
-  if (m_pendingProviders <= 0) {
+  if (m_pendingProviders.isEmpty())
     return;
-  }
-
-  m_pendingProviders = 0;
+  cancelPendingRequests();
   mergeAndSortResults();
   notifyResults();
 }
@@ -153,10 +152,4 @@ CompletionEngine::filterResults(const QString &prefix) const {
   }
 
   return filtered;
-}
-
-void CompletionEngine::onDebounceTimeout() {
-
-  cancelPendingRequests();
-  executeCompletionRequest();
 }
