@@ -5,7 +5,6 @@
 #include <QApplication>
 #include <QBoxLayout>
 #include <QClipboard>
-#include <QCompleter>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
@@ -100,6 +99,7 @@
 #include "uistylehelper.h"
 
 #include "../build/cmakeproject.h"
+#include "../core/editor/documenttext.h"
 #include "../database/dbprojectdiscovery.h"
 #include "../diagnostics/compilerdiagnosticparser.h"
 #include "../filetree/filedirtreemodel.h"
@@ -158,8 +158,7 @@ inline const char *const kLaunchChainName = "lightpadLaunchChain";
 #endif
 
 namespace {
-QString statusBarTextButtonStyle() {
-  const ThemeColors &tc = ThemeEngine::instance().activeTheme().colors;
+QString statusBarTextButtonStyle(const QColor &color, const QColor &hover) {
   return QString("QToolButton {"
                  "  color: %1;"
                  "  padding: 0 8px;"
@@ -170,7 +169,12 @@ QString statusBarTextButtonStyle() {
                  "QToolButton:hover {"
                  "  color: %2;"
                  "}")
-      .arg(tc.textSecondary.name(), tc.textPrimary.name());
+      .arg(color.name(), hover.name());
+}
+
+QString statusBarTextButtonStyle() {
+  const ThemeColors &tc = ThemeEngine::instance().activeTheme().colors;
+  return statusBarTextButtonStyle(tc.textSecondary, tc.textPrimary);
 }
 
 struct ExternalTerminalLaunch {
@@ -244,31 +248,9 @@ QJsonObject settingsObject(const SettingsManager &settings,
   return value.isObject() ? value.toObject() : QJsonObject();
 }
 
-QString persistedThemeName(const ThemeDefinition &theme) {
-  return (theme.name == "Custom" || theme.name == "Active") ? QString()
-                                                            : theme.name;
-}
-
-QColor blendColor(const QColor &a, const QColor &b, qreal t) {
-  t = qBound(0.0, t, 1.0);
-  return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * t,
-                          a.greenF() + (b.greenF() - a.greenF()) * t,
-                          a.blueF() + (b.blueF() - a.blueF()) * t,
-                          a.alphaF() + (b.alphaF() - a.alphaF()) * t);
-}
-
 QColor glowShift(const QColor &base, const QColor &glow, qreal glowLevel,
                  qreal strength) {
-  return blendColor(base, glow, qBound(0.0, glowLevel * strength, 1.0));
-}
-
-QString normalizeEditorTextForSave(const QString &filePath,
-                                   const QString &languageId,
-                                   const QString &content, int tabWidth) {
-  if (LanguageCatalog::normalize(languageId) == "py") {
-    return FileManager::expandTabsToSpaces(content, tabWidth);
-  }
-  return FileManager::normalizeContentForSave(filePath, content, tabWidth);
+  return ColorContrast::mix(base, glow, qBound(0.0, glowLevel * strength, 1.0));
 }
 
 QTextCursor cursorAtLineColumn(QTextDocument *document, int line, int column) {

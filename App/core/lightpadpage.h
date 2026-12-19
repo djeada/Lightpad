@@ -12,7 +12,6 @@
 #include <QTreeView>
 #include <QWidget>
 
-class LightpadPage;
 class Minimap;
 class GitIntegration;
 class QLabel;
@@ -27,17 +26,17 @@ class LightpadPage : public QWidget {
   Q_OBJECT
 
 public:
-  LightpadPage(QWidget *parent = nullptr, bool treeViewHidden = true);
-  ~LightpadPage(){};
+  explicit LightpadPage(QWidget *parent = nullptr, QWidget *viewer = nullptr);
   QTreeView *getTreeView();
+  // Viewer pages have the same explorer as an editor, but no text buffer.
   TextArea *getTextArea();
+  bool isEmptyUntitledEditor() const;
   Minimap *getMinimap();
   void setTreeViewVisible(bool flag);
   void refreshTreeVisibility();
   void setMinimapVisible(bool flag);
   bool isMinimapVisible() const;
   void setModelRootIndex(QString path);
-  void setCustomContentWidget(QWidget *widget);
   void setMainWindow(MainWindow *window);
   void setSharedFileSystemModel(GitFileSystemModel *sharedModel);
   void setFilePath(QString path);
@@ -63,6 +62,7 @@ public:
   QString getTreeFilterText() const;
   void setTreeSearchOptions(const ProjectSearch::Options &options);
   void setExplorerWidth(int width);
+  int visibleExplorerWidth() const;
   void activateTreeIndex(const QModelIndex &index);
 
   void revealPath(const QString &path);
@@ -71,26 +71,25 @@ public:
   MainWindow *getMainWindow() const;
 
 private:
-  MainWindow *mainWindow;
-  QWidget *treeContainer;
-  QWidget *treeHeader;
-  QLabel *treeTitleLabel;
-  QLabel *treePathLabel;
+  MainWindow *mainWindow = nullptr;
+  QWidget *treeContainer = nullptr;
+  QWidget *treeHeader = nullptr;
+  QLabel *treeTitleLabel = nullptr;
+  QLabel *treePathLabel = nullptr;
 
   void updateTreePathLabel();
-  ExplorerSearchWidget *treeSearch;
-  QToolButton *treeSearchButton;
-  QToolButton *treeNewFileButton;
-  QToolButton *treeNewFolderButton;
-  QToolButton *treeMoreButton;
-  QTreeView *treeView;
-  QWidget *editorContainer;
+  ExplorerSearchWidget *treeSearch = nullptr;
+  QToolButton *treeSearchButton = nullptr;
+  QToolButton *treeNewFileButton = nullptr;
+  QToolButton *treeNewFolderButton = nullptr;
+  QToolButton *treeMoreButton = nullptr;
+  QTreeView *treeView = nullptr;
   QSplitter *m_explorerSplitter = nullptr;
-  TextArea *textArea;
-  Minimap *minimap;
-  GitFileSystemModel *model;
-  bool m_ownsModel;
-  GitIntegration *m_gitIntegration;
+  TextArea *textArea = nullptr;
+  Minimap *minimap = nullptr;
+  GitFileSystemModel *model = nullptr;
+  bool m_ownsModel = true;
+  GitIntegration *m_gitIntegration = nullptr;
   QString m_treeFilterText;
   bool m_treeWanted = false;
   QString filePath;

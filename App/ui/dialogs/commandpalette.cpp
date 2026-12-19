@@ -340,7 +340,3 @@ int CommandPalette::getRecentBonus(const QString &commandId) const {
 
   return (MAX_RECENT_COMMANDS - index) * 100;
 }
-
-void CommandPalette::applyTheme(const Theme &theme) {
-  StyledPopupDialog::applyTheme(theme);
-}

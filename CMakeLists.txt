@@ -15,6 +15,34 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Option to build tests
 option(BUILD_TESTS "Build the test suite" ON)
 
+option(ENABLE_PDF_SUPPORT "Enable PDF viewer support (requires Qt6Pdf)" ON)
+
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets Gui Network)
+find_package(Qt6 QUIET COMPONENTS WebEngineWidgets)
+if(ENABLE_PDF_SUPPORT)
+    find_package(Qt6 QUIET COMPONENTS Pdf PdfWidgets)
+endif()
+
+if(ENABLE_PDF_SUPPORT AND Qt6Pdf_FOUND AND Qt6PdfWidgets_FOUND)
+    set(HAVE_PDF_SUPPORT TRUE)
+    message(STATUS "PDF support: enabled")
+else()
+    set(HAVE_PDF_SUPPORT FALSE)
+    if(ENABLE_PDF_SUPPORT)
+        message(STATUS "PDF support: disabled (Qt6Pdf/Qt6PdfWidgets not found)")
+    else()
+        message(STATUS "PDF support: disabled (by option)")
+    endif()
+endif()
+
+if(Qt6WebEngineWidgets_FOUND)
+    set(HAVE_WEBENGINE TRUE)
+    message(STATUS "WebEngine support: enabled")
+else()
+    set(HAVE_WEBENGINE FALSE)
+    message(STATUS "WebEngine support: disabled (Qt6WebEngineWidgets not found)")
+endif()
+
 find_package(ZLIB REQUIRED)
 find_package(SQLite3 3.37 REQUIRED)
 

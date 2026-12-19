@@ -49,8 +49,8 @@ GitDiffDialog::GitDiffDialog(GitIntegration *git, const QString &targetId,
       m_findNextButton(nullptr), m_prevButton(nullptr), m_nextButton(nullptr),
       m_copyButton(nullptr), m_lines(), m_files(), m_changeBlocks(),
       m_currentChange(0), m_addedCount(0), m_deletedCount(0), m_totalAdded(0),
-      m_totalDeleted(0), m_currentSearchMatch(0), m_totalSearchMatches(0),
-      m_theme(theme) {
+      m_totalDeleted(0), m_currentSearchMatch(0), m_totalSearchMatches(0) {
+  m_theme = theme;
   setModal(true);
   setWindowTitle(tr("Diff Viewer"));
   setGitDescription(tr("Review file changes and compare versions."));

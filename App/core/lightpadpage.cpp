@@ -46,15 +46,7 @@ private:
 };
 } // namespace
 
-LightpadPage::LightpadPage(QWidget *parent, bool treeViewHidden)
-    : QWidget(parent), mainWindow(nullptr), treeContainer(nullptr),
-      treeHeader(nullptr), treeTitleLabel(nullptr), treePathLabel(nullptr),
-      treeSearch(nullptr), treeSearchButton(nullptr),
-      treeNewFileButton(nullptr), treeNewFolderButton(nullptr),
-      treeMoreButton(nullptr), treeView(nullptr), editorContainer(nullptr),
-      textArea(nullptr), minimap(nullptr), model(nullptr), m_ownsModel(true),
-      m_gitIntegration(nullptr), m_treeFilterText(""), filePath(""),
-      projectRootPath("") {
+LightpadPage::LightpadPage(QWidget *parent, QWidget *viewer) : QWidget(parent) {
 
   auto *layoutHor = new QHBoxLayout(this);
   layoutHor->setContentsMargins(0, 0, 0, 0);
@@ -84,9 +76,6 @@ LightpadPage::LightpadPage(QWidget *parent, bool treeViewHidden)
   treeSearchButton->setToolTip(tr("Search files and contents"));
   treeSearchButton->setAccessibleName(tr("Toggle explorer search"));
   treeSearchButton->setCheckable(true);
-  treeSearchButton->setIcon(
-      WorkspaceIcons::icon(WorkspaceIcons::Glyph::Search,
-                           palette().color(QPalette::ButtonText), 14));
   treeSearchButton->setIconSize(QSize(14, 14));
   treeHeaderLayout->addWidget(treeSearchButton);
 
@@ -94,7 +83,6 @@ LightpadPage::LightpadPage(QWidget *parent, bool treeViewHidden)
   treeNewFileButton->setObjectName("treeToolButton");
   treeNewFileButton->setToolTip(tr("New file (Ctrl+Alt+N)"));
   treeNewFileButton->setAccessibleName(tr("New file"));
-  treeNewFileButton->setIcon(style()->standardIcon(QStyle::SP_FileIcon));
   treeNewFileButton->setIconSize(QSize(14, 14));
   treeHeaderLayout->addWidget(treeNewFileButton);
 
@@ -102,8 +90,6 @@ LightpadPage::LightpadPage(QWidget *parent, bool treeViewHidden)
   treeNewFolderButton->setObjectName("treeToolButton");
   treeNewFolderButton->setToolTip(tr("New folder (Ctrl+Shift+N)"));
   treeNewFolderButton->setAccessibleName(tr("New folder"));
-  treeNewFolderButton->setIcon(
-      style()->standardIcon(QStyle::SP_FileDialogNewFolder));
   treeNewFolderButton->setIconSize(QSize(14, 14));
   treeHeaderLayout->addWidget(treeNewFolderButton);
 
@@ -132,28 +118,29 @@ LightpadPage::LightpadPage(QWidget *parent, bool treeViewHidden)
   treeView = new LightpadTreeView(this);
   treeView->setExpandsOnDoubleClick(false);
   treeView->setObjectName("fileTreeView");
-  textArea = new TextArea(this);
-  minimap = new Minimap(this);
-
-  minimap->setSourceEditor(textArea);
-
   treeLayout->addWidget(treeHeader);
   treeLayout->addWidget(treePathLabel);
   treeLayout->addWidget(treeSearch);
   treeLayout->addWidget(treeView, 1);
 
-  editorContainer = new QWidget(this);
-  auto *editorLayout = new QHBoxLayout(editorContainer);
-  editorLayout->setContentsMargins(0, 0, 0, 0);
-  editorLayout->setSpacing(0);
-  editorLayout->addWidget(textArea, 1);
-  editorLayout->addWidget(minimap);
+  QWidget *content = viewer;
+  if (!content) {
+    content = new QWidget(this);
+    auto *editorLayout = new QHBoxLayout(content);
+    editorLayout->setContentsMargins(0, 0, 0, 0);
+    editorLayout->setSpacing(0);
+    textArea = new TextArea(content);
+    minimap = new Minimap(content);
+    minimap->setSourceEditor(textArea);
+    editorLayout->addWidget(textArea, 1);
+    editorLayout->addWidget(minimap);
+  }
   auto *splitter = new QSplitter(Qt::Horizontal, this);
   m_explorerSplitter = splitter;
   splitter->setObjectName("explorerSplitter");
   splitter->setChildrenCollapsible(false);
   splitter->addWidget(treeContainer);
-  splitter->addWidget(editorContainer);
+  splitter->addWidget(content);
   splitter->setStretchFactor(0, 0);
   splitter->setStretchFactor(1, 1);
   splitter->setSizes({300, 900});
@@ -164,11 +151,7 @@ LightpadPage::LightpadPage(QWidget *parent, bool treeViewHidden)
     }
   });
 
-  if (treeViewHidden) {
-    treeContainer->hide();
-  }
-
-  setLayout(layoutHor);
+  treeContainer->hide();
 
   QObject::connect(
       treeView, &QAbstractItemView::doubleClicked, this,
@@ -278,6 +261,16 @@ QTreeView *LightpadPage::getTreeView() { return treeView; }
 
 TextArea *LightpadPage::getTextArea() { return textArea; }
 
+bool LightpadPage::isEmptyUntitledEditor() const {
+  // An empty file, a revision, and a document whose text was just cut are
+  // all occupied. Leave undo and redo history intact as well.
+  if (!filePath.isEmpty() || !textArea || textArea->isReadOnly())
+    return false;
+  const auto *doc = textArea->document();
+  return doc->isEmpty() && !textArea->changesUnsaved() &&
+         !doc->isUndoAvailable() && !doc->isRedoAvailable();
+}
+
 Minimap *LightpadPage::getMinimap() { return minimap; }
 
 void LightpadPage::setTreeViewVisible(bool flag) {
@@ -331,7 +324,15 @@ void LightpadPage::setExplorerWidth(int width) {
                             m_explorerSplitter->handleWidth())});
 }
 
+int LightpadPage::visibleExplorerWidth() const {
+  return treeContainer->isVisible()
+             ? treeContainer->width() + m_explorerSplitter->handleWidth()
+             : 0;
+}
+
 void LightpadPage::setModelRootIndex(QString path) {
+  if (!model)
+    return;
   treeView->setRootIndex(model->index(path));
   if (mainWindow) {
     auto *view = qobject_cast<LightpadTreeView *>(treeView);
@@ -401,51 +402,29 @@ void LightpadPage::activateTreeIndex(const QModelIndex &index) {
   treeView->setCurrentIndex(index);
 }
 
-void LightpadPage::setCustomContentWidget(QWidget *widget) {
-  if (!widget || !textArea)
-    return;
-
-  auto *layout = qobject_cast<QHBoxLayout *>(editorContainer->layout());
-  if (!layout)
-    return;
-
-  layout->replaceWidget(textArea, widget);
-  textArea->setVisible(false);
-  widget->setParent(editorContainer);
-  widget->setVisible(true);
-
-  if (minimap) {
-    minimap->setVisible(false);
-  }
-}
-
 void LightpadPage::setMainWindow(MainWindow *window) {
-
   mainWindow = window;
 
-  if (textArea) {
+  if (textArea)
     textArea->setMainWindow(mainWindow);
+  if (!mainWindow)
+    return;
+
+  if (textArea) {
+    textArea->loadSettings(mainWindow->getSettings());
     textArea->setFont(mainWindow->getFont());
     textArea->setTabWidth(mainWindow->getTabWidth());
-    textArea->setVimModeEnabled(mainWindow->getSettings().vimModeEnabled);
   }
 
-  if (mainWindow) {
-    auto *sharedModel = mainWindow->getFileTreeModel();
-    if (sharedModel) {
-      setSharedFileSystemModel(sharedModel);
-    } else {
-
-      updateModel();
-    }
-    auto *view = qobject_cast<LightpadTreeView *>(treeView);
-    if (view) {
-      mainWindow->registerTreeView(view);
-    }
-    setTreeSearchOptions(mainWindow->getTreeSearchOptions());
-    setExplorerWidth(mainWindow->getExplorerWidth());
-    applyTheme(ThemeEngine::instance().activeTheme());
-  }
+  if (auto *sharedModel = mainWindow->getFileTreeModel())
+    setSharedFileSystemModel(sharedModel);
+  else
+    updateModel();
+  if (auto *view = qobject_cast<LightpadTreeView *>(treeView))
+    mainWindow->registerTreeView(view);
+  setTreeSearchOptions(mainWindow->getTreeSearchOptions());
+  setExplorerWidth(mainWindow->getExplorerWidth());
+  applyTheme(ThemeEngine::instance().activeTheme());
 }
 
 void LightpadPage::setSharedFileSystemModel(GitFileSystemModel *sharedModel) {
@@ -652,6 +631,14 @@ void LightpadPage::applyTheme(const ThemeDefinition &theme) {
     const QString pressed =
         (c.btnGhostActive.isValid() ? c.btnGhostActive : c.btnGhostHover)
             .name();
+    using WorkspaceIcons::Glyph;
+    for (const auto &[button, glyph] :
+         {std::pair{treeSearchButton, Glyph::Search},
+          std::pair{treeNewFileButton, Glyph::NewFile},
+          std::pair{treeNewFolderButton, Glyph::NewFolder}}) {
+      if (button)
+        button->setIcon(WorkspaceIcons::icon(glyph, c.textPrimary, 14));
+    }
     treeContainer->setStyleSheet(
         QString("#treeContainer {"
                 "  background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, "
@@ -732,8 +719,6 @@ void LightpadPage::applyTheme(const ThemeDefinition &theme) {
   }
 
   treeSearch->applyTheme(theme);
-  treeSearchButton->setIcon(WorkspaceIcons::icon(WorkspaceIcons::Glyph::Search,
-                                                 theme.colors.textPrimary, 14));
   if (treeMoreButton && treeMoreButton->menu()) {
     treeMoreButton->menu()->setStyleSheet(
         UIStyleHelper::contextMenuStyle(theme));

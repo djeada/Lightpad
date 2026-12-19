@@ -27,6 +27,9 @@ struct GitRebaseEntry {
   QString autosquashFor;
 };
 
+// The commit being replayed, and the message it should get.
+using GitRebaseMessages = QList<QPair<QString, QString>>;
+
 class GitRebasePlan {
 public:
   void setEntries(const QList<GitRebaseEntry> &entries);
@@ -42,7 +45,7 @@ public:
 
   QString todoText() const;
 
-  QStringList pendingMessages() const;
+  GitRebaseMessages pendingMessages() const;
 
   QStringList validationProblems() const;
 

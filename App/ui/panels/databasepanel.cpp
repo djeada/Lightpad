@@ -2265,15 +2265,8 @@ void DatabasePanel::explainStatement() {
     setStatus(tr("Nothing to explain"));
     return;
   }
-  if (c->profile().engine == DbEngine::SqlServer) {
-    execute(c,
-            {QStringLiteral("SET SHOWPLAN_ALL ON"), stmt,
-             QStringLiteral("SET SHOWPLAN_ALL OFF")},
-            false, QString(), false, true);
-  } else {
-    execute(c, {DbCatalog::explainPrefix(c->profile().engine) + stmt}, true,
-            QString(), false, true);
-  }
+  execute(c, {DbCatalog::explainStatement(c->profile().engine, stmt)}, true,
+          QString(), false, true);
 }
 
 void DatabasePanel::runFromEditor(const QString &script, int caretOffset,
@@ -2317,15 +2310,8 @@ void DatabasePanel::runFromEditor(const QString &script, int caretOffset,
     if (statements.isEmpty()) {
       return;
     }
-    if (engine == DbEngine::SqlServer) {
-      execute(c,
-              {QStringLiteral("SET SHOWPLAN_ALL ON"), statements.first(),
-               QStringLiteral("SET SHOWPLAN_ALL OFF")},
-              false, QString(), false, true);
-    } else {
-      execute(c, {DbCatalog::explainPrefix(engine) + statements.first()}, true,
-              QString(), false, true);
-    }
+    execute(c, {DbCatalog::explainStatement(engine, statements.first())}, true,
+            QString(), false, true);
     return;
   }
   execute(c, statements, true);

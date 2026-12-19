@@ -87,9 +87,7 @@ QString sqlLiteral(const QVariant &v, DbEngine engine) {
   if (number.match(text).hasMatch() && text.size() < 16) {
     return text;
   }
-  QString escaped = text;
-  escaped.replace('\'', QLatin1String("''"));
-  return QLatin1Char('\'') + escaped + QLatin1Char('\'');
+  return DbCatalog::stringLiteral(engine, text);
 }
 
 static QString csvField(const QVariant &v, QChar sep) {

@@ -36,9 +36,11 @@ private slots:
 
   void testUtf8DecodeKeepsUtf8AndNoBom();
   void testUtf8BomIsRememberedAndWrittenBack();
+  void testLeadingByteOrderMarkInTextIsPreserved();
   void testInvalidUtf8FallsBackToLatin1RoundTrip();
   void testLatin1FallsBackToUtf8WhenTextIsNotRepresentable();
   void testCrlfIsDetectedAndRestoredOnEncode();
+  void testCarriageReturnLineEndingsRoundTrip();
   void testLfFileStaysLf();
   void testAtomicWriteReplacesContentAndKeepsPermissions();
   void testAtomicWriteFailsForMissingDirectory();
@@ -230,6 +232,16 @@ void TestFileOpenGuard::testUtf8BomIsRememberedAndWrittenBack() {
   QCOMPARE(encodeText(text, &format), bytes);
 }
 
+void TestFileOpenGuard::testLeadingByteOrderMarkInTextIsPreserved() {
+  const QByteArray bom("\xEF\xBB\xBF");
+  const QByteArray bytes = bom + bom + "text\n";
+  TextFormat format;
+  const QString text = decodeText(bytes, &format);
+  QVERIFY(format.hasBom);
+  QCOMPARE(text.toUtf8(), bom + "text\n");
+  QCOMPARE(encodeText(text, &format), bytes);
+}
+
 void TestFileOpenGuard::testInvalidUtf8FallsBackToLatin1RoundTrip() {
   const QByteArray bytes("caf\xE9 cr\xE8me\n");
   TextFormat format;
@@ -264,6 +276,15 @@ void TestFileOpenGuard::testCrlfIsDetectedAndRestoredOnEncode() {
   QCOMPARE(format.lineEnding, QStringLiteral("\r\n"));
   QCOMPARE(encodeText(text + "four\n", &format),
            QByteArray("one\r\ntwo\r\nthree\r\nfour\r\n"));
+}
+
+void TestFileOpenGuard::testCarriageReturnLineEndingsRoundTrip() {
+  const QByteArray bytes("one\rtwo\r");
+  TextFormat format;
+  const QString text = decodeText(bytes, &format);
+  QCOMPARE(text, QStringLiteral("one\ntwo\n"));
+  QCOMPARE(format.lineEnding, QStringLiteral("\r"));
+  QCOMPARE(encodeText(text, &format), bytes);
 }
 
 void TestFileOpenGuard::testLfFileStaysLf() {

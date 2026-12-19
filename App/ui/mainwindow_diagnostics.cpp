@@ -241,7 +241,8 @@ void MainWindow::updateLspStatusLabel(const QString &languageId,
   m_lspStatusLabel->setText(QString("%1 %2").arg(glyph, displayName));
   m_lspStatusLabel->setToolTip(tooltip);
   m_lspStatusLabel->setStyleSheet(
-      QString("QToolButton { %1 font-weight: normal; padding: 2px 8px; }"
+      QString("QToolButton { %1 font-weight: normal; padding: 0 8px; "
+              "min-height: 18px; max-height: 18px; }"
               "QToolButton:hover { border-color: %2; }")
           .arg(UIStyleHelper::badgeStyle(theme, tone),
                UIStyleHelper::toneColor(theme, tone).name()));
@@ -324,7 +325,7 @@ void MainWindow::retryLanguageServerForCurrentFile(
     notifyDiagnosticsFileClosed(filePath);
     const QString effectiveLanguage = effectiveLanguageIdForFile(filePath);
     m_languageFeatureManager->openDocument(filePath, effectiveLanguage,
-                                           textArea->toPlainText());
+                                           documentText(textArea->document()));
     updateLspStatusLabel(effectiveLanguage, "starting");
   } else {
     applyLanguageOverride(languageAssociation);
@@ -332,49 +333,25 @@ void MainWindow::retryLanguageServerForCurrentFile(
   }
 }
 
-static TextArea *textAreaForFile(const QList<LightpadTabWidget *> &tabWidgets,
-                                 const QString &filePath) {
-  const QString cleanPath = QDir::cleanPath(filePath);
-  for (LightpadTabWidget *tabWidget : tabWidgets) {
-    for (int i = 0; tabWidget && i < tabWidget->count(); ++i) {
-      if (QDir::cleanPath(tabWidget->getFilePath(i)) != cleanPath) {
-        continue;
-      }
-      LightpadPage *page = tabWidget->getPage(i);
-      if (page && page->getTextArea()) {
-        return page->getTextArea();
-      }
-    }
-  }
-  return nullptr;
-}
-
 void MainWindow::notifyDiagnosticsFileOpened(const QString &filePath) {
-  if (!m_languageFeatureManager || filePath.isEmpty()) {
+  if (!m_languageFeatureManager || filePath.isEmpty())
     return;
-  }
+  auto *area = findEditorTab(filePath).editor;
+  if (!area || area->isFilePreview())
+    return;
+  clearPendingDiagnosticsChange(filePath);
   if (m_languageFeatureManager->isExternalDocument(filePath)) {
-    if (auto *area = textAreaForFile(allTabWidgets(), filePath)) {
-      area->setDocumentUriOverride(
-          m_languageFeatureManager->documentUriForFile(filePath));
-      area->setReadOnly(true);
+    const auto uri = m_languageFeatureManager->documentUriForFile(filePath);
+    for (const auto &tab : editorTabs(filePath)) {
+      tab.editor->setDocumentUriOverride(uri);
+      tab.editor->setReadOnly(true);
     }
     m_documentVersions[filePath] = 1;
     return;
   }
 
-  QString text;
-  if (TextArea *textArea = textAreaForFile(allTabWidgets(), filePath)) {
-    textArea->setDocumentUriOverride({});
-    text = textArea->toPlainText();
-  } else {
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-      return;
-    }
-    text = QString::fromUtf8(file.readAll());
-  }
-
+  area->setDocumentUriOverride({});
+  const QString text = documentText(area->document());
   QString languageId = effectiveLanguageIdForFile(filePath);
   m_documentVersions[filePath] = 1;
   m_languageFeatureManager->setWorkspaceFolder(m_projectRootPath);
@@ -423,35 +400,26 @@ void MainWindow::notifyDiagnosticsFileChanged(const QString &filePath,
   timer->start(debounceMs);
 }
 
-void MainWindow::notifyDiagnosticsFileSaved(const QString &filePath) {
-  if (filePath.isEmpty()) {
+void MainWindow::notifyDiagnosticsFileSaved(const QString &filePath,
+                                            TextArea *editor) {
+  if (filePath.isEmpty())
     return;
-  }
+  if (!editor)
+    editor = findEditorTab(filePath).editor;
+  if (editor && editor->isFilePreview())
+    return;
 
-  {
-    QFileInfo fi(filePath);
-    if (MarkdownPreviewPanel::isMarkdownFile(fi.suffix()) &&
-        m_diagnosticsManager) {
-      TextArea *textArea = textAreaForFile(allTabWidgets(), filePath);
-      if (textArea) {
-        QList<LspDiagnostic> mdDiags =
-            MarkdownTools::lint(textArea->toPlainText(), filePath);
-        QString uri = DiagnosticUtils::filePathToUri(filePath);
-        m_diagnosticsManager->upsertDiagnostics(uri, mdDiags, "markdown-lint");
-      }
-    }
-  }
-
-  {
-    QFileInfo fi(filePath);
-    if (LatexTools::isLatexFile(fi.suffix()) && m_diagnosticsManager) {
-      TextArea *textArea = textAreaForFile(allTabWidgets(), filePath);
-      if (textArea) {
-        QList<LspDiagnostic> texDiags =
-            LatexTools::lint(textArea->toPlainText(), filePath);
-        QString uri = DiagnosticUtils::filePathToUri(filePath);
-        m_diagnosticsManager->upsertDiagnostics(uri, texDiags, "latex-lint");
-      }
+  if (editor && m_diagnosticsManager) {
+    const QString suffix = QFileInfo(filePath).suffix();
+    const QString uri = DiagnosticUtils::filePathToUri(filePath);
+    if (MarkdownPreviewPanel::isMarkdownFile(suffix)) {
+      m_diagnosticsManager->upsertDiagnostics(
+          uri, MarkdownTools::lint(documentText(editor->document()), filePath),
+          "markdown-lint");
+    } else if (LatexTools::isLatexFile(suffix)) {
+      m_diagnosticsManager->upsertDiagnostics(
+          uri, LatexTools::lint(documentText(editor->document()), filePath),
+          "latex-lint");
     }
   }
 
@@ -528,20 +496,9 @@ void MainWindow::onDiagnosticsChanged(const QString &uri) {
     problemsPanel->setDiagnostics(uri, diagnostics);
   }
 
-  for (LightpadTabWidget *tabWidget : allTabWidgets()) {
-    if (!tabWidget) {
-      continue;
-    }
-    for (int i = 0; i < tabWidget->count(); ++i) {
-      if (tabWidget->getFilePath(i) != filePath) {
-        continue;
-      }
-      LightpadPage *page = tabWidget->getPage(i);
-      if (!page || !page->getTextArea()) {
-        continue;
-      }
-      page->getTextArea()->setDiagnostics(diagnostics);
-    }
+  for (const auto &tab : editorTabs(filePath)) {
+    if (!tab.editor->isFilePreview())
+      tab.editor->setDiagnostics(diagnostics);
   }
 
   refreshProblemsStatusForCurrentFile();
@@ -693,16 +650,28 @@ void MainWindow::updateProblemsStatusLabel(int errors, int warnings,
 }
 
 void MainWindow::restyleStatusBarItems() {
-  if (m_pythonEnvLabel)
-    m_pythonEnvLabel->setStyleSheet(statusBarTextButtonStyle());
+  updatePythonEnvironmentLabel();
   if (vimStatusLabel)
     updateVimStatusLabel(vimStatusLabel->text());
+  restyleTestStatusLabel();
   refreshProblemsStatusForCurrentFile();
   updateDatabaseStatusChip();
   if (m_lspStatusLabel && m_lspStatusLabel->isVisible() &&
       !m_lspStatusState.isEmpty()) {
     updateLspStatusLabel(m_lspStatusLanguageId, m_lspStatusState);
   }
+}
+
+void MainWindow::restyleTestStatusLabel() {
+  if (!m_testStatusLabel) {
+    return;
+  }
+  const Theme theme = getTheme();
+  const QColor color = m_testStatusLabel->property("failed").toBool()
+                           ? theme.errorColor
+                           : theme.successColor;
+  m_testStatusLabel->setStyleSheet(
+      QString("QLabel { color: %1; font-weight: bold; }").arg(color.name()));
 }
 
 void MainWindow::refreshProblemsStatusForCurrentFile() {
@@ -716,11 +685,8 @@ void MainWindow::refreshProblemsStatusForCurrentFile() {
     if (tw && tw->currentIndex() >= 0) {
       QString filePath = tw->getFilePath(tw->currentIndex());
       if (!filePath.isEmpty()) {
-        QString uri = filePath;
-        if (!uri.startsWith("file://"))
-          uri = "file://" + uri;
-        QList<LspDiagnostic> diags =
-            m_diagnosticsManager->diagnosticsForUri(uri);
+        const QList<LspDiagnostic> diags =
+            m_diagnosticsManager->diagnosticsForFile(filePath);
         for (const auto &d : diags) {
           if (d.severity == LspDiagnosticSeverity::Error)
             ++errors;
@@ -802,6 +768,13 @@ void MainWindow::setFont(QFont newFont) {
   sm.setValue("fontItalic", newFont.italic());
   sm.saveSettings();
   settings.saveSettings(textAreaSettingsPath());
+}
+
+void MainWindow::setAutoIndent(bool flag) {
+  updateAllTextAreas(&TextArea::setAutoIdent, flag);
+  settings.autoIndent = flag;
+  SettingsManager::instance().setValue("autoIndent", flag);
+  saveSettings();
 }
 
 void MainWindow::showLineNumbers(bool flag) {

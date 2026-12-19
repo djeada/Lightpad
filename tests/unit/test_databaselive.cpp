@@ -1,5 +1,4 @@
-
-
+#include "database/dbcatalog.h"
 #include "database/dbconnection.h"
 
 #include <QEventLoop>
@@ -17,70 +16,31 @@ struct RunOutcome {
   bool finished = false;
 };
 
-RunOutcome waitFor(DbConnection &conn, quint64 id, int timeoutMs = 30000) {
-  RunOutcome out;
-  QEventLoop loop;
-  QTimer timeout;
-  timeout.setSingleShot(true);
-  QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-  auto c1 =
-      QObject::connect(&conn, &DbConnection::statementFinished, &loop,
-                       [&](quint64 rid, int index, const DbStatementResult &r) {
-                         if (rid != id) {
-                           return;
-                         }
-                         if (out.results.size() <= index) {
-                           out.results.resize(index + 1);
-                         }
-                         out.results[index] = r;
-                       });
-  auto c2 = QObject::connect(&conn, &DbConnection::requestFinished, &loop,
-                             [&](quint64 rid, bool cancelled) {
-                               if (rid == id) {
-                                 out.cancelled = cancelled;
-                                 out.finished = true;
-                                 loop.quit();
-                               }
-                             });
-  timeout.start(timeoutMs);
-  loop.exec();
-  QObject::disconnect(c1);
-  QObject::disconnect(c2);
-  return out;
-}
-
 RunOutcome run(DbConnection &conn, const QStringList &sql, bool stop = true) {
 
   RunOutcome out;
   QEventLoop loop;
-  quint64 id = 0;
-  bool done = false;
-  auto c1 =
-      QObject::connect(&conn, &DbConnection::statementFinished, &loop,
-                       [&](quint64, int index, const DbStatementResult &r) {
-                         if (out.results.size() <= index) {
-                           out.results.resize(index + 1);
-                         }
-                         out.results[index] = r;
-                       });
-  auto c2 = QObject::connect(&conn, &DbConnection::requestFinished, &loop,
-                             [&](quint64, bool cancelled) {
-                               out.cancelled = cancelled;
-                               out.finished = true;
-                               done = true;
-                               loop.quit();
-                             });
+  QObject::connect(&conn, &DbConnection::statementFinished, &loop,
+                   [&](quint64, int index, const DbStatementResult &r) {
+                     if (out.results.size() <= index) {
+                       out.results.resize(index + 1);
+                     }
+                     out.results[index] = r;
+                   });
+  QObject::connect(&conn, &DbConnection::requestFinished, &loop,
+                   [&](quint64, bool cancelled) {
+                     out.cancelled = cancelled;
+                     out.finished = true;
+                     loop.quit();
+                   });
   QTimer timeout;
   timeout.setSingleShot(true);
   QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
   timeout.start(30000);
-  id = conn.execute(sql, stop);
-  Q_UNUSED(id)
-  if (!done) {
+  conn.execute(sql, stop);
+  if (!out.finished) {
     loop.exec();
   }
-  QObject::disconnect(c1);
-  QObject::disconnect(c2);
   return out;
 }
 
@@ -146,7 +106,6 @@ class TestDatabaseLive : public QObject {
   Q_OBJECT
 
 private slots:
-  void initTestCase();
   void sqliteFullWorkflow();
   void sqliteErrorsDoNotStopWhenAsked();
   void sqliteReadOnlyProfileRefusesWrites();
@@ -173,10 +132,7 @@ private:
   void engineWorkflow(DbEngine engine, const EnvTarget &target,
                       const QString &database, const QString &tableSuffix);
   QTemporaryDir m_dir;
-  bool m_sqliteAvailable = false;
 };
-
-void TestDatabaseLive::initTestCase() { m_sqliteAvailable = true; }
 
 static DbConnectionProfile sqliteProfile(const QString &path,
                                          bool readOnly = false) {
@@ -198,9 +154,6 @@ static QString makeSqliteFile(QTemporaryDir &dir, const QString &name) {
 }
 
 void TestDatabaseLive::sqliteFullWorkflow() {
-  if (!m_sqliteAvailable) {
-    QSKIP("Qt SQLite driver not installed");
-  }
   DbConnection conn(sqliteProfile(makeSqliteFile(m_dir, "a.db")));
   QString err;
   QVERIFY2(connectAndWait(conn, "", &err), qPrintable(err));
@@ -233,9 +186,6 @@ void TestDatabaseLive::sqliteFullWorkflow() {
 }
 
 void TestDatabaseLive::sqliteErrorsDoNotStopWhenAsked() {
-  if (!m_sqliteAvailable) {
-    QSKIP("Qt SQLite driver not installed");
-  }
   DbConnection conn(sqliteProfile(makeSqliteFile(m_dir, "b.db")));
   QVERIFY(connectAndWait(conn, ""));
   auto out = run(conn, {"SELECT * FROM missing", "SELECT 1 AS one"}, true);
@@ -250,9 +200,6 @@ void TestDatabaseLive::sqliteErrorsDoNotStopWhenAsked() {
 }
 
 void TestDatabaseLive::sqliteReadOnlyProfileRefusesWrites() {
-  if (!m_sqliteAvailable) {
-    QSKIP("Qt SQLite driver not installed");
-  }
   const QString path = makeSqliteFile(m_dir, "ro.db");
   {
     DbConnection setup(sqliteProfile(path));
@@ -270,9 +217,6 @@ void TestDatabaseLive::sqliteReadOnlyProfileRefusesWrites() {
 }
 
 void TestDatabaseLive::sqliteMissingFileFailsToOpen() {
-  if (!m_sqliteAvailable) {
-    QSKIP("Qt SQLite driver not installed");
-  }
   DbConnection conn(sqliteProfile(m_dir.filePath("does-not-exist.db")));
   QString err;
   QVERIFY(!connectAndWait(conn, "", &err));
@@ -290,9 +234,6 @@ void TestDatabaseLive::sqliteMissingFileFailsToOpen() {
 }
 
 void TestDatabaseLive::sqliteRowLimit() {
-  if (!m_sqliteAvailable) {
-    QSKIP("Qt SQLite driver not installed");
-  }
   DbConnection conn(sqliteProfile(makeSqliteFile(m_dir, "big.db")));
   conn.setMaxRows(50);
   QVERIFY(connectAndWait(conn, ""));
@@ -445,9 +386,6 @@ void TestDatabaseLive::sqliteLimitedReturningStillWritesAllRows() {
 }
 
 void TestDatabaseLive::sqliteSchemaAndDisconnect() {
-  if (!m_sqliteAvailable) {
-    QSKIP("Qt SQLite driver not installed");
-  }
   DbConnection conn(sqliteProfile(makeSqliteFile(m_dir, "c.db")));
   QVERIFY(connectAndWait(conn, ""));
   run(conn, {"CREATE TABLE a (x INT)", "CREATE VIEW v AS SELECT x FROM a"});
@@ -486,9 +424,6 @@ static void disconnectInsideHandler(DbConnection &conn, const QString &sql) {
 }
 
 void TestDatabaseLive::sqliteDisconnectInsideResultHandler() {
-  if (!m_sqliteAvailable) {
-    QSKIP("Qt SQLite driver not installed");
-  }
   DbConnection conn(sqliteProfile(makeSqliteFile(m_dir, "d.db")));
   QVERIFY(connectAndWait(conn, ""));
   disconnectInsideHandler(conn, "SELECT 1");
@@ -759,6 +694,26 @@ void TestDatabaseLive::engineWorkflow(DbEngine engine, const EnvTarget &target,
   QVERIFY2(out.finished, "no reply after cancel");
   QVERIFY2(out.results.value(0).ok, qPrintable(out.results.value(0).error));
   QCOMPARE(cell(out.results[0], 0, 0).toInt(), 42);
+
+  // A trailing comment must not hide the end of the statement, and a plan must
+  // leave the session usable.
+  out = run(conn, {"SELECT 6 AS six -- note"});
+  QVERIFY2(out.finished, "a trailing comment swallowed the end marker");
+  QCOMPARE(cell(out.results.value(0), 0, 0).toInt(), 6);
+  out = run(conn, {DbCatalog::explainStatement(engine, "SELECT * FROM " + q),
+                   "SELECT 7 AS seven"});
+  QVERIFY2(out.finished, "no reply to the plan");
+  QCOMPARE(out.results.size(), 2);
+  QVERIFY2(out.results[0].ok, qPrintable(out.results[0].error));
+  QVERIFY(out.results[0].hasRows());
+  QCOMPARE(cell(out.results[1], 0, 0).toInt(), 7);
+  if (engine == DbEngine::PostgreSql) {
+    out = run(conn, {"\\nonsense", "\\connect lp_no_such_database"}, false);
+    QVERIFY(!out.results.value(0, {}).ok);
+    QVERIFY(!out.results.value(1, {}).ok);
+    conn.disconnectFromServer();
+    QVERIFY(connectAndWait(conn, target.password));
+  }
 
   run(conn, {"DROP TABLE " + q});
   disconnectInsideHandler(conn, "SELECT 1");

@@ -4,6 +4,7 @@
 #include <QColor>
 #include <QList>
 #include <QTextCursor>
+#include <QTextDocument>
 #include <functional>
 
 class QPlainTextEdit;
@@ -44,7 +45,12 @@ private:
 
   QPlainTextEdit *m_editor;
   QList<QTextCursor> m_extraCursors;
+  // The selection, or the word under the caret, which becomes selected.
+  QString selectSearchWord();
+  void moveMainCursor(const QTextCursor &cursor);
+
   QString m_lastSelectedWord;
+  QTextDocument::FindFlags m_findFlags = QTextDocument::FindCaseSensitively;
 };
 
 #endif

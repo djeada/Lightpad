@@ -822,8 +822,6 @@ void TestGitWorkbenchDialog::testBranchInspectorRenameButton() {
   GitWorkbenchDialog dialog(m_git, m_theme);
   dialog.loadRepository();
 
-  auto *renameBtn = dialog.findChild<QPushButton *>("inspActionBtn");
-
   auto buttons = dialog.findChildren<QPushButton *>();
   bool found = false;
   for (auto *btn : buttons) {

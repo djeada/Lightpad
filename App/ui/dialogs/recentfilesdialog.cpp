@@ -234,7 +234,3 @@ void RecentFilesDialog::selectPrevious() {
     m_resultsList->setCurrentRow(current - 1);
   }
 }
-
-void RecentFilesDialog::applyTheme(const Theme &theme) {
-  StyledPopupDialog::applyTheme(theme);
-}

@@ -1,5 +1,6 @@
 #include "findreplacepanel.h"
 #include "../../core/async/asyncworker.h"
+#include "../../core/editor/documenttext.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -569,8 +570,12 @@ SearchReplace::Request FindReplacePanel::request() const {
   for (const auto &doc : documents()) {
     if (!doc.editor)
       continue;
-    value.buffers.append(
-        {doc.key, doc.path, doc.label, doc.editor->toPlainText(), {}, true});
+    value.buffers.append({doc.key,
+                          doc.path,
+                          doc.label,
+                          documentText(doc.editor->document()),
+                          {},
+                          true});
   }
   return value;
 }
@@ -588,8 +593,8 @@ void FindReplacePanel::watchDocuments() {
       m_generations.insert(document, 0);
     m_documentConnections.append(
         connect(document, &QTextDocument::contentsChanged, this,
-                [this, document, previous = document->toPlainText()]() mutable {
-                  const QString current = document->toPlainText();
+                [this, document, previous = documentText(document)]() mutable {
+                  const QString current = documentText(document);
                   if (current == previous)
                     return;
                   previous = current;
@@ -1081,7 +1086,7 @@ void FindReplacePanel::navigateTo(int index, bool focusEditor) {
     return;
   }
   if (target) {
-    if (target->toPlainText() != file.source.content) {
+    if (documentText(target->document()) != file.source.content) {
       m_navigating = false;
       invalidate();
       updateStatus(tr("The file changed. Refreshing results…"));
@@ -1273,7 +1278,7 @@ void FindReplacePanel::replaceOne() {
     return;
   }
   if (m_editor->isReadOnly() ||
-      m_editor->toPlainText() != file.source.content) {
+      documentText(m_editor->document()) != file.source.content) {
     invalidate();
     updateStatus(
         tr("The editor changed or is read-only. Refresh before replacing."));
@@ -1294,7 +1299,7 @@ void FindReplacePanel::replaceOne() {
         seen.contains(doc.editor->document()))
       continue;
     if (doc.editor->isReadOnly() ||
-        doc.editor->toPlainText() != file.source.content) {
+        documentText(doc.editor->document()) != file.source.content) {
       updateStatus(tr(
           "Open editors disagree or are read-only. Refresh before replacing."));
       return;
@@ -1328,7 +1333,7 @@ void FindReplacePanel::applyReplacements() {
         continue;
       found = true;
       if (doc.editor->isReadOnly() ||
-          doc.editor->toPlainText() != change.source.content) {
+          documentText(doc.editor->document()) != change.source.content) {
         invalidate();
         updateStatus(tr("An open editor changed or is read-only. Preview the "
                         "replacements again."));
@@ -1360,7 +1365,7 @@ bool FindReplacePanel::validateBuffers(const Batch &batch, bool undo,
   const auto open = documents();
   for (const auto &buffer : batch.buffers) {
     if (!buffer.document ||
-        buffer.document->toPlainText() !=
+        documentText(buffer.document) !=
             (undo ? buffer.after : buffer.before) ||
         (undo &&
          (m_generations.value(buffer.document, -1) != buffer.generation ||
@@ -1400,8 +1405,8 @@ bool FindReplacePanel::validateBuffers(const Batch &batch, bool undo,
       if (other.startsWith(QChar(0xfeff)))
         other.remove(0, 1);
       if (doc.editor->document()->isModified() ||
-          (doc.editor->toPlainText() != content &&
-           doc.editor->toPlainText() != other)) {
+          (documentText(doc.editor->document()) != content &&
+           documentText(doc.editor->document()) != other)) {
         *error =
             tr("An editor for %1 changed while the batch was being prepared.")
                 .arg(disk.path);

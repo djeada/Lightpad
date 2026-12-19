@@ -1,5 +1,6 @@
 #include "csvviewer.h"
 #include "../../theme/colorcontrast.h"
+#include "../widgets/flowlayout.h"
 
 #include <QCheckBox>
 #include <QClipboard>
@@ -29,6 +30,7 @@ constexpr int kMaxRows = 1000000;
 constexpr int kWidthSampleRows = 200;
 constexpr int kWidthSampleChars = 80;
 constexpr int kMinColumnWidth = 64;
+constexpr int kCellPadding = 32;
 constexpr int kMaxColumnWidth = 420;
 constexpr int kLongCellChars = 100;
 constexpr int kWrapRowLimit = 20000;
@@ -38,10 +40,9 @@ constexpr int kFilterDelayMs = 150;
 constexpr int kRewrapDelayMs = 100;
 
 QString quoteForTsv(const QString &text) {
-  const bool needsQuotes = text.contains(QLatin1Char('\t')) ||
-                           text.contains(QLatin1Char('\n')) ||
-                           text.contains(QLatin1Char('\r')) ||
-                           text.contains(QLatin1Char('"'));
+  const bool needsQuotes =
+      text.contains(QLatin1Char('\t')) || text.contains(QLatin1Char('\n')) ||
+      text.contains(QLatin1Char('\r')) || text.contains(QLatin1Char('"'));
   if (!needsQuotes) {
     return text;
   }
@@ -68,33 +69,40 @@ void CsvViewer::setupUi() {
 
   m_bar = new QWidget(this);
   m_bar->setObjectName(QStringLiteral("csvBar"));
-  auto *barLayout = new QHBoxLayout(m_bar);
+  // The viewer can share a split with an editor and its project explorer.
+  // Wrap the controls instead of imposing a full toolbar's minimum width.
+  auto *barLayout = new FlowLayout(m_bar, 0, 12, 6);
   barLayout->setContentsMargins(10, 6, 10, 6);
-  barLayout->setSpacing(12);
 
   m_headerCheck = new QCheckBox(tr("First row is header"), m_bar);
   m_headerCheck->setToolTip(
       tr("Use the first record as column names instead of data"));
   barLayout->addWidget(m_headerCheck);
 
-  auto *delimiterLabel = new QLabel(tr("Delimiter"), m_bar);
+  auto *delimiter = new QWidget(m_bar);
+  auto *delimiterLayout = new QHBoxLayout(delimiter);
+  delimiterLayout->setContentsMargins(0, 0, 0, 0);
+  delimiterLayout->setSpacing(6);
+  auto *delimiterLabel = new QLabel(tr("Delimiter"), delimiter);
   delimiterLabel->setObjectName(QStringLiteral("csvMuted"));
-  barLayout->addWidget(delimiterLabel);
-  m_delimiterCombo = new QComboBox(m_bar);
+  delimiterLayout->addWidget(delimiterLabel);
+  m_delimiterCombo = new QComboBox(delimiter);
+  delimiterLabel->setBuddy(m_delimiterCombo);
   m_delimiterCombo->setObjectName(QStringLiteral("csvDelimiter"));
   m_delimiterCombo->addItem(tr("Auto-detect"), QString());
   m_delimiterCombo->addItem(tr("Comma"), QStringLiteral(","));
   m_delimiterCombo->addItem(tr("Semicolon"), QStringLiteral(";"));
   m_delimiterCombo->addItem(tr("Tab"), QStringLiteral("\t"));
   m_delimiterCombo->addItem(tr("Pipe"), QStringLiteral("|"));
-  barLayout->addWidget(m_delimiterCombo);
+  delimiterLayout->addWidget(m_delimiterCombo);
+  barLayout->addWidget(delimiter);
 
   m_filterEdit = new QLineEdit(m_bar);
   m_filterEdit->setObjectName(QStringLiteral("csvFilter"));
   m_filterEdit->setPlaceholderText(tr("Filter rows (any column)"));
   m_filterEdit->setClearButtonEnabled(true);
   m_filterEdit->setMinimumWidth(200);
-  barLayout->addWidget(m_filterEdit, 1);
+  barLayout->addWidget(m_filterEdit);
 
   m_wrapCheck = new QCheckBox(tr("Wrap text"), m_bar);
   m_wrapCheck->setToolTip(
@@ -131,7 +139,7 @@ void CsvViewer::setupUi() {
   m_table->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
   m_table->horizontalHeader()->setHighlightSections(false);
   m_table->horizontalHeader()->setSectionsMovable(true);
-  m_table->horizontalHeader()->setStretchLastSection(true);
+  m_table->horizontalHeader()->setStretchLastSection(false);
   m_table->horizontalHeader()->setSortIndicatorClearable(true);
   m_table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft |
                                                    Qt::AlignVCenter);
@@ -159,6 +167,8 @@ void CsvViewer::setupUi() {
   footerLayout->setContentsMargins(10, 4, 10, 4);
   m_infoLabel = new QLabel(m_footer);
   m_infoLabel->setObjectName(QStringLiteral("csvMuted"));
+  m_infoLabel->setTextFormat(Qt::PlainText);
+  m_infoLabel->setWordWrap(true);
   m_infoLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
   footerLayout->addWidget(m_infoLabel, 1);
   layout->addWidget(m_footer);
@@ -210,8 +220,8 @@ void CsvViewer::applyStyle() {
   const QColor alt = ColorContrast::mix(base, text, 0.035);
   const QColor border = ColorContrast::mix(base, text, 0.18);
   const QColor grid = ColorContrast::mix(base, text, 0.08);
-  const QColor muted = ColorContrast::ensure(
-      ColorContrast::mix(text, base, 0.38), bar, 3.0);
+  const QColor muted =
+      ColorContrast::ensure(ColorContrast::mix(text, base, 0.38), bar, 3.0);
   const QColor selectionText =
       ColorContrast::ensure(pal.color(QPalette::HighlightedText), accent);
 
@@ -219,7 +229,9 @@ void CsvViewer::applyStyle() {
       QStringLiteral(
           "QWidget#csvBar { background: %1; border-bottom: 1px solid %2; }"
           "QWidget#csvFooter { background: %1; border-top: 1px solid %2; }"
-          "QLabel#csvMuted { color: %3; }"
+          "QLabel#csvMuted { color: %3; background: transparent; padding: 0 "
+          "4px; "
+          "}"
           "QCheckBox { color: %4; spacing: 6px; }"
           "QLineEdit#csvFilter, QComboBox#csvDelimiter { background: %5; "
           "color: %4; border: 1px solid %2; border-radius: 4px; padding: 3px "
@@ -257,6 +269,14 @@ void CsvViewer::changeEvent(QEvent *event) {
     applyStyle();
     updateDetails();
   }
+}
+
+void CsvViewer::showEvent(QShowEvent *event) {
+  if (m_refitOnShow) {
+    m_refitOnShow = false;
+    fitColumns();
+  }
+  QWidget::showEvent(event);
 }
 
 bool CsvViewer::loadFile(const QString &filePath, qint64 maxBytes) {
@@ -326,13 +346,14 @@ void CsvViewer::reload() {
 
 void CsvViewer::fitColumns() {
   const QFontMetrics metrics = m_table->fontMetrics();
+  const QFontMetrics headerMetrics = m_table->horizontalHeader()->fontMetrics();
   const int sample = qMin(m_model->rowCount(), kWidthSampleRows);
   for (int c = 0; c < m_model->columnCount(); ++c) {
-    int width = metrics.horizontalAdvance(m_model->columnName(c)) + 44;
+    int width = headerMetrics.horizontalAdvance(m_model->columnName(c)) + 44;
     for (int r = 0; r < sample; ++r) {
       width = qMax(width, metrics.horizontalAdvance(
                               m_model->cell(r, c).left(kWidthSampleChars)) +
-                              24);
+                              kCellPadding);
     }
     m_table->setColumnWidth(c, qBound(kMinColumnWidth, width, kMaxColumnWidth));
   }
@@ -374,14 +395,13 @@ void CsvViewer::updateInfo() {
   const int shown = m_proxy->rowCount();
   QStringList parts;
   parts << QFileInfo(m_filePath).fileName();
-  parts << (shown == total ? tr("%1 rows").arg(locale.toString(total))
-                           : tr("%1 of %2 rows")
-                                 .arg(locale.toString(shown),
-                                      locale.toString(total)));
+  parts << (shown == total
+                ? tr("%1 rows").arg(locale.toString(total))
+                : tr("%1 of %2 rows")
+                      .arg(locale.toString(shown), locale.toString(total)));
   parts << tr("%1 columns").arg(m_model->columnCount());
   parts << tr("delimiter: %1").arg(Csv::delimiterName(m_delimiter));
-  parts << (m_utf8 ? QStringLiteral("UTF-8")
-                   : tr("Latin-1 (not valid UTF-8)"));
+  parts << (m_utf8 ? QStringLiteral("UTF-8") : tr("Latin-1 (not valid UTF-8)"));
   parts << locale.formattedDataSize(m_fileSize);
   if (m_previewCut) {
     parts << tr("preview: the file continues past what is shown");
@@ -397,10 +417,9 @@ void CsvViewer::updateDetails() {
     return;
   }
   const QPalette pal = palette();
-  const QString muted =
-      ColorContrast::mix(pal.color(QPalette::Text), pal.color(QPalette::Base),
-                         0.38)
-          .name();
+  const QString muted = ColorContrast::mix(pal.color(QPalette::Text),
+                                           pal.color(QPalette::Base), 0.38)
+                            .name();
   const QModelIndex current = m_table->currentIndex();
   if (!current.isValid()) {
     m_details->setHtml(QStringLiteral("<p style='color:%1'>%2</p>")
@@ -408,17 +427,19 @@ void CsvViewer::updateDetails() {
     return;
   }
   const int row = m_proxy->mapToSource(current).row();
-  QString html = QStringLiteral("<p style='color:%1'>%2</p>")
-                     .arg(muted, tr("Row %1 of %2")
-                                     .arg(QLocale().toString(row + 1),
-                                          QLocale().toString(
-                                              m_model->rowCount())));
+  QString html =
+      QStringLiteral("<p style='color:%1'>%2</p>")
+          .arg(muted, tr("Row %1 of %2")
+                          .arg(QLocale().toString(row + 1),
+                               QLocale().toString(m_model->rowCount())));
   for (int c = 0; c < m_model->columnCount(); ++c) {
-    QString value = m_model->cell(row, c).left(kDetailsMaxChars).toHtmlEscaped();
+    QString value =
+        m_model->cell(row, c).left(kDetailsMaxChars).toHtmlEscaped();
     value.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
-    html += QStringLiteral("<p style='margin:0 0 14px 0'><span style='color:%1; "
-                           "font-weight:600'>%2</span><br>%3</p>")
-                .arg(muted, m_model->columnName(c).toHtmlEscaped(), value);
+    html +=
+        QStringLiteral("<p style='margin:0 0 14px 0'><span style='color:%1; "
+                       "font-weight:600'>%2</span><br>%3</p>")
+            .arg(muted, m_model->columnName(c).toHtmlEscaped(), value);
   }
   m_details->setHtml(html);
 }
@@ -426,9 +447,7 @@ void CsvViewer::updateDetails() {
 int CsvViewer::dataRowCount() const { return m_model->rowCount(); }
 int CsvViewer::visibleRowCount() const { return m_proxy->rowCount(); }
 int CsvViewer::columnCount() const { return m_model->columnCount(); }
-bool CsvViewer::firstRowIsHeader() const {
-  return m_model->firstRowIsHeader();
-}
+bool CsvViewer::firstRowIsHeader() const { return m_model->firstRowIsHeader(); }
 bool CsvViewer::detailsVisible() const { return !m_details->isHidden(); }
 
 QString CsvViewer::columnName(int column) const {
@@ -436,8 +455,8 @@ QString CsvViewer::columnName(int column) const {
 }
 
 QString CsvViewer::cellText(int visibleRow, int column) const {
-  const QModelIndex source = m_proxy->mapToSource(
-      m_proxy->index(visibleRow, column));
+  const QModelIndex source =
+      m_proxy->mapToSource(m_proxy->index(visibleRow, column));
   return source.isValid() ? m_model->cell(source.row(), source.column())
                           : QString();
 }
@@ -509,8 +528,8 @@ QString CsvViewer::selectionText() const {
   int firstColumn = selected.first().column();
   int lastColumn = firstColumn;
   for (const QModelIndex &index : selected) {
-    grid[index.row()][index.column()] = index.data(CsvTableModel::FullTextRole)
-                                            .toString();
+    grid[index.row()][index.column()] =
+        index.data(CsvTableModel::FullTextRole).toString();
     firstColumn = qMin(firstColumn, index.column());
     lastColumn = qMax(lastColumn, index.column());
   }

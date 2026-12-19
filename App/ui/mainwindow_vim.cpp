@@ -162,10 +162,13 @@ void MainWindow::handleVimEditorCommand(TextArea *textArea,
       return;
     }
     // ":w {file}" writes a copy and leaves the buffer's own file alone.
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) ||
-        file.write(textArea->toPlainText().toUtf8() + "\n") < 0 ||
-        !file.commit()) {
+    QString text = documentText(textArea->document());
+    if (!text.endsWith('\n'))
+      text += '\n';
+    FileOpenGuard::TextFormat format =
+        m_fileFormats.value(QDir::cleanPath(current));
+    if (!FileOpenGuard::writeFileAtomically(
+            path, FileOpenGuard::encodeText(text, &format), nullptr)) {
       showVimStatusMessage(
           QString("E212: Can't open file for writing: %1").arg(path));
       return;

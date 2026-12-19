@@ -1,12 +1,41 @@
 #include "../core/documentrecovery.h"
 #include "mainwindow_internal.h"
 #include "panels/databasepanel.h"
+#include <QCryptographicHash>
 
 namespace {
+QString normalizeEditorTextForSave(const QString &filePath,
+                                   const QString &languageId, QString content,
+                                   int tabWidth) {
+  const auto &settings = SettingsManager::instance();
+  if (settings.getValue("trimTrailingWhitespace", false).toBool()) {
+    // Match only the start of each run, even on very long indented lines.
+    static const QRegularExpression trailing(
+        QStringLiteral(R"((?<![ \t])[ \t]+$)"),
+        QRegularExpression::MultilineOption);
+    content.remove(trailing);
+  }
+  if (settings.getValue("insertFinalNewline", false).toBool() &&
+      !content.isEmpty() && !content.endsWith('\n'))
+    content += '\n';
+
+  if (LanguageCatalog::normalize(languageId) == "py") {
+    return FileManager::expandTabsToSpaces(content, tabWidth);
+  }
+  return FileManager::normalizeContentForSave(filePath, content, tabWidth);
+}
+
 void replaceEditorContentsKeepingUndo(TextArea *area, const QString &text) {
-  if (area->toPlainText() == text)
+  if (documentText(area->document()) == text)
     return;
-  const auto previous = area->textCursor();
+  // Preserve the caret and selection by line and column. Trimming earlier
+  // lines changes the absolute offsets of everything after them.
+  auto caret = area->textCursor();
+  const int line = caret.blockNumber();
+  const int column = caret.positionInBlock();
+  caret.setPosition(caret.anchor());
+  const int anchorLine = caret.blockNumber();
+  const int anchorColumn = caret.positionInBlock();
   const int vertical = area->verticalScrollBar()->value();
   const int horizontal = area->horizontalScrollBar()->value();
   QTextCursor edit(area->document());
@@ -14,54 +43,27 @@ void replaceEditorContentsKeepingUndo(TextArea *area, const QString &text) {
   edit.select(QTextCursor::Document);
   edit.insertText(text);
   edit.endEditBlock();
-  QTextCursor restored(area->document());
-  restored.setPosition(qBound(0, previous.anchor(), int(text.size())));
-  restored.setPosition(qBound(0, previous.position(), int(text.size())),
-                       QTextCursor::KeepAnchor);
+  auto restored =
+      cursorAtLineColumn(area->document(), anchorLine, anchorColumn);
+  restored.setPosition(
+      cursorAtLineColumn(area->document(), line, column).position(),
+      QTextCursor::KeepAnchor);
   area->setTextCursor(restored);
   area->verticalScrollBar()->setValue(vertical);
   area->horizontalScrollBar()->setValue(horizontal);
 }
+
+// Set on an editor with unsaved edits whose file was saved from another pane.
+constexpr char kStaleEditorProperty[] = "lightpadStaleEditor";
+
+void markEditorSaved(TextArea *area) {
+  area->removeIconUnsaved();
+  area->setProperty(kStaleEditorProperty, {});
+}
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent), ui(new Ui::MainWindow), popupTabWidth(nullptr),
-      preferences(nullptr), findReplacePanel(nullptr), terminalWidget(nullptr),
-      m_terminalDock(nullptr), m_problemsDock(nullptr), completer(nullptr),
-      m_completionEngine(nullptr), highlightLanguage(""),
-      font(QApplication::font()), commandPalette(nullptr),
-      problemsPanel(nullptr), goToLineDialog(nullptr),
-      goToSymbolDialog(nullptr), fileQuickOpen(nullptr),
-      recentFilesDialog(nullptr), problemsStatusLabel(nullptr),
-      vimStatusLabel(nullptr), m_pythonEnvLabel(nullptr),
-      m_vimCommandPanelActive(false), m_connectedVimMode(nullptr),
-      breadcrumbWidget(nullptr), recentFilesManager(nullptr),
-      navigationHistory(nullptr), m_symbolNavService(nullptr),
-      autoSaveManager(nullptr), m_openFileWatcher(nullptr),
-      m_gitIntegration(nullptr), sourceControlPanel(nullptr),
-      sourceControlDock(nullptr), conflictCenterPanel(nullptr),
-      conflictCenterDock(nullptr), m_inlineBlameEnabled(false),
-      m_heatmapEnabled(false), m_codeLensEnabled(false),
-      m_gitBranchLabel(nullptr), m_gitSyncLabel(nullptr),
-      m_gitDirtyLabel(nullptr), m_testTargetMenu(nullptr),
-      m_debugTargetMenu(nullptr), m_runTargetMenu(nullptr), debugPanel(nullptr),
-      debugDock(nullptr), testPanel(nullptr), testDock(nullptr),
-      m_markdownPreviewPanel(nullptr), m_markdownPreviewDock(nullptr),
-      m_latexPreviewPanel(nullptr), m_latexPreviewDock(nullptr),
-      m_testStatusLabel(nullptr), m_debugStartInProgress(false),
-      m_breakpointsSetConnection(), m_breakpointChangedConnection(),
-      m_runInTerminalConnection(), m_sessionTerminatedConnection(),
-      m_sessionErrorConnection(), m_sessionStateConnection(),
-      m_formatProcessFinishedConnection(), m_formatProcessErrorConnection(),
-      m_splitEditorContainer(nullptr), m_diagnosticsManager(nullptr),
-      m_languageFeatureManager(nullptr), m_lspCompletionProvider(),
-      m_notificationManager(nullptr), m_lspStatusLabel(nullptr),
-      m_lspStatusLanguageId(""), m_restoringSession(false),
-      m_globalSettingsLoaded(false), m_fileTreeModel(nullptr),
-      m_fileTreeSelectionModel(nullptr), m_treeScrollValue(0),
-      m_treeScrollValueInitialized(false), m_treeScrollSyncing(false),
-      m_treeFilterText(""), m_treeCurrentPath(""),
-      m_treeSelectionSyncing(false) {
+    : QMainWindow(parent), ui(new Ui::MainWindow), font(QApplication::font()) {
   QApplication::instance()->installEventFilter(this);
   ui->setupUi(this);
   setDockOptions(DockUtils::mainWindowDockOptions());
@@ -74,6 +76,8 @@ MainWindow::MainWindow(QWidget *parent)
   ui->actionFind_in_file->setShortcutContext(Qt::ApplicationShortcut);
   ui->actionReplace_in_file->setShortcut(QKeySequence::Replace);
   ui->actionReplace_in_file->setShortcutContext(Qt::ApplicationShortcut);
+  connect(ui->actionSave_All, &QAction::triggered, this,
+          [this]() { saveModifiedFiles(SaveScope::AllEditors); });
   ui->actionFind_in_project->setShortcut(QKeySequence("Ctrl+Alt+F"));
   ui->actionReplace_in_project->setShortcut(QKeySequence("Ctrl+Shift+H"));
   if (ui->actionEdit_Test_Configurations) {
@@ -87,7 +91,7 @@ MainWindow::MainWindow(QWidget *parent)
   for (QMenu *menu : {ui->menuRun, ui->menuDebug}) {
     if (menu) {
       connect(menu, &QMenu::aboutToShow, this,
-              &MainWindow::refreshRunAndDebugActionLabels);
+              &MainWindow::refreshLaunchButtons);
     }
   }
   if (ui->testButton) {
@@ -105,10 +109,10 @@ MainWindow::MainWindow(QWidget *parent)
   if (layout) {
     int tabIndex = layout->indexOf(ui->tabWidget);
     layout->removeWidget(ui->tabWidget);
-    m_splitEditorContainer = new SplitEditorContainer(ui->centralwidget);
+    m_splitEditorContainer =
+        new SplitEditorContainer(ui->centralwidget, ui->tabWidget);
     m_splitEditorContainer->setSizePolicy(QSizePolicy::Expanding,
                                           QSizePolicy::Expanding);
-    m_splitEditorContainer->adoptTabWidget(ui->tabWidget);
     layout->insertWidget(tabIndex >= 0 ? tabIndex : 0, m_splitEditorContainer);
     layout->setStretch(layout->indexOf(m_splitEditorContainer), 1);
     layout->setStretch(layout->indexOf(ui->backgroundBottom), 0);
@@ -122,16 +126,14 @@ MainWindow::MainWindow(QWidget *parent)
               for (LightpadTabWidget *tabWidget : allTabWidgets()) {
                 setupTabWidgetConnections(tabWidget);
                 applyTabWidgetTheme(tabWidget);
-                updateTabWidgetContext(tabWidget, tabWidget->currentIndex());
               }
             });
   }
 
-  if (m_splitEditorContainer) {
+  if (m_splitEditorContainer)
     m_splitEditorContainer->setMainWindow(this);
-  } else {
-  }
-  setupTabWidgetConnections(ui->tabWidget);
+  else
+    ui->tabWidget->setMainWindow(this);
   ui->magicButton->setIconSize(0.8 * ui->magicButton->size());
   if (ui->testButton) {
     ui->testButton->setIconSize(0.8 * ui->testButton->size());
@@ -150,19 +152,6 @@ MainWindow::MainWindow(QWidget *parent)
 
   setupCompletionSystem();
 
-  QStringList wordList;
-  wordList << "break" << "case" << "continue" << "default" << "do" << "else"
-           << "for" << "if" << "return" << "switch" << "while";
-  wordList << "auto" << "char" << "const" << "class" << "namespace"
-           << "template" << "public" << "private" << "protected" << "virtual"
-           << "override";
-  wordList.sort();
-  wordList.removeDuplicates();
-  completer = new QCompleter(wordList, this);
-  completer->setCaseSensitivity(Qt::CaseInsensitive);
-  completer->setModelSorting(QCompleter::CaseInsensitivelySortedModel);
-
-  setupTextArea();
   setupTabWidget();
   setupDatabaseMenu();
   setupBackendMenu();
@@ -286,6 +275,8 @@ MainWindow::MainWindow(QWidget *parent)
   connect(&WatchManager::instance(), &WatchManager::allWatchesCleared, this,
           [saveWatches]() { saveWatches(); });
 
+  connect(&ThemeEngine::instance(), &ThemeEngine::themeChanged, this,
+          &MainWindow::applyActiveTheme);
   setupWorkspaceChrome();
   loadSettings();
   setWindowTitle("LightPad");
@@ -293,13 +284,8 @@ MainWindow::MainWindow(QWidget *parent)
 }
 
 LightpadTabWidget *MainWindow::currentTabWidget() const {
-  if (m_splitEditorContainer) {
-    LightpadTabWidget *tabWidget = m_splitEditorContainer->currentTabWidget();
-    if (tabWidget) {
-      return tabWidget;
-    }
-  }
-  return ui->tabWidget;
+  return m_splitEditorContainer ? m_splitEditorContainer->currentTabWidget()
+                                : ui->tabWidget;
 }
 
 QList<LightpadTabWidget *> MainWindow::allTabWidgets() const {
@@ -371,17 +357,7 @@ void MainWindow::connectVimMode(TextArea *textArea) {
             if (command == "save") {
               on_actionSave_triggered();
             } else if (command == "saveAll") {
-              for (LightpadTabWidget *tabWidget : allTabWidgets()) {
-                if (!tabWidget)
-                  continue;
-                for (int i = 0; i < tabWidget->count(); ++i) {
-                  LightpadPage *page = tabWidget->getPage(i);
-                  const QString path = tabWidget->getFilePath(i);
-                  if (page && page->getTextArea() && !path.isEmpty() &&
-                      page->getTextArea()->changesUnsaved())
-                    save(path);
-                }
-              }
+              saveModifiedFiles(SaveScope::AllEditors);
             } else if (command == "saveAs") {
               on_actionSave_as_triggered();
             } else if (command == "quit") {
@@ -481,7 +457,7 @@ void MainWindow::connectVimMode(TextArea *textArea) {
           });
 
   connect(vimMode, &VimMode::searchHighlightRequested, this,
-          [this, textArea](const QString &pattern, bool enabled) {
+          [textArea](const QString &pattern, bool enabled) {
             if (!textArea)
               return;
             if (enabled && !pattern.isEmpty()) {
@@ -546,6 +522,7 @@ void MainWindow::setLanguageHighlightLabel(QString text) {
 }
 
 MainWindow::~MainWindow() {
+  qApp->removeEventFilter(this);
   // Programs still running in terminals are stopped while the child widgets
   // are destroyed; launches must not react to that with half the window gone.
   stopFollowingLaunches();
@@ -827,15 +804,15 @@ void MainWindow::saveSettings() {
   QJsonObject themeJson;
   settings.theme.write(themeJson);
   globalSettings.setValue("theme", themeJson);
-  const ThemeDefinition activeThemeDefinition =
-      ThemeEngine::instance().activeThemeSource();
-  const QString activeThemeName = persistedThemeName(activeThemeDefinition);
+  const ThemeEngine &themes = ThemeEngine::instance();
   QJsonObject activeThemeJson;
-  if (activeThemeName.isEmpty()) {
-    activeThemeDefinition.write(activeThemeJson);
+  if (!themes.isActiveThemeRegistered()) {
+    themes.activeThemeSource().write(activeThemeJson);
   }
   globalSettings.setValue("activeThemeDefinition", activeThemeJson);
-  globalSettings.setValue("activeThemeName", activeThemeName);
+  globalSettings.setValue(
+      "activeThemeName",
+      activeThemeJson.isEmpty() ? themes.activeThemeSource().name : QString());
   LightpadTabWidget *tabWidget = currentTabWidget();
   const int currentIndex = tabWidget ? tabWidget->currentIndex() : -1;
   globalSettings.setValue("currentFilePath",
@@ -1718,6 +1695,16 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
     return true;
   }
 
+  if (event->type() == QEvent::ReadOnlyChange && m_completionEngine &&
+      watched == getCurrentTextArea())
+    refreshEditorActions();
+
+  const bool isVisibilityEvent = event->type() == QEvent::Show ||
+                                 event->type() == QEvent::Hide ||
+                                 event->type() == QEvent::Close;
+  if (!isVisibilityEvent || !m_globalSettingsLoaded || m_restoringSession)
+    return QMainWindow::eventFilter(watched, event);
+
   const bool isTrackedSessionWidget =
       watched == preferences || watched == findReplacePanel ||
       watched == commandPalette || watched == goToLineDialog ||
@@ -1726,13 +1713,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
       qobject_cast<LaunchConfigurationsDialog *>(watched) ||
       qobject_cast<FormatTemplateSelector *>(watched) ||
       qobject_cast<ShortcutsDialog *>(watched);
-  const bool isVisibilityEvent = event->type() == QEvent::Show ||
-                                 event->type() == QEvent::Hide ||
-                                 event->type() == QEvent::Close;
-  if (m_globalSettingsLoaded && !m_restoringSession && isTrackedSessionWidget &&
-      isVisibilityEvent) {
+  if (isTrackedSessionWidget)
     saveSettings();
-  }
 
   return QMainWindow::eventFilter(watched, event);
 }
@@ -1850,8 +1832,10 @@ void MainWindow::openFileAndAddToNewTab(QString filePath, bool reuseAnyGroup) {
   LightpadTabWidget *tabWidget = currentTabWidget();
 
   QFileInfo fileInfo(filePath);
-  if (filePath.isEmpty() || !fileInfo.exists() || fileInfo.isDir())
+  if (!tabWidget || filePath.isEmpty() || !fileInfo.isFile())
     return;
+  // Selecting a project root may change the process working directory.
+  filePath = fileInfo.absoluteFilePath();
 
   QFile sqliteFile(filePath);
   if (sqliteFile.open(QIODevice::ReadOnly)) {
@@ -1924,20 +1908,6 @@ void MainWindow::openFileAndAddToNewTab(QString filePath, bool reuseAnyGroup) {
     return;
   }
 
-  const FileOpenChoice choice = confirmLargeOrBinaryOpen(filePath);
-  if (choice == FileOpenChoice::Cancel) {
-    return;
-  }
-  if (choice == FileOpenChoice::Preview) {
-    m_previewOnlyFiles.insert(filePath);
-  } else {
-    m_previewOnlyFiles.remove(filePath);
-  }
-
-  if (openCsvViewer(tabWidget, filePath, choice)) {
-    return;
-  }
-
 #ifdef HAVE_PDF_SUPPORT
 
   if (PdfViewer::isSupportedPdfFormat(extension)) {
@@ -1951,47 +1921,64 @@ void MainWindow::openFileAndAddToNewTab(QString filePath, bool reuseAnyGroup) {
   }
 #endif
 
-  TextArea *currentTextArea = getCurrentTextArea();
-  bool currentIsViewer = tabWidget->isViewerTab(tabWidget->currentIndex());
-  if (tabWidget->count() == 0 || currentIsViewer || !currentTextArea ||
-      !currentTextArea->toPlainText().isEmpty()) {
+  const FileOpenChoice choice = confirmLargeOrBinaryOpen(filePath);
+  if (choice == FileOpenChoice::Cancel ||
+      openCsvViewer(tabWidget, filePath, choice))
+    return;
+
+  // Read before changing the tab. A file can disappear even while the user
+  // is deciding whether to preview it.
+  const bool preview = choice == FileOpenChoice::Preview;
+  const auto file = FileOpenGuard::readFileCapped(
+      filePath, preview ? FileOpenGuard::PreviewBytes : 0);
+  if (!file) {
+    ThemedMessageBox::critical(this, tr("Open File"),
+                               tr("Cannot read %1.").arg(fileInfo.fileName()));
+    return;
+  }
+
+  // Refresh older panes before recording the new disk version. Otherwise
+  // opening a second pane could make an outdated draft eligible for autosave.
+  if (checkExternalModification(filePath) && !reloadOpenFileFromDisk(filePath))
+    return;
+
+  auto *page = tabWidget->getCurrentPage();
+  if (!page || !page->isEmptyUntitledEditor())
     tabWidget->addNewTab();
-  }
+  TextArea *area = getCurrentTextArea();
+  if (!area)
+    return;
 
-  open(filePath);
-  setFilePathAsTabText(filePath);
-
-  auto page = tabWidget->getCurrentPage();
-
-  if (page) {
-
-    if (!m_projectRootPath.isEmpty()) {
-      page->setProjectRootPath(m_projectRootPath);
-      page->setModelRootIndex(m_projectRootPath);
+  if (preview) {
+    area->setFilePreview(file->bytes, file->truncated);
+  } else {
+    FileOpenGuard::TextFormat format;
+    area->setPlainText(FileOpenGuard::decodeText(file->bytes, &format));
+    m_fileFormats.insert(cleanFilePath, format);
+    if (format.encoding == FileOpenGuard::TextEncoding::Latin1) {
+      statusBar()->showMessage(
+          tr("%1 is not valid UTF-8, so it was opened as Latin-1 and will be "
+             "saved the same way.")
+              .arg(fileInfo.fileName()),
+          8000);
     }
-    page->setTreeViewVisible(!m_projectRootPath.isEmpty());
-    page->setFilePath(filePath);
   }
-
-  if (getCurrentTextArea())
-    applyHighlightForFile(filePath);
-
-  notifyDiagnosticsFileOpened(filePath);
-
-  if (problemsPanel) {
-    problemsPanel->setCurrentFilePath(filePath);
-  }
-
-  if (recentFilesManager) {
+  area->moveCursor(QTextCursor::Start);
+  area->centerCursor();
+  const int index = tabWidget->currentIndex();
+  tabWidget->setFilePath(index, filePath);
+  tabWidget->setTabText(index, fileInfo.fileName());
+  recordFileState(filePath, *file);
+  if (!preview && (!m_documentVersions.contains(filePath) ||
+                   (m_languageFeatureManager &&
+                    m_languageFeatureManager->isExternalDocument(filePath))))
+    notifyDiagnosticsFileOpened(filePath);
+  if (recentFilesManager)
     recentFilesManager->addFile(filePath);
-  }
 
-  updateBreadcrumb(filePath);
-
-  tabWidget->currentChanged(tabWidget->currentIndex());
-  if (!m_restoringSession) {
+  updateTabWidgetContext(tabWidget, index);
+  if (!m_restoringSession)
     saveSettings();
-  }
 }
 
 bool MainWindow::openCsvViewer(LightpadTabWidget *tabWidget,
@@ -2006,8 +1993,7 @@ bool MainWindow::openCsvViewer(LightpadTabWidget *tabWidget,
   }
 
   auto *viewer = new CsvViewer(this);
-  if (!viewer->loadFile(filePath,
-                        preview ? FileOpenGuard::PreviewBytes : 0)) {
+  if (!viewer->loadFile(filePath, preview ? FileOpenGuard::PreviewBytes : 0)) {
     ThemedMessageBox::warning(
         this, tr("CSV Viewer"),
         tr("Cannot open file: %1").arg(viewer->lastError()));
@@ -2027,14 +2013,21 @@ bool MainWindow::openCsvViewer(LightpadTabWidget *tabWidget,
 }
 
 void MainWindow::openCsvAsText(const QString &filePath) {
-  closeTabPage(filePath);
+  // Only the tables: an editor on the same file may hold unsaved edits.
+  for (LightpadTabWidget *tabs : allTabWidgets()) {
+    for (int i = tabs->count() - 1; i >= 0; --i) {
+      if (tabs->isViewerTab(i) &&
+          QDir::cleanPath(tabs->getFilePath(i)) == QDir::cleanPath(filePath)) {
+        tabs->forceCloseTab(i);
+      }
+    }
+  }
   m_openCsvAsText = true;
   openFileAndAddToNewTab(filePath);
   m_openCsvAsText = false;
 }
 
 void MainWindow::closeTabPage(QString filePath) {
-  m_previewOnlyFiles.remove(filePath);
   const QString removedPath = QDir::cleanPath(filePath);
 
   for (LightpadTabWidget *tabWidget : allTabWidgets()) {
@@ -2046,7 +2039,6 @@ void MainWindow::closeTabPage(QString filePath) {
       const QString cleanTabPath = QDir::cleanPath(tabPath);
       if (cleanTabPath == removedPath ||
           cleanTabPath.startsWith(removedPath + QLatin1Char('/'))) {
-        m_previewOnlyFiles.remove(tabPath);
         tabWidget->forceCloseTab(i);
       }
     }
@@ -2098,33 +2090,27 @@ void MainWindow::retargetOpenPaths(const QString &oldPath,
       if (tabPath.isEmpty()) {
         continue;
       }
-      const QString cleanTabPath = QDir::cleanPath(tabPath);
-      QString retargeted;
-      if (cleanTabPath == oldClean) {
-        retargeted = newClean;
-      } else if (cleanTabPath.startsWith(oldClean + QLatin1Char('/'))) {
-        retargeted = newClean + cleanTabPath.mid(oldClean.size());
-      } else {
+      const QString retargeted = retarget(tabPath);
+      if (retargeted == tabPath)
         continue;
-      }
 
+      const QString cleanTabPath = QDir::cleanPath(tabPath);
       tabWidget->setFilePath(i, retargeted);
       tabWidget->setTabText(i, QFileInfo(retargeted).fileName());
-      if (m_previewOnlyFiles.remove(tabPath)) {
-        m_previewOnlyFiles.insert(retargeted);
+      if (m_fileFormats.contains(cleanTabPath)) {
+        // Encoding and line endings belong to the file, not to its old name.
+        m_fileFormats.insert(retargeted, m_fileFormats.value(cleanTabPath));
       }
+      if (m_fileStamps.contains(cleanTabPath))
+        m_fileStamps.insert(retargeted, m_fileStamps.value(cleanTabPath));
       unwatchOpenFileIfUnused(tabPath);
-      recordFileTimestamp(retargeted);
-      watchOpenFile(retargeted);
-      if (auto *page = tabWidget->getPage(i))
+      if (auto *page = tabWidget->getPage(i); page && page->getTextArea()) {
+        watchOpenFile(retargeted);
         trackRecoveryEditor(page->getTextArea());
-      if (autoSaveManager) {
-        autoSaveManager->markSaved(tabPath);
-        LightpadPage *page = tabWidget->getPage(i);
-        TextArea *textArea = page ? page->getTextArea() : nullptr;
-        if (textArea && textArea->document()->isModified()) {
-          autoSaveManager->markModified(retargeted);
-        }
+        updateAutoSave(retargeted);
+        if (!page->getTextArea()->isFilePreview() &&
+            !m_documentVersions.contains(retargeted))
+          notifyDiagnosticsFileOpened(retargeted);
       }
       changed = true;
     }
@@ -2182,26 +2168,19 @@ void MainWindow::on_actionToggle_Full_Screen_triggered() {
 void MainWindow::on_actionQuit_triggered() { close(); }
 
 void MainWindow::undo() {
-  if (getCurrentTextArea())
-    getCurrentTextArea()->undo();
+  if (auto *editor = getCurrentTextArea(); editor && !editor->isReadOnly())
+    editor->undo();
 }
 
 void MainWindow::redo() {
-  if (getCurrentTextArea())
-    getCurrentTextArea()->redo();
+  if (auto *editor = getCurrentTextArea(); editor && !editor->isReadOnly())
+    editor->redo();
 }
 
 TextArea *MainWindow::getCurrentTextArea() {
-  LightpadTabWidget *tabWidget = currentTabWidget();
-  if (tabWidget->currentWidget()->findChild<LightpadPage *>("widget"))
-    return tabWidget->currentWidget()
-        ->findChild<LightpadPage *>("widget")
-        ->getTextArea();
-
-  else if (tabWidget->currentWidget()->findChild<TextArea *>(""))
-    return tabWidget->currentWidget()->findChild<TextArea *>("");
-
-  return nullptr;
+  auto *tabs = currentTabWidget();
+  auto *page = tabs ? tabs->getCurrentPage() : nullptr;
+  return page ? page->getTextArea() : nullptr;
 }
 
 Theme MainWindow::getTheme() { return ThemeEngine::instance().classicTheme(); }
@@ -2264,20 +2243,20 @@ void MainWindow::on_actionReset_Font_Size_triggered() {
 
 void MainWindow::on_actionCut_triggered() {
 
-  if (getCurrentTextArea())
-    getCurrentTextArea()->cut();
+  if (auto *editor = getCurrentTextArea(); editor && !editor->isReadOnly())
+    editor->cut();
 }
 
 void MainWindow::on_actionCopy_triggered() {
 
-  if (getCurrentTextArea())
-    getCurrentTextArea()->copy();
+  if (auto *editor = getCurrentTextArea())
+    editor->copy();
 }
 
 void MainWindow::on_actionPaste_triggered() {
 
-  if (getCurrentTextArea())
-    getCurrentTextArea()->paste();
+  if (auto *editor = getCurrentTextArea(); editor && !editor->isReadOnly())
+    editor->paste();
 }
 
 void MainWindow::on_actionNew_Window_triggered() {
@@ -2427,69 +2406,63 @@ void MainWindow::on_actionOpen_Project_triggered() {
 }
 
 void MainWindow::on_actionSave_triggered() {
-  LightpadTabWidget *tabWidget = currentTabWidget();
-  auto tabIndex = tabWidget->currentIndex();
-  auto filePath = tabWidget->getFilePath(tabIndex);
-
-  if (filePath.isEmpty()) {
-    on_actionSave_as_triggered();
-    return;
-  }
-
-  save(filePath);
+  if (auto *tabs = currentTabWidget())
+    saveTab(tabs, tabs->currentIndex());
 }
 
 void MainWindow::on_actionSave_as_triggered() {
-  LightpadTabWidget *tabWidget = currentTabWidget();
-  if (tabWidget) {
-    saveTabAs(tabWidget, tabWidget->currentIndex());
-  }
+  if (auto *tabs = currentTabWidget())
+    saveTabAs(tabs, tabs->currentIndex());
 }
 
-bool MainWindow::saveTab(LightpadTabWidget *tabWidget, int tabIndex) {
-  if (!tabWidget || tabIndex < 0) {
+bool MainWindow::saveTab(LightpadTabWidget *tabs, int index, bool isAutoSave) {
+  auto *page = tabs ? tabs->getPage(index) : nullptr;
+  auto *editor = page ? page->getTextArea() : nullptr;
+  if (!editor || editor->isReadOnly() || editor->isFilePreview() ||
+      (isAutoSave && !editor->changesUnsaved()))
     return false;
+
+  const QString path = page->getFilePath();
+  if (path.isEmpty())
+    return !isAutoSave && saveTabAs(tabs, index);
+
+  if (checkExternalModification(path) ||
+      editor->property(kStaleEditorProperty).toBool()) {
+    if (isAutoSave || !handleExternalModification(path, false, editor))
+      return false;
   }
-  const QString filePath = tabWidget->getFilePath(tabIndex);
-  if (filePath.isEmpty()) {
-    return saveTabAs(tabWidget, tabIndex);
-  }
-  return save(filePath);
+  return writeEditor({tabs, index, editor}, path, isAutoSave);
 }
 
-bool MainWindow::saveTabAs(LightpadTabWidget *tabWidget, int tabIndex,
+bool MainWindow::saveTabAs(LightpadTabWidget *tabs, int index,
                            const QString &presetPath) {
-  if (!tabWidget || tabIndex < 0) {
+  auto *page = tabs ? tabs->getPage(index) : nullptr;
+  auto *editor = page ? page->getTextArea() : nullptr;
+  if (!editor || editor->isReadOnly() || editor->isFilePreview())
     return false;
-  }
-  if (findReplacePanel && findReplacePanel->isBusy()) {
-    statusBar()->showMessage(
-        tr("Wait for the replacement batch before saving."), 5000);
-    return false;
-  }
 
   QString filePath = presetPath;
   if (filePath.isEmpty())
     filePath = QFileDialog::getSaveFileName(this, tr("Save Document"),
                                             QDir::homePath());
-
   if (filePath.isEmpty())
     return false;
 
-  const QString previousPath = tabWidget->getFilePath(tabIndex);
-  const QString cleanPreviousPath = QDir::cleanPath(previousPath);
-  const QString cleanNewPath = QDir::cleanPath(filePath);
   const auto identity = [](const QString &path) {
     const QFileInfo info(path);
-    return info.canonicalFilePath().isEmpty() ? info.absoluteFilePath()
-                                              : info.canonicalFilePath();
+    const QString canonical = info.canonicalFilePath();
+    return canonical.isEmpty() ? info.absoluteFilePath() : canonical;
   };
-  auto *savingPage = tabWidget->getPage(tabIndex);
+  const QString destination = identity(filePath);
+  const QString previous = page->getFilePath();
+  if (!previous.isEmpty() && identity(previous) == destination)
+    return saveTab(tabs, index);
+
   for (auto *group : allTabWidgets()) {
     for (int i = 0; i < group->count(); ++i) {
       const QString otherPath = group->getFilePath(i);
-      if (group->getPage(i) != savingPage && !otherPath.isEmpty() &&
-          identity(otherPath) == identity(filePath)) {
+      if (group->getPage(i) != page && !otherPath.isEmpty() &&
+          identity(otherPath) == destination) {
         ThemedMessageBox::warning(
             this, tr("File Already Open"),
             tr("This destination is open in another editor. Choose a different "
@@ -2498,41 +2471,10 @@ bool MainWindow::saveTabAs(LightpadTabWidget *tabWidget, int tabIndex,
       }
     }
   }
-  const bool hadFormat = m_fileFormats.contains(cleanNewPath);
-  const auto previousFormat = m_fileFormats.value(cleanNewPath);
-  if (previousPath.isEmpty() && savingPage &&
-      savingPage->getTextArea()->property("recoveryFormat").isValid()) {
-    const auto data =
-        savingPage->getTextArea()->property("recoveryFormat").toMap();
-    m_fileFormats.insert(
-        cleanNewPath,
-        {FileOpenGuard::TextEncoding(data.value("encoding").toInt()),
-         data.value("bom").toBool(), data.value("lineEnding").toString()});
-  }
-  if (!previousPath.isEmpty() && m_fileFormats.contains(cleanPreviousPath) &&
-      !m_fileFormats.contains(cleanNewPath)) {
-    m_fileFormats.insert(cleanNewPath, m_fileFormats.value(cleanPreviousPath));
-  }
 
-  tabWidget->setFilePath(tabIndex, filePath);
-
-  if (!save(filePath)) {
-    tabWidget->setFilePath(tabIndex, previousPath);
-    if (hadFormat)
-      m_fileFormats.insert(cleanNewPath, previousFormat);
-    else
-      m_fileFormats.remove(cleanNewPath);
-    if (savingPage)
-      trackRecoveryEditor(savingPage->getTextArea());
-    return false;
-  }
-
-  if (tabWidget == currentTabWidget() &&
-      tabIndex == tabWidget->currentIndex()) {
-    applyHighlightForFile(filePath);
-  }
-  notifyDiagnosticsFileOpened(filePath);
-  return true;
+  // The old path and its conflict state stay with the tab until the write
+  // succeeds. A stale pane can always save its edits under a different name.
+  return writeEditor({tabs, index, editor}, filePath, false);
 }
 
 bool MainWindow::maybeSaveTab(LightpadTabWidget *tabWidget, int tabIndex) {
@@ -2558,8 +2500,8 @@ bool MainWindow::maybeSaveTab(LightpadTabWidget *tabWidget, int tabIndex) {
   ThemedMessageBox msgBox(this);
   msgBox.setWindowTitle(tr("Unsaved Changes"));
   msgBox.setIcon(ThemedMessageBox::Warning);
-  msgBox.setText(
-      tr("Save changes to <b>%1</b> before closing?").arg(displayName));
+  msgBox.setText(tr("Save changes to <b>%1</b> before closing?")
+                     .arg(displayName.toHtmlEscaped()));
   msgBox.setInformativeText(
       tr("Your changes will be lost if you don't save them."));
   msgBox.setStandardButtons(ThemedMessageBox::Yes | ThemedMessageBox::No |
@@ -2583,129 +2525,96 @@ bool MainWindow::maybeSaveTab(LightpadTabWidget *tabWidget, int tabIndex) {
   return saveTab(tabWidget, currentPosition) && !textArea->changesUnsaved();
 }
 
-bool MainWindow::isPreviewOnlyFile(const QString &filePath) const {
-  if (m_previewOnlyFiles.contains(filePath)) {
-    return true;
-  }
-  const QString normalizedPath = QDir::cleanPath(filePath);
-  for (const QString &previewPath : m_previewOnlyFiles) {
-    if (QDir::cleanPath(previewPath) == normalizedPath) {
-      return true;
-    }
-  }
-  return false;
-}
-
-void MainWindow::open(const QString &filePath) {
-
-  const bool previewOnly = m_previewOnlyFiles.contains(filePath);
-
-  bool ok = false;
-  bool truncated = false;
-  FileOpenGuard::TextFormat format;
-  const QString content = FileOpenGuard::readTextCapped(
-      filePath, previewOnly ? FileOpenGuard::PreviewBytes : 0, &truncated, &ok,
-      &format);
-
-  if (!ok) {
-    ThemedMessageBox::critical(this, tr("Error"), tr("Can't open file."));
-    return;
-  }
-
-  m_fileFormats.insert(QDir::cleanPath(filePath), format);
-  if (format.encoding == FileOpenGuard::TextEncoding::Latin1) {
-    statusBar()->showMessage(
-        tr("%1 is not valid UTF-8, so it was opened as Latin-1 and will be "
-           "saved the same way.")
-            .arg(QFileInfo(filePath).fileName()),
-        8000);
-  }
-
-  LightpadTabWidget *tabWidget = currentTabWidget();
-  int tabIndex = tabWidget->currentIndex();
-  tabWidget->setFilePath(tabIndex, filePath);
-
-  if (getCurrentTextArea()) {
-    auto *textArea = getCurrentTextArea();
-    textArea->setPlainText(content);
-    textArea->moveCursor(QTextCursor::Start);
-    textArea->centerCursor();
-
-    textArea->setReadOnly(truncated);
-    if (truncated) {
-      textArea->setToolTip(
-          tr("Preview only - the first %1 of this file, read-only.")
-              .arg(FileOpenGuard::formatSize(FileOpenGuard::PreviewBytes)));
-    }
-  }
-
-  recordFileTimestamp(filePath);
-  watchOpenFile(filePath);
-  trackRecoveryEditor(getCurrentTextArea());
-}
-
 bool MainWindow::save(const QString &filePath, bool isAutoSave) {
-  if (filePath.isEmpty()) {
-    return false;
-  }
+  const EditorTab target =
+      isAutoSave ? autoSaveTarget(filePath) : findEditorTab(filePath);
+  return target.editor && saveTab(target.tabs, target.index, isAutoSave);
+}
 
-  if (m_previewOnlyFiles.contains(filePath)) {
-    if (!isAutoSave) {
-      ThemedMessageBox::warning(
-          this, tr("This is only a preview"),
-          tr("Lightpad loaded just the first part of %1, so saving would throw "
-             "away everything after it. The file has been left untouched.")
-              .arg(QFileInfo(filePath).fileName()));
-    }
-    return false;
-  }
-
-  TextArea *textArea = nullptr;
-  LightpadTabWidget *targetTabWidget = nullptr;
-  int targetTabIndex = -1;
-
-  LightpadTabWidget *currentWidget = currentTabWidget();
-  if (currentWidget) {
-    int currentIndex = currentWidget->currentIndex();
-    if (currentIndex >= 0 &&
-        currentWidget->getFilePath(currentIndex) == filePath) {
-      LightpadPage *page = currentWidget->getPage(currentIndex);
-      if (page && page->getTextArea()) {
-        textArea = page->getTextArea();
-        targetTabWidget = currentWidget;
-        targetTabIndex = currentIndex;
+bool MainWindow::saveModifiedFiles(SaveScope scope) {
+  // Decide which documents can be saved before writing any of them. Two
+  // different drafts of a file need an explicit choice of pane.
+  QHash<QString, TextArea *> drafts;
+  QList<EditorTab> pending;
+  for (auto *tabs : allTabWidgets()) {
+    for (int i = 0; i < tabs->count(); ++i) {
+      auto *page = tabs->getPage(i);
+      auto *area = page ? page->getTextArea() : nullptr;
+      if (!area || !area->changesUnsaved() ||
+          (scope == SaveScope::NamedFiles && page->getFilePath().isEmpty()))
+        continue;
+      const QString path = QDir::cleanPath(page->getFilePath());
+      if (!path.isEmpty()) {
+        if (auto *other = drafts.value(path)) {
+          if (documentText(other->document()) == documentText(area->document()))
+            continue;
+          ThemedMessageBox::warning(
+              this, tr("Different Edits in Split Panes"),
+              tr("Two panes have different edits to %1. Save the version you "
+                 "want from its pane, or use Save As to keep both.")
+                  .arg(QFileInfo(path).fileName().toHtmlEscaped()));
+          return false;
+        }
+        drafts.insert(path, area);
       }
+      pending.append({tabs, i, area});
     }
   }
+  for (const EditorTab &tab : pending) {
+    if (tab.editor->changesUnsaved() && !saveTab(tab.tabs, tab.index))
+      return false;
+  }
+  return true;
+}
 
-  if (!textArea) {
-    for (LightpadTabWidget *tabWidget : allTabWidgets()) {
-      if (!tabWidget) {
+MainWindow::EditorTab MainWindow::findEditorTab(const QString &filePath) const {
+  const QList<EditorTab> tabs = editorTabs(filePath);
+  LightpadTabWidget *current = currentTabWidget();
+  const auto score = [current](const EditorTab &tab) {
+    if (tab.editor->isFilePreview())
+      return -1;
+    const bool focused =
+        tab.tabs == current && tab.index == current->currentIndex();
+    // Edits based on an older version only count where the user is working.
+    const bool hasEdits =
+        tab.editor->document()->isModified() &&
+        (focused || !tab.editor->property(kStaleEditorProperty).toBool());
+    return (hasEdits ? 2 : 0) + (focused ? 1 : 0);
+  };
+  EditorTab best = tabs.value(0);
+  for (const EditorTab &tab : tabs) {
+    if (score(tab) > score(best)) {
+      best = tab;
+    }
+  }
+  return best;
+}
+
+QList<MainWindow::EditorTab>
+MainWindow::editorTabs(const QString &filePath) const {
+  QList<EditorTab> result;
+  const QString normalizedPath = QDir::cleanPath(filePath);
+  if (filePath.isEmpty()) {
+    return result;
+  }
+  for (LightpadTabWidget *tabs : allTabWidgets()) {
+    for (int i = 0; tabs && i < tabs->count(); ++i) {
+      if (QDir::cleanPath(tabs->getFilePath(i)) != normalizedPath) {
         continue;
       }
-      for (int i = 0; i < tabWidget->count(); ++i) {
-        if (tabWidget->getFilePath(i) != filePath) {
-          continue;
-        }
-        LightpadPage *page = tabWidget->getPage(i);
-        if (!page || !page->getTextArea()) {
-          continue;
-        }
-        textArea = page->getTextArea();
-        targetTabWidget = tabWidget;
-        targetTabIndex = i;
-        break;
-      }
-      if (textArea) {
-        break;
+      LightpadPage *page = tabs->getPage(i);
+      if (page && page->getTextArea()) {
+        result.append({tabs, i, page->getTextArea()});
       }
     }
   }
+  return result;
+}
 
-  if (!textArea || !targetTabWidget || targetTabIndex < 0) {
-    return false;
-  }
-  if (textArea->isReadOnly() ||
+bool MainWindow::writeEditor(const EditorTab &target, const QString &filePath,
+                             bool isAutoSave) {
+  TextArea *textArea = target.editor;
+  if (!textArea || textArea->isReadOnly() || textArea->isFilePreview() ||
       (findReplacePanel && findReplacePanel->isBusy())) {
     if (!isAutoSave)
       statusBar()->showMessage(
@@ -2714,54 +2623,22 @@ bool MainWindow::save(const QString &filePath, bool isAutoSave) {
     return false;
   }
 
-  if (checkExternalModification(filePath)) {
-    if (isAutoSave) {
+  const QString normalizedPath = QDir::cleanPath(filePath);
+  const QString previousPath = target.tabs->getFilePath(target.index);
+  const bool saveAs = QDir::cleanPath(previousPath) != normalizedPath;
 
-      return false;
-    }
-
-    if (!handleExternalModification(filePath, false)) {
-      return false;
-    }
-  }
-
-  SettingsManager &sm = SettingsManager::instance();
-  QTextCursor saveEdits(textArea->document());
-  saveEdits.beginEditBlock();
-  if (sm.getValue("trimTrailingWhitespace", false).toBool()) {
-    trimTrailingWhitespace(textArea);
-  }
-  if (sm.getValue("insertFinalNewline", false).toBool()) {
-    ensureFinalNewline(textArea);
-  }
-
-  targetTabWidget->setFilePath(targetTabIndex, filePath);
-
-  const QString normalizedSavePath = QDir::cleanPath(filePath);
-  if (QFileInfo(filePath).fileName().compare(QStringLiteral("CMakeLists.txt"),
-                                             Qt::CaseInsensitive) == 0) {
-
-    invalidateRunTargetCache();
-  }
-  m_internalFileWrites.insert(normalizedSavePath);
-  QTimer::singleShot(1000, this, [this, normalizedSavePath]() {
-    m_internalFileWrites.remove(normalizedSavePath);
-  });
-  const QString languageId = effectiveLanguageIdForFile(filePath);
+  const QString original = documentText(textArea->document());
   const QString textToSave = normalizeEditorTextForSave(
-      filePath, languageId, textArea->toPlainText(), getTabWidth());
-  replaceEditorContentsKeepingUndo(textArea, textToSave);
-  saveEdits.endEditBlock();
-  FileOpenGuard::TextFormat format = m_fileFormats.value(normalizedSavePath);
+      filePath, effectiveLanguageIdForFile(filePath), original, getTabWidth());
+  auto format = editorFormat(textArea, previousPath);
   bool encodingChanged = false;
   const QByteArray bytes =
       FileOpenGuard::encodeText(textToSave, &format, &encodingChanged);
+  const QString fileName = QFileInfo(filePath).fileName();
   QString writeError;
   if (!FileOpenGuard::writeFileAtomically(filePath, bytes, &writeError)) {
-    m_internalFileWrites.remove(normalizedSavePath);
     const QString message =
-        tr("Could not save %1: %2")
-            .arg(QFileInfo(filePath).fileName(), writeError);
+        tr("Could not save %1: %2").arg(fileName, writeError);
     if (isAutoSave) {
       statusBar()->showMessage(message, 8000);
     } else {
@@ -2769,121 +2646,145 @@ bool MainWindow::save(const QString &filePath, bool isAutoSave) {
     }
     return false;
   }
-  m_fileFormats.insert(normalizedSavePath, format);
+  if (fileName.compare(QStringLiteral("CMakeLists.txt"), Qt::CaseInsensitive) ==
+      0)
+    invalidateRunTargetCache();
+  if (saveAs) {
+    target.tabs->setFilePath(target.index, filePath);
+    unwatchOpenFileIfUnused(previousPath);
+  }
+  m_fileFormats.insert(normalizedPath, format);
   if (encodingChanged) {
     statusBar()->showMessage(
         tr("%1 now contains characters Latin-1 cannot store, so it was saved "
            "as UTF-8.")
-            .arg(QFileInfo(filePath).fileName()),
+            .arg(fileName),
         8000);
   }
 
-  textArea->document()->setModified(false);
-  textArea->removeIconUnsaved();
+  // A failed save must leave both the document and its undo history intact.
+  if (original != textToSave)
+    replaceEditorContentsKeepingUndo(textArea, textToSave);
+  markEditorSaved(textArea);
   trackRecoveryEditor(textArea);
-
-  recordFileTimestamp(filePath);
-  watchOpenFile(filePath);
-
-  const QString fileName = QFileInfo(filePath).fileName();
-  targetTabWidget->setTabText(targetTabIndex, fileName);
-  if (targetTabWidget == currentTabWidget() &&
-      targetTabIndex == targetTabWidget->currentIndex()) {
-    setMainWindowTitle(fileName);
+  // Other panes showing this file follow the save. One with its own unsaved
+  // edits keeps them, but has to ask before it overwrites this version.
+  for (const EditorTab &other : editorTabs(filePath)) {
+    if (other.editor == textArea ||
+        other.editor->document() == textArea->document()) {
+      continue;
+    }
+    if (other.editor->isFilePreview()) {
+      other.editor->setFilePreview(bytes);
+    } else {
+      if (other.editor->changesUnsaved()) {
+        const QString otherText = documentText(other.editor->document());
+        if (otherText != original && otherText != textToSave) {
+          other.editor->setProperty(kStaleEditorProperty, true);
+          continue;
+        }
+      }
+      replaceEditorContentsKeepingUndo(other.editor, textToSave);
+    }
+    markEditorSaved(other.editor);
+    trackRecoveryEditor(other.editor);
   }
 
+  recordFileState(filePath, {bytes});
+  watchOpenFile(filePath);
+
+  const bool isCurrent = target.tabs == currentTabWidget() &&
+                         target.index == target.tabs->currentIndex();
+  target.tabs->setTabText(target.index, fileName);
+  if (isCurrent) {
+    setMainWindowTitle(fileName);
+  }
+  if (saveAs) {
+    notifyDiagnosticsFileOpened(filePath);
+    if (recentFilesManager)
+      recentFilesManager->addFile(filePath);
+    if (isCurrent)
+      updateTabWidgetContext(target.tabs, target.index);
+    if (!m_restoringSession)
+      saveSettings();
+  }
   if (problemsPanel) {
     problemsPanel->onFileSaved(filePath);
   }
-
-  notifyDiagnosticsFileSaved(filePath);
-
-  if (targetTabWidget == currentTabWidget() &&
-      targetTabIndex == targetTabWidget->currentIndex()) {
+  notifyDiagnosticsFileSaved(filePath, textArea);
+  if (isCurrent) {
     showGitBlameForCurrentFile(isGitBlameEnabledForFile(filePath));
     updateInlineBlameForCurrentFile();
   }
-
   if (autoSaveManager) {
     autoSaveManager->markSaved(filePath);
   }
-
   if (testPanel) {
     testPanel->notifyFileSaved(filePath);
   }
-
+  if (m_latexPreviewPanel) {
+    m_latexPreviewPanel->onSourceSaved(filePath);
+  }
   return true;
 }
 
-void MainWindow::recordFileTimestamp(const QString &filePath) {
-  if (!filePath.isEmpty()) {
-    const QString normalizedPath = QDir::cleanPath(filePath);
-    m_fileTimestamps[normalizedPath] = QFileInfo(normalizedPath).lastModified();
-  }
+void MainWindow::recordFileState(const QString &filePath,
+                                 const FileOpenGuard::FileContents &file) {
+  const QString path = QDir::cleanPath(filePath);
+  const QFileInfo info(path);
+  // A capped preview must never replace a complete pane's baseline.
+  if (file.truncated && m_fileFormats.contains(path))
+    return;
+  const QByteArray digest =
+      file.truncated
+          ? QByteArray()
+          : QCryptographicHash::hash(file.bytes, QCryptographicHash::Sha256);
+  m_fileStamps.insert(path, {info.lastModified(), info.size(), digest});
 }
 
-bool MainWindow::checkExternalModification(const QString &filePath) const {
-  const QString normalizedPath = QDir::cleanPath(filePath);
-  if (m_searchReplaceWrites.contains(normalizedPath))
+bool MainWindow::checkExternalModification(const QString &filePath,
+                                           bool verifyContent) const {
+  const QString path = QDir::cleanPath(filePath);
+  const auto stamp = m_fileStamps.constFind(path);
+  if (stamp == m_fileStamps.cend() || m_searchReplaceWrites.contains(path))
     return false;
-  if (normalizedPath.isEmpty() || !m_fileTimestamps.contains(normalizedPath)) {
+
+  const QFileInfo info(path);
+  if (!info.exists())
     return false;
-  }
-  QFileInfo info(normalizedPath);
-  if (!info.exists()) {
+  if (info.lastModified() != stamp->modified || info.size() != stamp->size)
+    return true;
+  if (!verifyContent || stamp->digest.isEmpty())
     return false;
-  }
-  return info.lastModified() > m_fileTimestamps.value(normalizedPath);
+
+  // Copy tools can preserve both size and modification time. Check the
+  // original bytes before writing, without loading a second copy into memory.
+  QFile file(path);
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  return !file.open(QIODevice::ReadOnly) || !hash.addData(&file) ||
+         hash.result() != stamp->digest;
 }
 
 bool MainWindow::isFileOpenInEditor(const QString &filePath) const {
-  const QString normalizedPath = QDir::cleanPath(filePath);
-  if (normalizedPath.isEmpty()) {
-    return false;
-  }
-
-  for (LightpadTabWidget *tabWidget : allTabWidgets()) {
-    if (!tabWidget) {
-      continue;
-    }
-    for (int i = 0; i < tabWidget->count(); ++i) {
-      if (QDir::cleanPath(tabWidget->getFilePath(i)) == normalizedPath) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return !editorTabs(filePath).isEmpty();
 }
 
 void MainWindow::setupOpenFileWatcher() {
-  if (m_openFileWatcher) {
+  if (m_openFileWatcher)
     return;
-  }
 
   m_openFileWatcher = new QFileSystemWatcher(this);
   connect(m_openFileWatcher, &QFileSystemWatcher::fileChanged, this,
           [this](const QString &path) {
-            const QString filePath = QDir::cleanPath(path);
-            if (m_searchReplaceWrites.contains(filePath))
-              return;
-            if (m_internalFileWrites.remove(filePath)) {
-              watchOpenFile(filePath);
-              return;
-            }
-
-            QTimer::singleShot(100, this, [this, filePath]() {
-              if (!QFileInfo::exists(filePath)) {
+            // Atomic saves replace the watched file. Reattach and compare the
+            // saved stamp, since an external write can follow our own save.
+            QTimer::singleShot(100, this, [this, path]() {
+              if (!isFileOpenInEditor(path) ||
+                  m_searchReplaceWrites.contains(path))
                 return;
-              }
-              watchOpenFile(filePath);
-              if (checkExternalModification(filePath)) {
-                if (isFileOpenInEditor(filePath)) {
-                  handleExternalModification(filePath, true);
-                } else {
-                  recordFileTimestamp(filePath);
-                  unwatchOpenFileIfUnused(filePath);
-                }
-              }
+              watchOpenFile(path);
+              if (checkExternalModification(path))
+                handleExternalModification(path, true);
             });
           });
 }
@@ -2902,30 +2803,53 @@ void MainWindow::watchOpenFile(const QString &filePath) {
   m_openFileWatcher->addPath(normalizedPath);
 }
 
-void MainWindow::unwatchOpenFileIfUnused(const QString &filePath) {
-  if (!m_openFileWatcher || filePath.isEmpty()) {
-    return;
-  }
-
-  const QString normalizedPath = QDir::cleanPath(filePath);
-  for (LightpadTabWidget *tabWidget : allTabWidgets()) {
-    if (!tabWidget) {
+MainWindow::EditorTab
+MainWindow::autoSaveTarget(const QString &filePath) const {
+  EditorTab target;
+  for (const EditorTab &tab : editorTabs(filePath)) {
+    if (!tab.editor->changesUnsaved() || tab.editor->isReadOnly() ||
+        tab.editor->property(kStaleEditorProperty).toBool())
       continue;
-    }
-    for (int i = 0; i < tabWidget->count(); ++i) {
-      if (QDir::cleanPath(tabWidget->getFilePath(i)) == normalizedPath) {
-        return;
-      }
-    }
+    // A timer must never choose between independent edits.
+    if (target.editor)
+      return {};
+    target = tab;
   }
+  return target;
+}
 
-  if (m_openFileWatcher->files().contains(normalizedPath)) {
-    m_openFileWatcher->removePath(normalizedPath);
-  }
-  m_fileTimestamps.remove(normalizedPath);
-  m_externalChangePrompts.remove(normalizedPath);
-  m_internalFileWrites.remove(normalizedPath);
-  m_fileFormats.remove(normalizedPath);
+void MainWindow::updateAutoSave(const QString &filePath) {
+  if (!autoSaveManager || filePath.isEmpty())
+    return;
+  if (autoSaveTarget(filePath).editor)
+    autoSaveManager->markModified(filePath);
+  else
+    autoSaveManager->markSaved(filePath);
+}
+
+void MainWindow::unwatchOpenFileIfUnused(const QString &filePath) {
+  if (filePath.isEmpty())
+    return;
+
+  updateAutoSave(filePath);
+  const auto remaining = editorTabs(filePath);
+  if (std::any_of(remaining.begin(), remaining.end(), [](const EditorTab &tab) {
+        return !tab.editor->isFilePreview();
+      }))
+    return;
+
+  const QString path = QDir::cleanPath(filePath);
+  m_fileFormats.remove(path);
+  if (m_documentVersions.contains(filePath))
+    notifyDiagnosticsFileClosed(filePath);
+  // A read-only preview still needs its own file watch and disk stamp.
+  if (!remaining.isEmpty())
+    return;
+
+  if (m_openFileWatcher && m_openFileWatcher->files().contains(path))
+    m_openFileWatcher->removePath(path);
+  m_fileStamps.remove(path);
+  m_externalChangePrompts.remove(path);
 }
 
 void MainWindow::recheckOpenFilesForExternalChanges() {
@@ -2940,7 +2864,7 @@ void MainWindow::recheckOpenFilesForExternalChanges() {
         continue;
       }
       checkedPaths.insert(filePath);
-      if (checkExternalModification(filePath)) {
+      if (checkExternalModification(filePath, false)) {
         handleExternalModification(filePath, true);
       }
     }
@@ -2948,27 +2872,15 @@ void MainWindow::recheckOpenFilesForExternalChanges() {
 }
 
 bool MainWindow::isOpenFileModified(const QString &filePath) const {
-  const QString normalizedPath = QDir::cleanPath(filePath);
-  for (LightpadTabWidget *tabWidget : allTabWidgets()) {
-    if (!tabWidget) {
-      continue;
-    }
-    for (int i = 0; i < tabWidget->count(); ++i) {
-      if (QDir::cleanPath(tabWidget->getFilePath(i)) != normalizedPath) {
-        continue;
-      }
-      LightpadPage *page = tabWidget->getPage(i);
-      TextArea *area = page ? page->getTextArea() : nullptr;
-      if (area && area->document() && area->document()->isModified()) {
-        return true;
-      }
-    }
-  }
-  return false;
+  const QList<EditorTab> tabs = editorTabs(filePath);
+  return std::any_of(tabs.begin(), tabs.end(), [](const EditorTab &tab) {
+    return tab.editor->document()->isModified();
+  });
 }
 
 bool MainWindow::handleExternalModification(const QString &filePath,
-                                            bool allowOverwrite) {
+                                            bool allowOverwrite,
+                                            TextArea *savingEditor) {
   const QString normalizedPath = QDir::cleanPath(filePath);
   if (normalizedPath.isEmpty() ||
       m_externalChangePrompts.contains(normalizedPath)) {
@@ -2978,9 +2890,9 @@ bool MainWindow::handleExternalModification(const QString &filePath,
   const QString fileName = QFileInfo(normalizedPath).fileName();
 
   if (allowOverwrite && !isOpenFileModified(normalizedPath)) {
-    reloadOpenFileFromDisk(normalizedPath);
-    statusBar()->showMessage(
-        tr("%1 changed on disk and was reloaded.").arg(fileName), 5000);
+    if (reloadOpenFileFromDisk(normalizedPath))
+      statusBar()->showMessage(
+          tr("%1 changed on disk and was reloaded.").arg(fileName), 5000);
     return false;
   }
 
@@ -2989,7 +2901,7 @@ bool MainWindow::handleExternalModification(const QString &filePath,
   msgBox.setWindowTitle(tr("File Changed on Disk"));
   msgBox.setIcon(ThemedMessageBox::Warning);
   msgBox.setText(
-      tr("<b>%1</b> has been modified by another program.").arg(fileName));
+      tr("<b>%1</b> has changed on disk.").arg(fileName.toHtmlEscaped()));
   msgBox.setInformativeText(
       allowOverwrite
           ? tr("You have unsaved changes. Choose Reload from Disk to discard "
@@ -3007,7 +2919,9 @@ bool MainWindow::handleExternalModification(const QString &filePath,
   m_externalChangePrompts.remove(normalizedPath);
 
   if (result == ThemedMessageBox::No) {
-    reloadOpenFileFromDisk(normalizedPath);
+    reloadOpenFileFromDisk(normalizedPath,
+                           savingEditor ? savingEditor
+                                        : findEditorTab(normalizedPath).editor);
     return false;
   }
   if (result == ThemedMessageBox::Yes) {
@@ -3020,187 +2934,61 @@ bool MainWindow::handleExternalModification(const QString &filePath,
   return false;
 }
 
-bool MainWindow::reloadOpenFileFromDisk(const QString &filePath) {
-  const bool previewOnly = isPreviewOnlyFile(filePath);
-  bool ok = false;
-  bool truncated = false;
-  FileOpenGuard::TextFormat format;
-  const QString diskText = FileOpenGuard::readTextCapped(
-      filePath, previewOnly ? FileOpenGuard::PreviewBytes : 0, &truncated, &ok,
-      &format);
-  if (!ok) {
+bool MainWindow::reloadOpenFileFromDisk(const QString &filePath,
+                                        TextArea *discardEdits) {
+  const auto tabs = editorTabs(filePath);
+  if (tabs.isEmpty())
+    return false;
+  const bool full =
+      std::any_of(tabs.begin(), tabs.end(), [](const EditorTab &tab) {
+        return !tab.editor->isFilePreview();
+      });
+  const auto file = FileOpenGuard::readFileCapped(
+      filePath, full ? 0 : FileOpenGuard::PreviewBytes);
+  if (!file) {
+    statusBar()->showMessage(tr("Cannot reload %1.").arg(filePath), 5000);
     return false;
   }
-  m_fileFormats.insert(QDir::cleanPath(filePath), format);
+  QString text;
+  if (full) {
+    FileOpenGuard::TextFormat format;
+    text = FileOpenGuard::decodeText(file->bytes, &format);
+    m_fileFormats.insert(QDir::cleanPath(filePath), format);
+  }
 
-  for (LightpadTabWidget *tabWidget : allTabWidgets()) {
-    if (!tabWidget) {
+  for (const EditorTab &tab : tabs) {
+    if (tab.editor->isFilePreview()) {
+      tab.editor->setFilePreview(file->bytes, file->truncated);
+    } else if (tab.editor != discardEdits && tab.editor->changesUnsaved()) {
+      // Reloading one pane is not permission to discard another pane's work.
+      tab.editor->setProperty(kStaleEditorProperty, true);
       continue;
+    } else {
+      replaceEditorContentsKeepingUndo(tab.editor, text);
     }
-    for (int i = 0; i < tabWidget->count(); ++i) {
-      if (QDir::cleanPath(tabWidget->getFilePath(i)) != filePath) {
-        continue;
-      }
-      LightpadPage *page = tabWidget->getPage(i);
-      TextArea *area = page ? page->getTextArea() : nullptr;
-      if (!area) {
-        continue;
-      }
-      if (previewOnly) {
-        area->setPlainText(diskText);
-      } else {
-        // Ctrl+Z brings back what the reload replaced.
-        replaceEditorContentsKeepingUndo(area, diskText);
-      }
-      area->document()->setModified(false);
-      area->removeIconUnsaved();
-      if (previewOnly) {
-        area->setReadOnly(truncated);
-      }
-    }
+    markEditorSaved(tab.editor);
+    trackRecoveryEditor(tab.editor);
   }
 
-  recordFileTimestamp(filePath);
+  recordFileState(filePath, *file);
   watchOpenFile(filePath);
-  if (autoSaveManager) {
-    autoSaveManager->markSaved(filePath);
-  }
-  notifyDiagnosticsFileOpened(filePath);
+  updateAutoSave(filePath);
+  if (full)
+    notifyDiagnosticsFileOpened(filePath);
   return true;
 }
 
 bool MainWindow::writeOpenFileToDisk(const QString &filePath) {
-  TextArea *textArea = nullptr;
-  LightpadTabWidget *targetTabWidget = nullptr;
-  int targetTabIndex = -1;
-
-  for (LightpadTabWidget *tabWidget : allTabWidgets()) {
-    if (!tabWidget) {
-      continue;
-    }
-    for (int i = 0; i < tabWidget->count(); ++i) {
-      if (QDir::cleanPath(tabWidget->getFilePath(i)) != filePath) {
-        continue;
-      }
-      LightpadPage *page = tabWidget->getPage(i);
-      if (page && page->getTextArea()) {
-        textArea = page->getTextArea();
-        targetTabWidget = tabWidget;
-        targetTabIndex = i;
-        break;
-      }
-    }
-    if (textArea) {
-      break;
-    }
-  }
-
-  if (!textArea) {
-    return false;
-  }
-  if (textArea->isReadOnly() ||
-      (findReplacePanel && findReplacePanel->isBusy()))
-    return false;
-
-  if (isPreviewOnlyFile(filePath)) {
-    ThemedMessageBox::warning(
-        this, tr("This is only a preview"),
-        tr("Lightpad loaded just part of %1, so overwriting it would throw "
-           "away the rest. The file has been left untouched.")
-            .arg(QFileInfo(filePath).fileName()));
-    return false;
-  }
-
-  const QString normalizedPath = QDir::cleanPath(filePath);
-  m_internalFileWrites.insert(normalizedPath);
-  QTimer::singleShot(1000, this, [this, normalizedPath]() {
-    m_internalFileWrites.remove(normalizedPath);
-  });
-  const QString languageId = effectiveLanguageIdForFile(filePath);
-  const QString textToSave = normalizeEditorTextForSave(
-      filePath, languageId, textArea->toPlainText(), getTabWidth());
-  replaceEditorContentsKeepingUndo(textArea, textToSave);
-  FileOpenGuard::TextFormat format = m_fileFormats.value(normalizedPath);
-  const QByteArray bytes = FileOpenGuard::encodeText(textToSave, &format);
-  QString writeError;
-  if (!FileOpenGuard::writeFileAtomically(normalizedPath, bytes, &writeError)) {
-    m_internalFileWrites.remove(normalizedPath);
-    ThemedMessageBox::critical(
-        this, tr("Save Failed"),
-        tr("Could not save %1: %2")
-            .arg(QFileInfo(normalizedPath).fileName(), writeError));
-    return false;
-  }
-  m_fileFormats.insert(normalizedPath, format);
-
-  textArea->document()->setModified(false);
-  textArea->removeIconUnsaved();
-  recordFileTimestamp(normalizedPath);
-  watchOpenFile(normalizedPath);
-
-  if (targetTabWidget && targetTabIndex >= 0) {
-    targetTabWidget->setTabText(targetTabIndex,
-                                QFileInfo(normalizedPath).fileName());
-  }
-  notifyDiagnosticsFileSaved(normalizedPath);
-  if (autoSaveManager) {
-    autoSaveManager->markSaved(normalizedPath);
-  }
-  if (testPanel) {
-    testPanel->notifyFileSaved(normalizedPath);
-  }
-  return true;
-}
-
-void MainWindow::trimTrailingWhitespace(TextArea *textArea) {
-  if (!textArea) {
-    return;
-  }
-
-  QTextCursor cursor(textArea->document());
-  cursor.beginEditBlock();
-
-  QTextBlock block = textArea->document()->firstBlock();
-  while (block.isValid()) {
-    QString text = block.text();
-    int originalLength = text.length();
-
-    int i = originalLength - 1;
-    while (i >= 0 && (text[i] == ' ' || text[i] == '\t')) {
-      --i;
-    }
-
-    int newLength = i + 1;
-    if (newLength < originalLength) {
-      cursor.setPosition(block.position() + newLength);
-      cursor.setPosition(block.position() + originalLength,
-                         QTextCursor::KeepAnchor);
-      cursor.removeSelectedText();
-    }
-
-    block = block.next();
-  }
-
-  cursor.endEditBlock();
-}
-
-void MainWindow::ensureFinalNewline(TextArea *textArea) {
-  if (!textArea) {
-    return;
-  }
-
-  QString text = textArea->toPlainText();
-  if (!text.isEmpty() && !text.endsWith('\n')) {
-    QTextCursor cursor(textArea->document());
-    cursor.movePosition(QTextCursor::End);
-    cursor.insertText("\n");
-  }
+  return writeEditor(findEditorTab(filePath), filePath, false);
 }
 
 void MainWindow::formatCurrentDocument() {
-  auto page = currentTabWidget()->getCurrentPage();
-  QString filePath = page ? page->getFilePath() : QString();
+  auto *tabs = currentTabWidget();
+  auto *textArea = getCurrentTextArea();
+  if (!textArea || textArea->isReadOnly())
+    return;
 
+  const QString filePath = tabs->getFilePath(tabs->currentIndex());
   if (filePath.isEmpty()) {
     ThemedMessageBox::information(
         this, "Format Document",
@@ -3208,12 +2996,9 @@ void MainWindow::formatCurrentDocument() {
     return;
   }
 
-  auto textArea = getCurrentTextArea();
-  on_actionSave_triggered();
-
-  if (textArea && textArea->changesUnsaved()) {
-    ThemedMessageBox::warning(this, "Format Document",
-                              "Could not save the file. Formatting cancelled.");
+  if (!saveTab(tabs, tabs->currentIndex())) {
+    statusBar()->showMessage(
+        tr("Formatting cancelled because the file was not saved."), 5000);
     return;
   }
 
@@ -3441,18 +3226,6 @@ void MainWindow::formatCurrentDocument() {
   (*runCurrentStage)();
 }
 
-void MainWindow::setFilePathAsTabText(QString filePath) {
-
-  auto fileName = QFileInfo(filePath).fileName();
-
-  LightpadTabWidget *tabWidget = currentTabWidget();
-  auto tabIndex = tabWidget->currentIndex();
-  auto tabText = tabWidget->tabText(tabIndex);
-
-  setMainWindowTitle(fileName);
-  tabWidget->setTabText(tabIndex, fileName);
-}
-
 void MainWindow::closeCurrentTab() {
   LightpadTabWidget *tabWidget = currentTabWidget();
   if (tabWidget)
@@ -3488,10 +3261,7 @@ void MainWindow::setupTabWidgetConnections(LightpadTabWidget *tabWidget) {
                    });
   QObject::connect(tabWidget, &LightpadTabWidget::tabClosed, this,
                    [this](const QString &filePath) {
-                     if (!filePath.isEmpty() && !isFileOpenInEditor(filePath)) {
-                       notifyDiagnosticsFileClosed(filePath);
-                       unwatchOpenFileIfUnused(filePath);
-                     }
+                     unwatchOpenFileIfUnused(filePath);
                      if (findReplacePanel) {
                        findReplacePanel->setTextArea(getCurrentTextArea());
                      }
@@ -3503,41 +3273,25 @@ void MainWindow::setupTabWidgetConnections(LightpadTabWidget *tabWidget) {
                    });
 }
 
-void MainWindow::refreshRunAndDebugActionLabels() {
-  LightpadTabWidget *tabWidget = currentTabWidget();
-  const QString fileName =
-      tabWidget ? tabWidget->tabText(tabWidget->currentIndex()) : QString();
-  updateRunAndDebugActionLabels(fileName);
-}
-
-void MainWindow::updateRunAndDebugActionLabels(const QString &fileName) {
-  Q_UNUSED(fileName);
-  refreshLaunchButtons();
-}
-
 void MainWindow::updateTabWidgetContext(LightpadTabWidget *tabWidget,
                                         int index) {
-  if (!tabWidget) {
+  if (!tabWidget || tabWidget != currentTabWidget()) {
     return;
   }
 
-  auto text = tabWidget->tabText(index);
-  setMainWindowTitle(text);
-
-  updateRunAndDebugActionLabels(text);
+  setMainWindowTitle(tabWidget->tabText(index));
+  refreshLaunchButtons();
 
   QString filePath = tabWidget->getFilePath(index);
-  if (!filePath.isEmpty()) {
+  if (!filePath.isEmpty() && !tabWidget->isViewerTab(index)) {
     watchOpenFile(filePath);
-    if (checkExternalModification(filePath)) {
+    if (checkExternalModification(filePath, false)) {
       handleExternalModification(filePath, true);
     }
   }
-  applyHighlightForFile(filePath);
-
   setupTextArea();
 
-  if (findReplacePanel && tabWidget == currentTabWidget()) {
+  if (findReplacePanel) {
     findReplacePanel->setTextArea(getCurrentTextArea());
   }
 
@@ -3547,13 +3301,11 @@ void MainWindow::updateTabWidgetContext(LightpadTabWidget *tabWidget,
     if (view) {
       registerTreeView(view);
     }
-    if (tabWidget == currentTabWidget() && !filePath.isEmpty()) {
+    if (!filePath.isEmpty()) {
       page->revealPath(filePath);
     }
   }
-  if (tabWidget == currentTabWidget()) {
-    updateBreadcrumb(filePath);
-  }
+  updateBreadcrumb(filePath);
 
   updatePythonEnvironmentLabel();
   refreshTestTargetButton();
@@ -3562,7 +3314,8 @@ void MainWindow::updateTabWidgetContext(LightpadTabWidget *tabWidget,
     problemsPanel->setCurrentFilePath(filePath);
   }
   refreshProblemsStatusForCurrentFile();
-  if (m_languageFeatureManager && !filePath.isEmpty()) {
+  if (m_languageFeatureManager && !filePath.isEmpty() && page &&
+      page->getTextArea() && !page->getTextArea()->isFilePreview()) {
     const QString languageId = effectiveLanguageIdForFile(filePath);
     switch (m_languageFeatureManager->serverHealth(languageId)) {
     case ServerHealthStatus::Starting:
@@ -3606,100 +3359,55 @@ void MainWindow::setupTabWidget() {
 }
 
 void MainWindow::setupCompletionSystem() {
-
-  auto &registry = CompletionProviderRegistry::instance();
-
-  registry.registerProvider(std::make_shared<KeywordCompletionProvider>());
-
-  registry.registerProvider(std::make_shared<SnippetCompletionProvider>());
-
-  registry.registerProvider(std::make_shared<PluginCompletionProvider>());
-  registerSqlCompletion();
-
-  m_lspCompletionProvider = std::make_shared<LspCompletionProvider>(nullptr);
-  registry.registerProvider(m_lspCompletionProvider);
-
-  connect(qApp, &QApplication::focusChanged, this,
-          [this](QWidget *, QWidget *now) {
-            if (!now || now->window() != this || !m_lspCompletionProvider) {
-              return;
-            }
-            auto &providers = CompletionProviderRegistry::instance();
-            if (providers.getProvider(m_lspCompletionProvider->id()) !=
-                m_lspCompletionProvider) {
-              providers.registerProvider(m_lspCompletionProvider);
-            }
-          });
-
   m_completionEngine = new CompletionEngine(this);
+  auto &providers = m_completionEngine->localProviders();
+  providers.registerProvider(std::make_shared<KeywordCompletionProvider>());
+  providers.registerProvider(std::make_shared<SnippetCompletionProvider>());
+  providers.registerProvider(std::make_shared<PluginCompletionProvider>());
+  registerSqlCompletion();
+  m_lspCompletionProvider = std::make_shared<LspCompletionProvider>(nullptr);
+  providers.registerProvider(m_lspCompletionProvider);
+}
 
-  QStringList providerIds = registry.allProviderIds();
-  if (providerIds.isEmpty()) {
-    LOG_WARNING("Completion system initialized but no providers registered");
-  } else {
-    LOG_INFO("Completion system initialized with providers: " +
-             providerIds.join(", "));
-  }
+void MainWindow::refreshEditorActions() {
+  auto *editor = getCurrentTextArea();
+  const bool editable = editor && !editor->isReadOnly();
+  for (auto *action :
+       {ui->actionSave, ui->actionSave_as, ui->actionCut, ui->actionPaste,
+        ui->actionToggle_Undo, ui->actionToggle_Redo, ui->actionFormat_Document,
+        ui->actionToggle_Line_Comment, ui->actionMove_Line_Up,
+        ui->actionMove_Line_Down, ui->actionDuplicate_Line_Down,
+        ui->actionDuplicate_Line_Up, ui->actionTransform_Uppercase,
+        ui->actionTransform_Lowercase, ui->actionTransform_Title_Case,
+        ui->actionSort_Lines_Ascending, ui->actionSort_Lines_Descending})
+    action->setEnabled(editable);
+  ui->actionCopy->setEnabled(editor);
 }
 
 void MainWindow::setupTextArea() {
-
-  if (getCurrentTextArea()) {
-    auto *textArea = getCurrentTextArea();
+  refreshEditorActions();
+  if (m_completionEngine)
+    m_completionEngine->cancelPendingRequests();
+  if (auto *textArea = getCurrentTextArea()) {
     textArea->setMainWindow(this);
     textArea->setFont(settings.mainFont);
     textArea->setTabWidth(settings.tabWidth);
     textArea->setVimModeEnabled(settings.vimModeEnabled);
     trackRecoveryEditor(textArea);
 
-    if (autoSaveManager && !textArea->property("autoSaveHooked").toBool()) {
+    if (!textArea->property("editorHooksInstalled").toBool()) {
+      auto *page = currentTabWidget()->getCurrentPage();
       connect(textArea->document(), &QTextDocument::modificationChanged, this,
-              [this, textArea](bool modified) {
-                if (!autoSaveManager || !textArea) {
-                  return;
-                }
-
-                QString filePath;
-                QObject *parentObject = textArea;
-                while (parentObject && filePath.isEmpty()) {
-                  if (auto *page = qobject_cast<LightpadPage *>(parentObject)) {
-                    filePath = page->getFilePath();
-                  }
-                  parentObject = parentObject->parent();
-                }
-
-                if (filePath.isEmpty()) {
-                  return;
-                }
-
-                if (modified) {
-                  autoSaveManager->markModified(filePath);
-                } else {
-                  autoSaveManager->markSaved(filePath);
-                }
+              [this, page]() { updateAutoSave(page->getFilePath()); });
+      connect(textArea, &QPlainTextEdit::textChanged, this,
+              [this, page, textArea]() {
+                const QString path = page->getFilePath();
+                if (m_languageFeatureManager && !path.isEmpty() &&
+                    !textArea->isFilePreview())
+                  notifyDiagnosticsFileChanged(
+                      path, documentText(textArea->document()));
               });
-      textArea->setProperty("autoSaveHooked", true);
-    }
-
-    if (m_languageFeatureManager &&
-        !textArea->property("diagnosticsHooked").toBool()) {
-      connect(textArea, &QPlainTextEdit::textChanged, this, [this, textArea]() {
-        if (!m_languageFeatureManager || !textArea) {
-          return;
-        }
-        QString filePath;
-        QObject *parentObject = textArea;
-        while (parentObject && filePath.isEmpty()) {
-          if (auto *page = qobject_cast<LightpadPage *>(parentObject)) {
-            filePath = page->getFilePath();
-          }
-          parentObject = parentObject->parent();
-        }
-        if (!filePath.isEmpty()) {
-          notifyDiagnosticsFileChanged(filePath, textArea->toPlainText());
-        }
-      });
-      textArea->setProperty("diagnosticsHooked", true);
+      textArea->setProperty("editorHooksInstalled", true);
     }
 
     ensureStatusLabels();
@@ -3726,8 +3434,12 @@ void MainWindow::setupTextArea() {
         applyHighlightForFile(filePath);
       }
     }
-
-    if (completer && !m_completionEngine)
-      textArea->setCompleter(completer);
+  } else {
+    if (m_lspCompletionProvider)
+      m_lspCompletionProvider->setClient(nullptr);
+    disconnectVimMode();
+    setLanguageHighlightLabel({});
+    if (vimStatusLabel)
+      vimStatusLabel->hide();
   }
 }

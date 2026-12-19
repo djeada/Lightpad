@@ -26,6 +26,7 @@ signals:
   void fileOpenRequested(const QString &path);
 
 private:
+  void applyTheme(const Theme &theme);
   void setMode(int mode);
   void openDiff(const QString &hash, const QString &filePath);
   Theme m_theme;

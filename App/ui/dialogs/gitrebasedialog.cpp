@@ -24,7 +24,8 @@ static const QStringList REBASE_ACTIONS = {"pick",   "reword", "edit",
 
 GitRebaseDialog::GitRebaseDialog(GitIntegration *git, const Theme &theme,
                                  QWidget *parent)
-    : GitDialog(parent), m_git(git), m_theme(theme) {
+    : GitDialog(parent), m_git(git) {
+  m_theme = theme;
   setWindowTitle(tr("Interactive Rebase"));
   setGitDescription(
       tr("Prepare an ordered plan before rewriting commit history."));

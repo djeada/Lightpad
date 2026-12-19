@@ -977,6 +977,9 @@ void DebugValueInspector::applyArrayView() {
     return;
   const QString length = m_lengthExpression->text().trimmed();
   if (!length.isEmpty()) {
+    // Remember the selected view while the length is in flight. A step or
+    // console call can invalidate this request before viewArray() runs.
+    m_bufferView = true;
     m_lengthResolved = false;
     m_lengthRequest = m_client->evaluate(
         length, m_frameId,

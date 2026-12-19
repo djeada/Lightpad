@@ -26,7 +26,6 @@ public:
   qint64 processId() const;
 
   qint64 writeData(const QByteArray &data);
-  bool interruptProcessGroup();
   bool isShellInForeground() const;
   QString currentWorkingDirectory() const;
 

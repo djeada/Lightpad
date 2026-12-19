@@ -22,7 +22,7 @@ public:
   void showDialog();
 
   void applyTheme(const Theme &theme) override;
-  void applyTheme(const ThemeDefinition &theme);
+  void applyTheme(const ThemeDefinition &theme) override;
 
 signals:
 
@@ -41,7 +41,6 @@ private:
   QLineEdit *m_lineEdit;
   QLabel *m_infoLabel;
   int m_maxLine;
-  Theme m_theme;
 };
 
 #endif

@@ -1,4 +1,4 @@
-#include "findreplacesearch.h"
+#include "ui/panels/findreplacesearch.h"
 
 #include <QDir>
 #include <QFile>

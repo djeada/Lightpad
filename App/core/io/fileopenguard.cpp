@@ -49,7 +49,11 @@ Assessment assess(const QString &filePath, qint64 largeThreshold) {
   }
 
   const QByteArray sample = file.read(BinarySampleBytes);
-  file.close();
+  if (file.error() != QFileDevice::NoError) {
+    result.verdict = Verdict::Unreadable;
+    result.summary = QObject::tr("%1 cannot be read.").arg(info.fileName());
+    return result;
+  }
 
   result.looksBinary = looksBinary(sample);
 
@@ -85,13 +89,11 @@ QString decodeText(const QByteArray &bytes, TextFormat *format,
   static const QByteArray utf8Bom("\xEF\xBB\xBF");
 
   TextFormat detected;
-  const bool hasBom = bytes.startsWith(utf8Bom);
-  const QByteArray payload = hasBom ? bytes.mid(utf8Bom.size()) : bytes;
-
+  // QStringDecoder consumes one leading BOM. A second U+FEFF is text.
   QStringDecoder decoder(QStringDecoder::Utf8,
                          truncated ? QStringConverter::Flag::Default
                                    : QStringConverter::Flag::Stateless);
-  QString text = decoder.decode(payload);
+  QString text = decoder.decode(bytes);
 
   if (decoder.hasError()) {
     text = QString::fromLatin1(bytes);
@@ -99,12 +101,15 @@ QString decodeText(const QByteArray &bytes, TextFormat *format,
     detected.hasBom = false;
   } else {
     detected.encoding = TextEncoding::Utf8;
-    detected.hasBom = hasBom;
+    detected.hasBom = bytes.startsWith(utf8Bom);
   }
 
   const qsizetype crlfCount = text.count(QStringLiteral("\r\n"));
+  const qsizetype crCount = text.count(QLatin1Char('\r')) - crlfCount;
   const qsizetype lfCount = text.count(QLatin1Char('\n')) - crlfCount;
-  if (crlfCount > lfCount) {
+  if (crCount > crlfCount && crCount > lfCount) {
+    detected.lineEnding = QStringLiteral("\r");
+  } else if (crlfCount > lfCount) {
     detected.lineEnding = QStringLiteral("\r\n");
   } else if (lfCount > 0) {
     detected.lineEnding = QStringLiteral("\n");
@@ -112,6 +117,8 @@ QString decodeText(const QByteArray &bytes, TextFormat *format,
   if (crlfCount > 0) {
     text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
   }
+  if (crCount > 0)
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
 
   if (format) {
     *format = detected;
@@ -179,34 +186,33 @@ bool writeFileAtomically(const QString &filePath, const QByteArray &data,
   return true;
 }
 
-QString readTextCapped(const QString &filePath, qint64 maxBytes,
-                       bool *truncated, bool *ok, TextFormat *format) {
-  if (truncated) {
-    *truncated = false;
-  }
-  if (ok) {
-    *ok = false;
-  }
-
+std::optional<FileContents> readFileCapped(const QString &filePath,
+                                           qint64 maxBytes) {
   QFile file(filePath);
-  if (!file.open(QIODevice::ReadOnly)) {
-    return QString();
-  }
+  if (!file.open(QIODevice::ReadOnly))
+    return std::nullopt;
 
   const qint64 total = file.size();
-  const qint64 limit = maxBytes <= 0 ? total : qMin(maxBytes, total);
-
-  QByteArray bytes = file.read(limit);
-  file.close();
-
-  if (truncated) {
-    *truncated = limit < total;
+  // Enforce the limit even if the file grows between size() and read().
+  const QByteArray bytes = maxBytes > 0 ? file.read(maxBytes) : file.readAll();
+  const bool capped = maxBytes > 0 && !file.atEnd();
+  // A short read must not become an editable buffer that could later
+  // replace the complete file.
+  if (file.error() != QFileDevice::NoError ||
+      bytes.size() < (maxBytes > 0 ? qMin(maxBytes, total) : total)) {
+    return std::nullopt;
   }
-  if (ok) {
-    *ok = true;
-  }
+  return FileContents{bytes, capped};
+}
 
-  return decodeText(bytes, format, limit < total);
+QString readTextCapped(const QString &filePath, qint64 maxBytes,
+                       bool *truncated, bool *ok, TextFormat *format) {
+  const auto file = readFileCapped(filePath, maxBytes);
+  if (truncated)
+    *truncated = file && file->truncated;
+  if (ok)
+    *ok = file.has_value();
+  return file ? decodeText(file->bytes, format, file->truncated) : QString();
 }
 
 } // namespace FileOpenGuard

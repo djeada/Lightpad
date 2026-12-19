@@ -1,5 +1,6 @@
 #include "dapclient.h"
 #include "../core/logging/logger.h"
+#include "../core/serverprocess.h"
 
 #include <QDir>
 #include <QJsonDocument>
@@ -135,7 +136,7 @@ bool DapClient::startServer(const QString &program,
   m_serverArguments = arguments;
   m_serverOutput.clear();
 
-  QProcess *server = new QProcess(this);
+  auto *server = new ServerProcess(this);
   m_serverProcess = server;
   server->setProgram(program);
   server->setArguments(arguments);
@@ -162,7 +163,7 @@ bool DapClient::startServer(const QString &program,
 
   LOG_INFO(QString("Started debug adapter server: %1").arg(program));
 
-  QTimer::singleShot(SERVER_LISTEN_TIMEOUT_MS, this, [this, server]() {
+  QTimer::singleShot(SERVER_LISTEN_TIMEOUT_MS, server, [this, server]() {
     if (m_serverProcess == server && !m_socket) {
       abortStartup(QString("Debug adapter did not report a listening address "
                            "within %1 seconds")
@@ -217,7 +218,7 @@ void DapClient::onServerOutput(bool isStderr) {
   m_serverOutput.clear();
 
   if (!connectSocket(host, port)) {
-    shutdownServerProcess();
+    releaseProcess(m_serverProcess);
   }
 }
 
@@ -256,24 +257,17 @@ void DapClient::onServerFinished(int exitCode,
   emit terminated();
 }
 
-void DapClient::shutdownServerProcess() {
-  QProcess *server = m_serverProcess;
-  if (!server) {
+void DapClient::releaseProcess(ServerProcess *&process) {
+  if (!process)
     return;
-  }
-  m_serverProcess = nullptr;
-  server->disconnect(this);
-
-  if (server->state() != QProcess::NotRunning) {
-    server->terminate();
-    QTimer::singleShot(2000, server, [server]() {
-      if (server->state() != QProcess::NotRunning) {
-        server->kill();
-      }
-      server->deleteLater();
-    });
+  auto *retired = process;
+  process = nullptr;
+  retired->disconnect(this);
+  if (retired->state() == QProcess::NotRunning) {
+    retired->deleteLater();
   } else {
-    server->deleteLater();
+    connect(retired, &QProcess::finished, retired, &QObject::deleteLater);
+    retired->terminateWithTimeout();
   }
 }
 
@@ -333,7 +327,7 @@ bool DapClient::start(const QString &program, const QStringList &arguments) {
 
   m_serverProgram.clear();
   m_serverArguments.clear();
-  m_process = new QProcess(this);
+  m_process = new ServerProcess(this);
   m_process->setProgram(program);
   m_process->setArguments(arguments);
 
@@ -382,19 +376,22 @@ void DapClient::stop(bool terminateDebuggee) {
   if (disconnectSent) {
     if (m_process) {
       m_process->waitForBytesWritten(500);
-      m_process->waitForFinished(500);
+      // The write can deliver finished() and release the adapter.
+      if (m_process)
+        m_process->waitForFinished(500);
     }
 #ifdef QT_NO_NETWORK
 #else
     if (m_socket) {
       m_socket->flush();
-      m_socket->waitForBytesWritten(500);
+      if (m_socket)
+        m_socket->waitForBytesWritten(500);
     }
 #endif
   }
 
   shutdownChannel();
-  shutdownServerProcess();
+  releaseProcess(m_serverProcess);
 
   resetSessionState();
   m_stopping = false;
@@ -441,22 +438,8 @@ bool DapClient::writeToAdapter(const QByteArray &bytes) {
 }
 
 void DapClient::shutdownChannel() {
-  if (QProcess *proc = m_process) {
-    m_process = nullptr;
-    proc->disconnect(this);
-
-    if (proc->state() != QProcess::NotRunning) {
-      proc->terminate();
-
-      QTimer::singleShot(2000, proc, [proc]() {
-        if (proc->state() != QProcess::NotRunning) {
-          proc->kill();
-        }
-        proc->deleteLater();
-      });
-    } else {
-      proc->deleteLater();
-    }
+  if (m_process) {
+    releaseProcess(m_process);
     return;
   }
 
@@ -491,7 +474,7 @@ void DapClient::onChannelClosed() {
   LOG_INFO("Debug adapter connection closed");
 
   shutdownChannel();
-  shutdownServerProcess();
+  releaseProcess(m_serverProcess);
   resetSessionState();
 
   if (m_stopping || previousState == State::Terminated ||
@@ -518,6 +501,10 @@ bool DapClient::isReady() const {
 
 bool DapClient::isDebugging() const {
   return m_state == State::Running || m_state == State::Stopped;
+}
+
+bool DapClient::acceptsBreakpoints() const {
+  return isDebugging() || (isReady() && m_adapterInitialized);
 }
 
 void DapClient::launch(const QString &program, const QStringList &args,
@@ -2013,6 +2000,7 @@ void DapClient::handleEvent(const QString &event, const QJsonObject &body) {
   } else if (event == "initialized") {
 
     LOG_DEBUG("DAP: Adapter initialized, ready for configuration");
+    m_adapterInitialized = true;
     emit adapterInitialized();
   }
 }
@@ -2102,6 +2090,9 @@ void DapClient::doInitialize() {
 void DapClient::setState(State state) {
   if (m_state != state) {
     m_state = state;
+    if (state != State::Initializing && !isReady()) {
+      m_adapterInitialized = false;
+    }
     emit stateChanged(state);
   }
 }

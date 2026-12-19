@@ -2,15 +2,17 @@
 #include "dialogs/documentrecoverydialog.h"
 #include "mainwindow_internal.h"
 
-namespace {
-FileOpenGuard::TextFormat recoveryFormat(TextArea *area) {
+FileOpenGuard::TextFormat MainWindow::editorFormat(TextArea *area,
+                                                   const QString &path) const {
+  if (!path.isEmpty())
+    return m_fileFormats.value(QDir::cleanPath(path));
   const auto data = area->property("recoveryFormat").toMap();
   if (data.isEmpty())
     return {};
   return {FileOpenGuard::TextEncoding(data.value("encoding").toInt()),
           data.value("bom").toBool(), data.value("lineEnding").toString()};
 }
-} // namespace
+
 void MainWindow::setupDocumentRecovery() {
   m_documentRecovery = new DocumentRecovery(this);
   connect(m_documentRecovery, &DocumentRecovery::recoveryError, this,
@@ -47,19 +49,19 @@ void MainWindow::trackRecoveryEditor(TextArea *area) {
   for (auto *tabs : allTabWidgets()) {
     for (int i = 0; i < tabs->count(); ++i) {
       auto *page = tabs->getPage(i);
-      if (!page || page->getTextArea() != area || tabs->isViewerTab(i))
+      if (!page || page->getTextArea() != area)
         continue;
       const QString path = tabs->getFilePath(i);
       if (!path.isEmpty()) {
         m_documentRecovery->track(area, path, QFileInfo(path).fileName(),
-                                  m_fileFormats.value(QDir::cleanPath(path)));
+                                  editorFormat(area, path));
       } else {
         const QString original =
             area->property("recoveryOriginalPath").toString();
         const QString title = area->property("recoveryTitle").toString();
         m_documentRecovery->track(area, original,
                                   title.isEmpty() ? tabs->tabText(i) : title,
-                                  recoveryFormat(area));
+                                  editorFormat(area, path));
       }
       return;
     }
@@ -113,13 +115,7 @@ void MainWindow::showDocumentRecovery() {
         [this](const Recovery::Draft &draft, QString *error) {
           return m_documentRecovery->discard(draft, error);
         });
-    connect(&ThemeEngine::instance(), &ThemeEngine::themeChanged, dialog,
-            [dialog](const ThemeDefinition &theme) {
-              static_cast<StyledDialog *>(dialog)->applyTheme(theme);
-            });
   }
-  static_cast<StyledDialog *>(m_documentRecoveryDialog.data())
-      ->applyTheme(ThemeEngine::instance().activeTheme());
   m_documentRecoveryDialog->refresh();
   m_documentRecoveryDialog->show();
   m_documentRecoveryDialog->raise();

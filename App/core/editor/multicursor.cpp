@@ -24,8 +24,7 @@ void MultiCursorHandler::addCursorAbove() {
     newCursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor,
                            targetCol);
 
-    m_extraCursors.append(cursor);
-    m_editor->setTextCursor(newCursor);
+    moveMainCursor(newCursor);
   }
 }
 
@@ -46,8 +45,7 @@ void MultiCursorHandler::addCursorBelow() {
     newCursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor,
                            targetCol);
 
-    m_extraCursors.append(cursor);
-    m_editor->setTextCursor(newCursor);
+    moveMainCursor(newCursor);
   }
 }
 
@@ -55,34 +53,38 @@ void MultiCursorHandler::addCursorAtNextOccurrence() {
   if (!m_editor)
     return;
 
-  QTextCursor cursor = m_editor->textCursor();
-  QString word;
-
-  if (cursor.hasSelection()) {
-    word = cursor.selectedText();
-  } else {
-    cursor.select(QTextCursor::WordUnderCursor);
-    word = cursor.selectedText();
-    m_editor->setTextCursor(cursor);
-  }
-
+  const QString word = selectSearchWord();
   if (word.isEmpty())
     return;
 
-  m_lastSelectedWord = word;
-
-  int startSearchPos = cursor.selectionEnd();
-
   QTextDocument *doc = m_editor->document();
-  QTextCursor found = doc->find(word, startSearchPos);
+  const QTextCursor main = m_editor->textCursor();
+  const auto held = [&](const QTextCursor &match) {
+    const auto same = [&match](const QTextCursor &cursor) {
+      return cursor.selectionStart() == match.selectionStart();
+    };
+    return same(main) ||
+           std::any_of(m_extraCursors.begin(), m_extraCursors.end(), same);
+  };
 
-  if (found.isNull()) {
-    found = doc->find(word, 0);
-  }
-
-  if (!found.isNull() && found.selectionStart() != cursor.selectionStart()) {
-    m_extraCursors.append(cursor);
-    m_editor->setTextCursor(found);
+  // Forward to the end, then from the top back to here.
+  int from = main.selectionEnd();
+  bool wrapped = false;
+  while (true) {
+    const QTextCursor found = doc->find(word, from, m_findFlags);
+    if (found.isNull()) {
+      if (wrapped)
+        return;
+      wrapped = true;
+      from = 0;
+    } else if (!held(found)) {
+      moveMainCursor(found);
+      return;
+    } else if (wrapped && found.selectionStart() >= main.selectionStart()) {
+      return;
+    } else {
+      from = found.selectionEnd();
+    }
   }
 }
 
@@ -90,46 +92,45 @@ void MultiCursorHandler::addCursorsToAllOccurrences() {
   if (!m_editor)
     return;
 
-  QTextCursor cursor = m_editor->textCursor();
-  QString word;
-
-  if (cursor.hasSelection()) {
-    word = cursor.selectedText();
-  } else {
-    cursor.select(QTextCursor::WordUnderCursor);
-    word = cursor.selectedText();
-  }
-
+  const QString word = selectSearchWord();
   if (word.isEmpty())
     return;
 
-  m_lastSelectedWord = word;
   m_extraCursors.clear();
 
   QTextDocument *doc = m_editor->document();
-  QTextCursor searchCursor(doc);
-  QTextCursor firstCursor;
-  bool first = true;
+  QTextCursor found = doc->find(word, 0, m_findFlags);
+  if (found.isNull())
+    return;
+  m_editor->setTextCursor(found);
+  while (!(found = doc->find(word, found.selectionEnd(), m_findFlags)).isNull())
+    m_extraCursors.append(found);
+}
 
-  while (true) {
-    QTextCursor found = doc->find(word, searchCursor);
-    if (found.isNull())
-      break;
-
-    if (first) {
-      firstCursor = found;
-      first = false;
-    } else {
-      m_extraCursors.append(found);
-    }
-
-    searchCursor = found;
-    searchCursor.movePosition(QTextCursor::Right);
+QString MultiCursorHandler::selectSearchWord() {
+  QTextCursor cursor = m_editor->textCursor();
+  if (!cursor.hasSelection()) {
+    // Picked up from under the caret, so only whole words are meant; that holds
+    // for as long as the same word is being extended.
+    cursor.select(QTextCursor::WordUnderCursor);
+    m_editor->setTextCursor(cursor);
+    m_findFlags =
+        QTextDocument::FindCaseSensitively | QTextDocument::FindWholeWords;
+  } else if (cursor.selectedText() != m_lastSelectedWord) {
+    m_findFlags = QTextDocument::FindCaseSensitively;
   }
+  m_lastSelectedWord = cursor.selectedText();
+  return m_lastSelectedWord;
+}
 
-  if (!first) {
-    m_editor->setTextCursor(firstCursor);
+void MultiCursorHandler::moveMainCursor(const QTextCursor &cursor) {
+  const QTextCursor previous = m_editor->textCursor();
+  for (int i = m_extraCursors.size() - 1; i >= 0; --i) {
+    if (m_extraCursors.at(i) == cursor)
+      m_extraCursors.removeAt(i);
   }
+  m_extraCursors.append(previous);
+  m_editor->setTextCursor(cursor);
 }
 
 void MultiCursorHandler::clearExtraCursors() {

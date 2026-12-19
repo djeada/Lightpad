@@ -234,9 +234,8 @@ void LatexPreviewPanel::onBuildProcessFinished(
     diagnostics.append(diag);
   }
 
-  if (!diagnostics.isEmpty()) {
-    emit diagnosticsReady(diagnostics);
-  }
+  // An empty list clears what the previous build reported.
+  emit diagnosticsReady(diagnostics);
 
   if (success && !hasErrors) {
     m_statusLabel->setText("Build Succeeded");
@@ -304,8 +303,11 @@ QStringList LatexPreviewPanel::engineArgs() const {
   return args;
 }
 
-void LatexPreviewPanel::onSourceSaved() {
-  if (m_autoBuild && !m_building) {
+void LatexPreviewPanel::onSourceSaved(const QString &path) {
+  // The document usually includes other files of its folder.
+  const QString folder = QFileInfo(m_filePath).absolutePath() + '/';
+  if (m_autoBuild && !m_building && !m_filePath.isEmpty() &&
+      QFileInfo(path).absoluteFilePath().startsWith(folder)) {
     m_buildTimer.start();
   }
 }

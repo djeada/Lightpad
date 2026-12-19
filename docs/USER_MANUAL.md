@@ -65,6 +65,16 @@ without losing them.
 - **Drag and drop:** Drag files from file manager onto Lightpad
 - **Command line:** `lightpad filename.txt`
 
+### Working in Split Panes
+
+Use **View → Editor Layout → Open to the Side** (`Ctrl+Enter`) to open a second
+view of the current file. To work on a different file, choose **Split Editor
+Right** or **Split Editor Down** and open the file in the new group.
+
+Drag the divider to resize the panes. **Close Editor Group** closes the active
+group and asks about unsaved edits. If you close the group with the explorer,
+the explorer moves to the first remaining group.
+
 ### Editing Text
 
 Lightpad works like any standard text editor:
@@ -75,9 +85,19 @@ Lightpad works like any standard text editor:
 
 ### Saving Files
 
-- **Save:** `Ctrl+S` or File → Save
-- **Save As:** `Ctrl+Shift+S` or File → Save As
-- Unsaved files show an indicator in the tab
+- Use **File → Save** (`Ctrl+S`) to save the active editor.
+- Use **File → Save As** (`Ctrl+Shift+S`) to keep the original file and work
+  under a new name. The tab switches to the new file after the write succeeds.
+- Use **File → Save All** to save modified documents across all editor groups.
+  Lightpad asks for a filename for each new document.
+
+An indicator on a tab marks unsaved changes. If two panes have different edits
+to the same file, autosave waits and Save All asks you to resolve the conflict.
+Use **Save As** in one pane to keep both versions. Saving one version updates
+other panes that have no unsaved changes.
+
+Run and Debug save edits to named files first. Cancelling a required save stops
+the launch.
 
 ### Working with Tabs
 
@@ -343,14 +363,15 @@ Lightpad now checks a file before reading it:
 - **Binary files** (detected by a NUL byte in the opening 8 KB, the same rule
   Git uses) offer a read-only look or cancelling.
 
-A preview holds only part of the file, so it opens read-only and **saving it is
-refused** — writing the buffer back would discard everything after the preview.
-Autosave skips previews for the same reason.
+All previews are read-only, including binary files that fit within the 2 MB
+limit. Save, Save All, and autosave skip previews so that a partial view can
+never overwrite the full file.
 
 ### CSV and TSV Files
 
-`.csv` and `.tsv` files open as a table instead of text. The viewer is
-read-only; **Edit as text** (top right) reopens the file in the editor.
+`.csv` and `.tsv` files open as a read-only table. Choose **Edit as text**
+to work with the file in the editor. In a narrow pane the table controls wrap
+onto additional lines.
 
 - **Header row** — Lightpad guesses whether the first record is column names
   (a numeric column under a text first cell, or a row of distinct short labels)

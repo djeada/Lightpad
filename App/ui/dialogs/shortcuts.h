@@ -1,45 +1,33 @@
 #ifndef SHORTCUTS_H
 #define SHORTCUTS_H
 
-#include <QAbstractTableModel>
-#include <QButtonGroup>
-#include <QDialog>
+#include "styleddialog.h"
+#include <QKeySequence>
 
-class ShortcutsDialog;
+class QMainWindow;
+class QMenu;
+class QTreeWidget;
+class QTreeWidgetItem;
 
-class ShortcutsModel : public QAbstractTableModel {
-  Q_OBJECT
-public:
-  ShortcutsModel(QObject *parent = nullptr);
-  int rowCount(const QModelIndex &parent = QModelIndex()) const override;
-  int columnCount(const QModelIndex &parent = QModelIndex()) const override;
-  QVariant data(const QModelIndex &index,
-                int role = Qt::DisplayRole) const override;
-  void setParentWindow(ShortcutsDialog *window);
-
-private:
-  ShortcutsDialog *parentWindow;
-};
-
-namespace Ui {
-class ShortcutsDialog;
-}
-
-class ShortcutsDialog : public QDialog {
+// Every keyboard shortcut, read from the window's menus so that the list
+// cannot drift from them, plus the keys the editor handles itself.
+class ShortcutsDialog : public StyledDialog {
   Q_OBJECT
 
 public:
-  ShortcutsDialog(QWidget *parent = nullptr);
-  ~ShortcutsDialog();
-  int getSelectedButton();
-
-protected:
-  void resizeEvent(QResizeEvent *event) override;
+  explicit ShortcutsDialog(QMainWindow *window);
 
 private:
-  Ui::ShortcutsDialog *ui;
-  ShortcutsModel myModel;
-  QButtonGroup radioButtonsGroup;
+  void addMenu(const QMenu *menu, const QString &category);
+  QTreeWidgetItem *addShortcut(const QString &category, const QString &name,
+                               const QKeySequence &keys);
+  void filter(const QString &text);
+  void activate(QTreeWidgetItem *item);
+
+  QMainWindow *m_window;
+  QLineEdit *m_search;
+  QTreeWidget *m_tree;
+  QLabel *m_emptyState;
 };
 
 #endif

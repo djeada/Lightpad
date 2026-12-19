@@ -1516,7 +1516,6 @@ void TestPanel::openConfigurationDialog() {
   auto *dialog = new TestConfigurationDialog(
       this, m_configCombo->currentData().toString());
   dialog->setAttribute(Qt::WA_DeleteOnClose);
-  dialog->applyTheme(m_theme);
   dialog->show();
 }
 

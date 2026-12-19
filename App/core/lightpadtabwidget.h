@@ -1,15 +1,11 @@
 #ifndef LIGHTPADTABWIDGET_H
 #define LIGHTPADTABWIDGET_H
 
-#include <QMap>
 #include <QPlainTextEdit>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QToolButton>
 #include <functional>
-
-const QString unsavedDocumentLabel = "Unsaved Document";
-const int buttonSize = 25;
 
 class MainWindow;
 class LightpadPage;
@@ -47,10 +43,9 @@ public:
   using CloseGuard = std::function<bool(LightpadTabWidget *, int)>;
 
   LightpadTabWidget(QWidget *parent = nullptr);
-  void addNewTab();
-  void addViewerTab(QWidget *viewer, const QString &filePath);
+  void addNewTab(const QString &title = {});
   void addViewerTab(QWidget *viewer, const QString &filePath,
-                    const QString &projectRootPath);
+                    const QString &projectRootPath = {});
   void setMainWindow(MainWindow *window);
   void setTheme(const QString &backgroundColor, const QString &foregroundColor,
                 const QString &surfaceColor, const QString &hoverColor,
@@ -61,9 +56,9 @@ public:
   void forceCloseTab(int index);
   bool closeAllTabs();
   bool closeCurrentTab();
-  LightpadPage *getPage(int index);
-  LightpadPage *getCurrentPage();
-  QString getFilePath(int index);
+  LightpadPage *getPage(int index) const;
+  LightpadPage *getCurrentPage() const;
+  QString getFilePath(int index) const;
   bool isViewerTab(int index) const;
   bool isPinnedRunFile(const QString &filePath) const;
 
@@ -72,7 +67,6 @@ signals:
   void tabClosed(const QString &filePath);
 
 protected:
-  void resizeEvent(QResizeEvent *event) override;
   void tabRemoved(int index) override;
   void tabInserted(int index) override;
 
@@ -91,11 +85,12 @@ private slots:
   void onConfigureRunTab(int index);
 
 private:
+  void addPage(LightpadPage *page, const QString &title,
+               const QString &projectRootPath);
   void updateCloseButtons();
   void setupTabBar();
   MainWindow *mainWindow = nullptr;
   QToolButton *newTabButton;
-  QMap<QWidget *, QString> m_viewerFilePaths;
   CloseGuard m_closeGuard;
   QString m_foregroundColor;
   QString m_backgroundColor;

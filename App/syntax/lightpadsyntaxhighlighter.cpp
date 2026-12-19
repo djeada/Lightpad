@@ -176,7 +176,7 @@ static void loadHighlightingRules(QVector<HighlightingRule> &highlightingRules,
 
   if (!searchKeyword.isEmpty()) {
     QTextCharFormat searchFormat;
-    searchFormat.setBackground(QColor("#646464"));
+    searchFormat.setBackground(colors.searchFormat);
     highlightingRules.append(HighlightingRule(
         QRegularExpression(searchKeyword,
                            QRegularExpression::CaseInsensitiveOption),

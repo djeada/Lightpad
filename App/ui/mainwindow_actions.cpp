@@ -157,7 +157,8 @@ void MainWindow::runTestsForCurrentContext() {
   }
 
   if (!currentFilePath.isEmpty()) {
-    on_actionSave_triggered();
+    if (isOpenFileModified(currentFilePath) && !save(currentFilePath))
+      return;
     ensureProjectRootForPath(currentFilePath);
   }
 
@@ -314,20 +315,10 @@ void MainWindow::on_actionOpen_To_Side_triggered() {
   if (!m_splitEditorContainer)
     return;
 
-  TextArea *textArea = getCurrentTextArea();
-  if (!textArea)
-    return;
-
-  QString filePath;
-
   LightpadTabWidget *tabWidget = currentTabWidget();
-  if (tabWidget) {
-    int index = tabWidget->currentIndex();
-    if (index >= 0) {
-      filePath = tabWidget->getFilePath(index);
-    }
-  }
-
+  if (!tabWidget)
+    return;
+  const QString filePath = tabWidget->getFilePath(tabWidget->currentIndex());
   if (filePath.isEmpty())
     return;
 

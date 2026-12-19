@@ -1,4 +1,5 @@
 #include "git/gitintegration.h"
+#include "git/gitrebaseplan.h"
 #include "git/gitsubmodulemodel.h"
 #include <QDir>
 #include <QFile>
@@ -36,6 +37,14 @@ private slots:
   void testCleanRefusesEmptyPaths();
 
   void testSubmoduleLifecycle();
+
+  void testPathsWithSpecialCharacters();
+  void testUnstagingARenameRestoresBothNames();
+  void testUnstageAllKeepsAMerge();
+  void testRewordLeavesStagedFilesAlone();
+  void testChoosingTheDeletedSideRemovesTheFile();
+  void testResolvingKeepsNonUtf8Bytes();
+  void testRebaseMessagesSurviveAConflict();
 
 private:
   QTemporaryDir m_tempDir;
@@ -443,6 +452,137 @@ void TestGitRepoTools::testSubmoduleLifecycle() {
   QVERIFY(c.submodules().isEmpty());
   QVERIFY(!c.removeSubmodule(QString()));
   QVERIFY(!c.addSubmodule(QString(), "x"));
+}
+
+void TestGitRepoTools::testPathsWithSpecialCharacters() {
+  const QString repo = makeRepo("special");
+  commitFile(repo, "base.txt", "base\n", "base");
+  write(repo + "/café.txt", "x\n");
+  write(repo + "/a[1].txt", "x\n");
+  write(repo + "/a1.txt", "x\n");
+  GitIntegration g;
+  QVERIFY(g.setRepositoryPath(repo));
+  QVERIFY(g.cleanPreview().contains("café.txt"));
+  QVERIFY(g.stageFile("a[1].txt"));
+  QCOMPARE(out(repo, {"diff", "--cached", "--name-only"}), QString("a[1].txt"));
+}
+
+void TestGitRepoTools::testUnstagingARenameRestoresBothNames() {
+  const QString repo = makeRepo("rename");
+  commitFile(repo, "old.txt", "one\ntwo\nthree\n", "base");
+  QVERIFY(git(repo, {"mv", "old.txt", "new.txt"}));
+  GitIntegration g;
+  QVERIFY(g.setRepositoryPath(repo));
+  QVERIFY(g.unstageFile("new.txt"));
+  QCOMPARE(out(repo, {"diff", "--cached", "--name-only"}), QString());
+}
+
+void TestGitRepoTools::testUnstageAllKeepsAMerge() {
+  const QString repo = makeRepo("unstagemerge");
+  commitFile(repo, "a.txt", "a\n", "base");
+  const QString branch = out(repo, {"branch", "--show-current"});
+  QVERIFY(git(repo, {"checkout", "-q", "-b", "side"}));
+  commitFile(repo, "b.txt", "b\n", "side");
+  QVERIFY(git(repo, {"checkout", "-q", branch}));
+  commitFile(repo, "c.txt", "c\n", "main");
+  QVERIFY(git(repo, {"merge", "--no-commit", "--no-ff", "side"}));
+  GitIntegration g;
+  QVERIFY(g.setRepositoryPath(repo));
+  QVERIFY(g.unstageAll());
+  QCOMPARE(out(repo, {"diff", "--cached", "--name-only"}), QString());
+  QVERIFY(git(repo, {"rev-parse", "--verify", "MERGE_HEAD"}));
+
+  // A repository without commits has no HEAD to reset to.
+  const QString fresh = makeRepo("unstagefresh");
+  write(fresh + "/first.txt", "x\n");
+  QVERIFY(git(fresh, {"add", "first.txt"}));
+  QVERIFY(g.setRepositoryPath(fresh));
+  QVERIFY(g.unstageAll());
+  QVERIFY(git(fresh, {"add", "first.txt"}));
+  QVERIFY(g.unstageFile("first.txt"));
+  QCOMPARE(out(fresh, {"ls-files"}), QString());
+}
+
+void TestGitRepoTools::testRewordLeavesStagedFilesAlone() {
+  const QString repo = makeRepo("reword");
+  commitFile(repo, "a.txt", "a\n", "typo");
+  write(repo + "/b.txt", "b\n");
+  QVERIFY(git(repo, {"add", "b.txt"}));
+  GitIntegration g;
+  QVERIFY(g.setRepositoryPath(repo));
+  QVERIFY(g.rewordCommit(out(repo, {"rev-parse", "HEAD"}), "fixed"));
+  QCOMPARE(out(repo, {"log", "-1", "--format=%s"}), QString("fixed"));
+  QCOMPARE(out(repo, {"ls-tree", "--name-only", "HEAD"}), QString("a.txt"));
+  QCOMPARE(out(repo, {"diff", "--cached", "--name-only"}), QString("b.txt"));
+}
+
+void TestGitRepoTools::testChoosingTheDeletedSideRemovesTheFile() {
+  const QString repo = makeRepo("modifydelete");
+  commitFile(repo, "a.txt", "a\n", "base");
+  commitFile(repo, "keep.txt", "k\n", "keep");
+  const QString branch = out(repo, {"branch", "--show-current"});
+  QVERIFY(git(repo, {"checkout", "-q", "-b", "side"}));
+  QVERIFY(git(repo, {"rm", "-q", "a.txt"}));
+  QVERIFY(git(repo, {"commit", "-q", "-m", "delete"}));
+  QVERIFY(git(repo, {"checkout", "-q", branch}));
+  commitFile(repo, "a.txt", "changed\n", "modify");
+  QVERIFY(!git(repo, {"merge", "side"}));
+  GitIntegration g;
+  QVERIFY(g.setRepositoryPath(repo));
+  QVERIFY(g.resolveConflictTheirs("a.txt"));
+  QVERIFY(!QFile::exists(repo + "/a.txt"));
+  QVERIFY(!g.hasMergeConflicts());
+}
+
+void TestGitRepoTools::testResolvingKeepsNonUtf8Bytes() {
+  const QString repo = makeRepo("bytes");
+  commitFile(repo, "a.txt", "a\n", "base");
+  const QByteArray latin1("caf\xe9\n");
+  QFile file(repo + "/a.txt");
+  QVERIFY(file.open(QIODevice::WriteOnly));
+  file.write(latin1);
+  file.close();
+  GitIntegration g;
+  QVERIFY(g.setRepositoryPath(repo));
+  QVERIFY(!g.resolveConflictWith("a.txt", g.workingFileContent("a.txt")));
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  QCOMPARE(file.readAll(), latin1);
+}
+
+// The first reworded commit conflicts, so git asks for a message twice.
+void TestGitRepoTools::testRebaseMessagesSurviveAConflict() {
+  const QString repo = makeRepo("rebasemessages");
+  commitFile(repo, "a.txt", "base\n", "base");
+  const QString branch = out(repo, {"branch", "--show-current"});
+  QVERIFY(git(repo, {"checkout", "-q", "-b", "topic"}));
+  commitFile(repo, "a.txt", "topic\n", "first");
+  commitFile(repo, "b.txt", "b\n", "second");
+  commitFile(repo, "c.txt", "c\n", "third");
+  QVERIFY(git(repo, {"checkout", "-q", branch}));
+  commitFile(repo, "a.txt", "main\n", "main");
+  QVERIFY(git(repo, {"checkout", "-q", "topic"}));
+
+  QList<GitRebaseEntry> entries;
+  for (const char *rev : {"HEAD~2", "HEAD~1", "HEAD"}) {
+    GitRebaseEntry entry;
+    entry.commit.hash = out(repo, {"rev-parse", rev});
+    entry.commit.subject = out(repo, {"log", "-1", "--format=%s", rev});
+    entries << entry;
+  }
+  // Only the last one is reworded; the first stops on a conflict.
+  entries[2].action = GitRebaseAction::Reword;
+  entries[2].newMessage = "third, reworded";
+  GitRebasePlan plan;
+  plan.setEntries(entries);
+
+  GitIntegration g;
+  QVERIFY(g.setRepositoryPath(repo));
+  g.startInteractiveRebase(branch, plan);
+  QVERIFY(g.isRebaseInProgress());
+  QVERIFY(g.resolveConflictWith("a.txt", "both\n"));
+  QVERIFY(g.rebaseContinue());
+  QCOMPARE(out(repo, {"log", "-3", "--format=%s"}),
+           QString("third, reworded\nsecond\nfirst"));
 }
 
 QTEST_MAIN(TestGitRepoTools)

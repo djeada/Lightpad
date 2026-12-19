@@ -11,9 +11,7 @@ QColor withAlpha(QColor color, int alpha) {
   return color;
 }
 
-QColor mix(const QColor &a, const QColor &b, qreal t) {
-  return ThemeDefinition::lerp(a, b, t);
-}
+using ColorContrast::mix;
 
 QColor accentVariant(const QColor &accent, int hueShift, int saturationDelta,
                      int valueDelta) {
@@ -41,9 +39,9 @@ ThemeDefinition::ThemeDefinition() {
   colors.editorSelection = QColor("#213a35");
   colors.editorSelectionFg = QColor("#e4f3ed");
   colors.editorCursor = QColor("#7dffb2");
-  colors.editorFindMatch = QColor("#2fbf7140");
-  colors.editorFindMatchActive = QColor("#7dffb260");
-  colors.editorBracketMatch = QColor("#7dffb238");
+  colors.editorFindMatch = QColor("#402fbf71");
+  colors.editorFindMatchActive = QColor("#607dffb2");
+  colors.editorBracketMatch = QColor("#387dffb2");
   colors.editorIndentGuide = QColor("#222b30");
   colors.editorWhitespace = QColor("#2d383d");
 
@@ -105,7 +103,7 @@ ThemeDefinition::ThemeDefinition() {
 
   colors.accentPrimary = QColor("#7dffb2");
   colors.accentSoft = QColor("#18372d");
-  colors.accentGlow = QColor("#7dffb226");
+  colors.accentGlow = QColor("#267dffb2");
 
   colors.scrollTrack = QColor("#0c1014");
   colors.scrollThumb = QColor("#263832");
@@ -239,16 +237,16 @@ ThemeDefinition ThemeDefinition::fromClassicTheme(const Theme &c,
   d.colors.editorBg = c.backgroundColor;
   d.colors.editorFg = c.foregroundColor;
   d.colors.editorGutter = c.lineNumberAreaColor;
-  d.colors.editorGutterFg = lerp(c.foregroundColor, c.backgroundColor, 0.5);
+  d.colors.editorGutterFg = mix(c.foregroundColor, c.backgroundColor, 0.5);
   d.colors.editorLineHighlight = c.highlightColor;
-  d.colors.editorSelection = lerp(c.accentColor, c.backgroundColor, 0.7);
+  d.colors.editorSelection = mix(c.accentColor, c.backgroundColor, 0.7);
   d.colors.editorSelectionFg = c.foregroundColor;
   d.colors.editorCursor = c.accentColor;
   d.colors.editorFindMatch = c.searchFormat;
-  d.colors.editorFindMatchActive = lerp(c.searchFormat, c.foregroundColor, 0.3);
-  d.colors.editorBracketMatch = lerp(c.accentColor, c.backgroundColor, 0.6);
-  d.colors.editorIndentGuide = lerp(c.backgroundColor, c.foregroundColor, 0.08);
-  d.colors.editorWhitespace = lerp(c.backgroundColor, c.foregroundColor, 0.12);
+  d.colors.editorFindMatchActive = mix(c.searchFormat, c.foregroundColor, 0.3);
+  d.colors.editorBracketMatch = mix(c.accentColor, c.backgroundColor, 0.6);
+  d.colors.editorIndentGuide = mix(c.backgroundColor, c.foregroundColor, 0.08);
+  d.colors.editorWhitespace = mix(c.backgroundColor, c.foregroundColor, 0.12);
 
   d.colors.syntaxKeyword = c.keywordFormat_0;
   d.colors.syntaxKeyword2 = c.keywordFormat_1;
@@ -269,33 +267,33 @@ ThemeDefinition ThemeDefinition::fromClassicTheme(const Theme &c,
   d.colors.surfaceBase = c.backgroundColor;
   d.colors.surfaceRaised = c.surfaceColor;
   d.colors.surfaceOverlay = c.surfaceAltColor;
-  d.colors.surfaceSunken = lerp(c.backgroundColor, QColor(Qt::black), 0.15);
-  d.colors.surfacePopover = lerp(c.surfaceColor, c.surfaceAltColor, 0.5);
+  d.colors.surfaceSunken = mix(c.backgroundColor, QColor(Qt::black), 0.15);
+  d.colors.surfacePopover = mix(c.surfaceColor, c.surfaceAltColor, 0.5);
 
   d.colors.borderDefault = c.borderColor;
-  d.colors.borderSubtle = lerp(c.borderColor, c.backgroundColor, 0.4);
-  d.colors.borderStrong = lerp(c.borderColor, c.foregroundColor, 0.2);
+  d.colors.borderSubtle = mix(c.borderColor, c.backgroundColor, 0.4);
+  d.colors.borderStrong = mix(c.borderColor, c.foregroundColor, 0.2);
   d.colors.borderFocus = c.accentColor;
 
   d.colors.textPrimary = c.foregroundColor;
-  d.colors.textSecondary = lerp(c.foregroundColor, c.backgroundColor, 0.35);
-  d.colors.textMuted = lerp(c.foregroundColor, c.backgroundColor, 0.55);
-  d.colors.textDisabled = lerp(c.foregroundColor, c.backgroundColor, 0.7);
+  d.colors.textSecondary = mix(c.foregroundColor, c.backgroundColor, 0.35);
+  d.colors.textMuted = mix(c.foregroundColor, c.backgroundColor, 0.55);
+  d.colors.textDisabled = mix(c.foregroundColor, c.backgroundColor, 0.7);
   d.colors.textInverse = c.backgroundColor;
   d.colors.textLink = c.accentColor;
 
   d.colors.btnPrimaryBg = c.accentColor;
   d.colors.btnPrimaryFg = c.backgroundColor;
-  d.colors.btnPrimaryHover = lerp(c.accentColor, c.foregroundColor, 0.15);
-  d.colors.btnPrimaryActive = lerp(c.accentColor, c.backgroundColor, 0.2);
+  d.colors.btnPrimaryHover = mix(c.accentColor, c.foregroundColor, 0.15);
+  d.colors.btnPrimaryActive = mix(c.accentColor, c.backgroundColor, 0.2);
   d.colors.btnSecondaryBg = c.surfaceColor;
   d.colors.btnSecondaryFg = c.foregroundColor;
   d.colors.btnSecondaryHover = c.hoverColor;
   d.colors.btnSecondaryActive = c.pressedColor;
   d.colors.btnDangerBg = c.errorColor;
   d.colors.btnDangerFg = QColor("#ffffff");
-  d.colors.btnDangerHover = lerp(c.errorColor, c.foregroundColor, 0.15);
-  d.colors.btnDangerActive = lerp(c.errorColor, c.backgroundColor, 0.2);
+  d.colors.btnDangerHover = mix(c.errorColor, c.foregroundColor, 0.15);
+  d.colors.btnDangerActive = mix(c.errorColor, c.backgroundColor, 0.2);
   d.colors.btnGhostHover = c.hoverColor;
   d.colors.btnGhostActive = c.pressedColor;
 
@@ -303,8 +301,8 @@ ThemeDefinition ThemeDefinition::fromClassicTheme(const Theme &c,
   d.colors.inputFg = c.foregroundColor;
   d.colors.inputBorder = c.borderColor;
   d.colors.inputBorderFocus = c.accentColor;
-  d.colors.inputPlaceholder = lerp(c.foregroundColor, c.backgroundColor, 0.55);
-  d.colors.inputSelection = lerp(c.accentColor, c.backgroundColor, 0.7);
+  d.colors.inputPlaceholder = mix(c.foregroundColor, c.backgroundColor, 0.55);
+  d.colors.inputSelection = mix(c.accentColor, c.backgroundColor, 0.7);
 
   d.colors.accentPrimary = c.accentColor;
   d.colors.accentSoft = c.accentSoftColor;
@@ -312,44 +310,44 @@ ThemeDefinition ThemeDefinition::fromClassicTheme(const Theme &c,
                                c.accentColor.blue(), 64);
 
   d.colors.scrollTrack = c.backgroundColor;
-  d.colors.scrollThumb = lerp(c.borderColor, c.backgroundColor, 0.3);
+  d.colors.scrollThumb = mix(c.borderColor, c.backgroundColor, 0.3);
   d.colors.scrollThumbHover = c.borderColor;
 
   d.colors.tabBg = c.backgroundColor;
   d.colors.tabActiveBg = c.surfaceColor;
   d.colors.tabActiveBorder = c.accentColor;
   d.colors.tabHoverBg = c.hoverColor;
-  d.colors.tabFg = lerp(c.foregroundColor, c.backgroundColor, 0.4);
+  d.colors.tabFg = mix(c.foregroundColor, c.backgroundColor, 0.4);
   d.colors.tabActiveFg = c.foregroundColor;
 
-  d.colors.treeSelectedBg = lerp(c.accentColor, c.backgroundColor, 0.85);
+  d.colors.treeSelectedBg = mix(c.accentColor, c.backgroundColor, 0.85);
   d.colors.treeHoverBg = c.hoverColor;
-  d.colors.treeIndentGuide = lerp(c.backgroundColor, c.foregroundColor, 0.08);
+  d.colors.treeIndentGuide = mix(c.backgroundColor, c.foregroundColor, 0.08);
 
   d.colors.termBg = c.backgroundColor;
   d.colors.termFg = c.foregroundColor;
   d.colors.termCursor = c.accentColor;
-  d.colors.termSelection = lerp(c.accentColor, c.backgroundColor, 0.7);
+  d.colors.termSelection = mix(c.accentColor, c.backgroundColor, 0.7);
 
   d.colors.ansiBlack = c.backgroundColor;
   d.colors.ansiRed = c.errorColor;
   d.colors.ansiGreen = c.successColor;
   d.colors.ansiYellow = c.warningColor;
   d.colors.ansiBlue = c.accentColor;
-  d.colors.ansiMagenta = lerp(c.errorColor, c.accentColor, 0.5);
-  d.colors.ansiCyan = lerp(c.accentColor, c.successColor, 0.5);
+  d.colors.ansiMagenta = mix(c.errorColor, c.accentColor, 0.5);
+  d.colors.ansiCyan = mix(c.accentColor, c.successColor, 0.5);
   d.colors.ansiWhite = c.foregroundColor;
 
-  d.colors.ansiBrightBlack = lerp(c.backgroundColor, c.foregroundColor, 0.35);
-  d.colors.ansiBrightRed = lerp(c.errorColor, c.foregroundColor, 0.2);
-  d.colors.ansiBrightGreen = lerp(c.successColor, c.foregroundColor, 0.2);
-  d.colors.ansiBrightYellow = lerp(c.warningColor, c.foregroundColor, 0.2);
-  d.colors.ansiBrightBlue = lerp(c.accentColor, c.foregroundColor, 0.2);
+  d.colors.ansiBrightBlack = mix(c.backgroundColor, c.foregroundColor, 0.35);
+  d.colors.ansiBrightRed = mix(c.errorColor, c.foregroundColor, 0.2);
+  d.colors.ansiBrightGreen = mix(c.successColor, c.foregroundColor, 0.2);
+  d.colors.ansiBrightYellow = mix(c.warningColor, c.foregroundColor, 0.2);
+  d.colors.ansiBrightBlue = mix(c.accentColor, c.foregroundColor, 0.2);
   d.colors.ansiBrightMagenta =
-      lerp(lerp(c.errorColor, c.accentColor, 0.5), c.foregroundColor, 0.2);
+      mix(mix(c.errorColor, c.accentColor, 0.5), c.foregroundColor, 0.2);
   d.colors.ansiBrightCyan =
-      lerp(lerp(c.accentColor, c.successColor, 0.5), c.foregroundColor, 0.2);
-  d.colors.ansiBrightWhite = lerp(c.foregroundColor, QColor(Qt::white), 0.2);
+      mix(mix(c.accentColor, c.successColor, 0.5), c.foregroundColor, 0.2);
+  d.colors.ansiBrightWhite = mix(c.foregroundColor, QColor(Qt::white), 0.2);
 
   d.colors.statusSuccess = c.successColor;
   d.colors.statusWarning = c.warningColor;
@@ -404,7 +402,7 @@ ThemeDefinition ThemeDefinition::fromClassicTheme(const Theme &c,
                                                     : c.singleLineCommentFormat;
   d.colors.debugReady = c.debugReadyColor.isValid()
                             ? c.debugReadyColor
-                            : lerp(c.foregroundColor, c.backgroundColor, 0.35);
+                            : mix(c.foregroundColor, c.backgroundColor, 0.35);
   d.colors.debugStarting =
       c.debugStartingColor.isValid() ? c.debugStartingColor : c.warningColor;
   d.colors.debugRunning =
@@ -462,7 +460,7 @@ ThemeDefinition ThemeDefinition::generateFromSeed(const ThemeDefinition &base,
   generated.colors.editorGutterFg = mix(foreground, background, 0.48);
   generated.colors.editorLineHighlight =
       isLight ? mix(accent, background, 0.94)
-              : mix(foreground, background, 0.08);
+              : mix(background, foreground, 0.08);
   generated.colors.editorSelection = accentSoft;
   generated.colors.editorSelectionFg = foreground;
   generated.colors.editorCursor = accent;
@@ -1117,12 +1115,4 @@ void ThemeDefinition::write(QJsonObject &json) const {
   uiObj["scanlineEffect"] = ui.scanlineEffect;
   uiObj["panelBorders"] = ui.panelBorders;
   json["ui"] = uiObj;
-}
-
-QColor ThemeDefinition::lerp(const QColor &a, const QColor &b, qreal t) {
-  t = qBound(0.0, t, 1.0);
-  return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * t,
-                          a.greenF() + (b.greenF() - a.greenF()) * t,
-                          a.blueF() + (b.blueF() - a.blueF()) * t,
-                          a.alphaF() + (b.alphaF() - a.alphaF()) * t);
 }

@@ -33,7 +33,8 @@ void TestDocumentRegression::initTestCase() { QVERIFY(m_tempDir.isValid()); }
 
 void TestDocumentRegression::cleanupTestCase() {}
 
-void TestDocumentRegression::testFailedSaveAsKeepsOriginalPathAndUnsavedChanges() {
+void TestDocumentRegression::
+    testFailedSaveAsKeepsOriginalPathAndUnsavedChanges() {
   const QString original = m_tempDir.filePath("save-retry.txt");
   Document document;
   document.setFilePath(original);

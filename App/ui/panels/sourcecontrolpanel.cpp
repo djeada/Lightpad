@@ -51,7 +51,6 @@
 
 namespace {
 constexpr int DEFAULT_HISTORY_COMMIT_COUNT = 20;
-constexpr int MAX_COMMIT_DISPLAY_LENGTH = 60;
 constexpr int STAGED_STATUS_ROLE = Qt::UserRole + 1;
 constexpr int EMPTY_STATE_ROLE = Qt::UserRole + 2;
 constexpr int FILE_STATUS_ROLE = Qt::UserRole + 3;
@@ -105,34 +104,7 @@ QString outlineHeaderButtonStyle(const Theme &theme, const QColor &accent,
 } // namespace
 
 SourceControlPanel::SourceControlPanel(QWidget *parent)
-    : QWidget(parent), m_git(nullptr), m_stackedWidget(nullptr),
-      m_noRepoWidget(nullptr), m_initRepoButton(nullptr),
-      m_noRepoLabel(nullptr), m_conflictWidget(nullptr),
-      m_conflictLabel(nullptr), m_conflictFilesList(nullptr),
-      m_resolveConflictsButton(nullptr), m_abortMergeButton(nullptr),
-      m_headerTitleLabel(nullptr), m_repoWidget(nullptr),
-      m_branchLabel(nullptr), m_statusLabel(nullptr), m_branchSelector(nullptr),
-      m_newBranchButton(nullptr), m_deleteBranchButton(nullptr),
-      m_commitMessage(nullptr), m_commitButton(nullptr),
-      m_amendCheckbox(nullptr), m_stageAllButton(nullptr),
-      m_unstageAllButton(nullptr), m_refreshButton(nullptr),
-      m_pushAction(nullptr), m_pullAction(nullptr), m_fetchButton(nullptr),
-      m_stashButton(nullptr), m_stagedLabel(nullptr), m_stagedTree(nullptr),
-      m_changesLabel(nullptr), m_changesTree(nullptr), m_historyHeader(nullptr),
-      m_historyLabel(nullptr), m_historyTree(nullptr),
-      m_historyToggleButton(nullptr), m_historySearchEdit(nullptr),
-      m_historyRebaseBtn(nullptr), m_headerWidget(nullptr), m_stateMap(nullptr),
-      m_branchSection(nullptr), m_branchIcon(nullptr), m_commitSection(nullptr),
-      m_commitHeaderLabel(nullptr), m_stagedHeader(nullptr),
-      m_changesHeader(nullptr), m_noRepoDescLabel(nullptr),
-      m_conflictWarningHeader(nullptr), m_conflictFilesHeaderLabel(nullptr),
-      m_mergeAction(nullptr), m_compareAction(nullptr),
-      m_worktreeAction(nullptr), m_discardAllBtn(nullptr),
-      m_stagingCanvasBtn(nullptr), m_syncRadarBtn(nullptr), m_craftBtn(nullptr),
-      m_integrateAction(nullptr), m_historyExpanded(false),
-      m_updatingBranchSelector(false), m_updatingTree(false), m_stagedCount(0),
-      m_changesCount(0), m_refreshTimer(new QTimer(this)), m_theme(),
-      m_themeInitialized(false) {
+    : QWidget(parent), m_refreshTimer(new QTimer(this)) {
   m_refreshTimer->setSingleShot(true);
   m_refreshTimer->setInterval(0);
   connect(m_refreshTimer, &QTimer::timeout, this, &SourceControlPanel::refresh);
@@ -1209,15 +1181,8 @@ void SourceControlPanel::onStageAllClicked() {
 }
 
 void SourceControlPanel::onUnstageAllClicked() {
-  if (!m_git)
-    return;
-
-  QList<GitFileInfo> status = m_git->getStatus();
-  for (const GitFileInfo &file : status) {
-    if (file.indexStatus != GitFileStatus::Clean &&
-        file.indexStatus != GitFileStatus::Untracked) {
-      m_git->unstageFile(file.filePath);
-    }
+  if (m_git) {
+    m_git->unstageAll();
   }
 }
 
@@ -1944,26 +1909,41 @@ void SourceControlPanel::openWhatIfSandbox() {
       &dialog, &WhatIfSandboxDialog::planRequested, this,
       [this](const QList<GitOperationRequest> &plan) {
         for (const GitOperationRequest &request : plan) {
-          if (!OperationPreviewDialog::confirm(m_git, request, m_theme, this)) {
-            return;
+          // Git changes the checked-out branch, whichever one was simulated.
+          if (!request.branch.isEmpty() &&
+              request.branch != m_git->currentBranch()) {
+            ThemedMessageBox::information(
+                this, tr("Switch branches first"),
+                tr("This plan changes <b>%1</b>, but <b>%2</b> is checked out. "
+                   "Switch to %1, then apply the plan again.")
+                    .arg(request.branch, m_git->currentBranch()));
+            break;
           }
+          if (!OperationPreviewDialog::confirm(m_git, request, m_theme, this)) {
+            break;
+          }
+          bool ok = true;
           switch (request.kind) {
           case GitOperationKind::Merge:
-            m_git->mergeBranch(request.target);
+            ok = m_git->mergeBranch(request.target);
             break;
           case GitOperationKind::Rebase:
-            m_git->rebaseBranch(request.target);
+            ok = m_git->rebaseBranch(request.target);
             break;
           case GitOperationKind::Reset:
-            m_git->resetToCommit(request.target, request.resetMode);
+            ok = m_git->resetToCommit(request.target, request.resetMode);
             break;
           case GitOperationKind::CherryPick:
-            m_git->cherryPick(request.target);
+            ok = m_git->cherryPick(request.target);
             break;
           case GitOperationKind::BranchDelete:
-            m_git->deleteBranch(request.target, false);
+            ok = m_git->deleteBranch(request.target, false);
             break;
           default:
+            break;
+          }
+          // Later steps were planned on top of this one.
+          if (!ok) {
             break;
           }
         }

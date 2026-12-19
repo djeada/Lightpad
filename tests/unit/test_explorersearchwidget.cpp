@@ -223,7 +223,8 @@ private slots:
     QCOMPARE(selected.count(), 0);
     QVERIFY(dialog.isVisible());
     QCOMPARE(list->count(), 0);
-    QVERIFY(dialog.findChild<QLabel *>("quickOpenStatus")->text()
+    QVERIFY(dialog.findChild<QLabel *>("quickOpenStatus")
+                ->text()
                 .contains("no longer available"));
   }
 

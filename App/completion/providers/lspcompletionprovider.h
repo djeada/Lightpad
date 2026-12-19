@@ -3,7 +3,6 @@
 
 #include "../../lsp/lspclient.h"
 #include "../icompletionprovider.h"
-#include <QMap>
 #include <QPointer>
 #include <functional>
 
@@ -47,16 +46,15 @@ private slots:
                        const QString &message);
 
 private:
-  void flushPendingCallbacks(const QList<CompletionItem> &items);
+  void finishRequest(const QList<CompletionItem> &items);
   CompletionItem convertItem(const LspCompletionItem &lspItem) const;
   CompletionItemKind convertKind(int lspKind) const;
 
   QPointer<LspClient> m_client;
   bool m_enabled = true;
 
-  QMap<int, std::function<void(const QList<CompletionItem> &)>>
-      m_pendingCallbacks;
-  int m_lastRequestId = 0;
+  int m_pendingId = -1;
+  std::function<void(const QList<CompletionItem> &)> m_pendingCallback;
 };
 
 #endif

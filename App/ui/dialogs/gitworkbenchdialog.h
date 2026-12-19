@@ -226,7 +226,6 @@ private:
   QPushButton *m_applyBtn;
   QPushButton *m_cancelBtn;
 
-  QMap<QString, int> m_hashToEntryIndex;
   QString m_selectedCommitHash;
   QString m_selectedBranchName;
 

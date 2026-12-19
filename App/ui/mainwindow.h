@@ -19,7 +19,6 @@
 #include "../settings/textareasettings.h"
 #include "../settings/theme.h"
 
-class MainWindow;
 class DocumentRecovery;
 class DocumentRecoveryDialog;
 class DebugSession;
@@ -29,7 +28,6 @@ class Popup;
 class FindReplacePanel;
 class TextArea;
 class ThemeDefinition;
-class QCompleter;
 class Preferences;
 class CompletionEngine;
 class QTreeView;
@@ -80,8 +78,8 @@ class MainWindow : public QMainWindow {
 
 public:
   explicit MainWindow(QWidget *parent = nullptr);
-  ~MainWindow();
-  void keyPressEvent(QKeyEvent *event);
+  ~MainWindow() override;
+  void keyPressEvent(QKeyEvent *event) override;
 
   void stepEditorFontSize(int steps);
   bool eventFilter(QObject *watched, QEvent *event) override;
@@ -96,9 +94,11 @@ public:
   void setLanguageHighlightLabel(QString text);
   void setTheme(Theme theme);
   void setTheme(const ThemeDefinition &theme);
+  void applyActiveTheme();
   void setScanlineEffectEnabled(bool enabled);
   void setFont(QFont font);
   void showLineNumbers(bool flag);
+  void setAutoIndent(bool flag);
   void highlihtCurrentLine(bool flag);
   void highlihtMatchingBracket(bool flag);
   void setAutoSaveEnabled(bool enabled);
@@ -254,81 +254,85 @@ private:
   void showGitBrowser(bool history, const QString &hash = QString());
 
   friend class AutoSaveManager;
+  friend class TestMainWindow;
   friend class FindReplacePanel;
   Ui::MainWindow *ui;
-  Popup *popupTabWidth;
-  Preferences *preferences;
-  FindReplacePanel *findReplacePanel;
-  TerminalTabWidget *terminalWidget;
-  QDockWidget *m_terminalDock;
-  QDockWidget *m_problemsDock;
-  QCompleter *completer;
-  CompletionEngine *m_completionEngine;
+  Popup *popupTabWidth = nullptr;
+  Preferences *preferences = nullptr;
+  FindReplacePanel *findReplacePanel = nullptr;
+  TerminalTabWidget *terminalWidget = nullptr;
+  QDockWidget *m_terminalDock = nullptr;
+  QDockWidget *m_problemsDock = nullptr;
+  CompletionEngine *m_completionEngine = nullptr;
   TextAreaSettings settings;
   QString highlightLanguage;
   QFont font;
 
-  class CommandPalette *commandPalette;
-  class ProblemsPanel *problemsPanel;
-  class GoToLineDialog *goToLineDialog;
-  class GoToSymbolDialog *goToSymbolDialog;
-  class FileQuickOpen *fileQuickOpen;
-  class RecentFilesDialog *recentFilesDialog;
-  class QLabel *problemsStatusLabel;
-  class QLabel *vimStatusLabel;
-  class QToolButton *m_pythonEnvLabel;
-  bool m_vimCommandPanelActive;
+  class CommandPalette *commandPalette = nullptr;
+  class ProblemsPanel *problemsPanel = nullptr;
+  class GoToLineDialog *goToLineDialog = nullptr;
+  class GoToSymbolDialog *goToSymbolDialog = nullptr;
+  class FileQuickOpen *fileQuickOpen = nullptr;
+  class RecentFilesDialog *recentFilesDialog = nullptr;
+  class QLabel *problemsStatusLabel = nullptr;
+  class QLabel *vimStatusLabel = nullptr;
+  class QToolButton *m_pythonEnvLabel = nullptr;
+  bool m_vimCommandPanelActive = false;
   QPointer<VimMode> m_connectedVimMode;
   QPointer<QWidget> m_vimAlternatePage;
   QPointer<QWidget> m_vimCurrentPage;
-  class BreadcrumbWidget *breadcrumbWidget;
-  class RecentFilesManager *recentFilesManager;
+  class BreadcrumbWidget *breadcrumbWidget = nullptr;
+  class RecentFilesManager *recentFilesManager = nullptr;
 
-  class NavigationHistory *navigationHistory;
+  class NavigationHistory *navigationHistory = nullptr;
 
-  SymbolNavigationService *m_symbolNavService;
+  SymbolNavigationService *m_symbolNavService = nullptr;
   int m_externalDefinitionGeneration = 0;
 
-  class AutoSaveManager *autoSaveManager;
+  class AutoSaveManager *autoSaveManager = nullptr;
   DocumentRecovery *m_documentRecovery = nullptr;
   QPointer<DocumentRecoveryDialog> m_documentRecoveryDialog;
   void setupDocumentRecovery();
   void setupWorkspaceChrome();
   void trackRecoveryEditor(TextArea *area);
   void showDocumentRecovery();
-  QHash<QString, QDateTime> m_fileTimestamps;
-  QFileSystemWatcher *m_openFileWatcher;
+  struct FileStamp {
+    QDateTime modified;
+    qint64 size;
+    QByteArray digest;
+  };
+  QHash<QString, FileStamp> m_fileStamps;
+  QFileSystemWatcher *m_openFileWatcher = nullptr;
   QSet<QString> m_externalChangePrompts;
-  QSet<QString> m_internalFileWrites;
   QSet<QString> m_searchReplaceWrites;
-  GitIntegration *m_gitIntegration;
-  SourceControlPanel *sourceControlPanel;
-  QDockWidget *sourceControlDock;
-  ConflictCenterPanel *conflictCenterPanel;
-  QDockWidget *conflictCenterDock;
+  GitIntegration *m_gitIntegration = nullptr;
+  SourceControlPanel *sourceControlPanel = nullptr;
+  QDockWidget *sourceControlDock = nullptr;
+  ConflictCenterPanel *conflictCenterPanel = nullptr;
+  QDockWidget *conflictCenterDock = nullptr;
 
   QString m_rawConflictOpenPath;
   QSet<QString> m_blameEnabledFiles;
-  bool m_inlineBlameEnabled;
-  bool m_heatmapEnabled;
-  bool m_codeLensEnabled;
+  bool m_inlineBlameEnabled = false;
+  bool m_heatmapEnabled = false;
+  bool m_codeLensEnabled = false;
 
-  class QLabel *m_gitBranchLabel;
-  class QLabel *m_gitSyncLabel;
-  class QLabel *m_gitDirtyLabel;
-  QMenu *m_testTargetMenu;
-  QMenu *m_debugTargetMenu;
-  QMenu *m_runTargetMenu;
+  class QLabel *m_gitBranchLabel = nullptr;
+  class QLabel *m_gitSyncLabel = nullptr;
+  class QLabel *m_gitDirtyLabel = nullptr;
+  QMenu *m_testTargetMenu = nullptr;
+  QMenu *m_debugTargetMenu = nullptr;
+  QMenu *m_runTargetMenu = nullptr;
   QTimer m_gitStatusBarTimer;
-  DebugPanel *debugPanel;
-  QDockWidget *debugDock;
-  TestPanel *testPanel;
-  QDockWidget *testDock;
-  MarkdownPreviewPanel *m_markdownPreviewPanel;
-  QDockWidget *m_markdownPreviewDock;
-  LatexPreviewPanel *m_latexPreviewPanel;
-  QDockWidget *m_latexPreviewDock;
-  QLabel *m_testStatusLabel;
+  DebugPanel *debugPanel = nullptr;
+  QDockWidget *debugDock = nullptr;
+  TestPanel *testPanel = nullptr;
+  QDockWidget *testDock = nullptr;
+  MarkdownPreviewPanel *m_markdownPreviewPanel = nullptr;
+  QDockWidget *m_markdownPreviewDock = nullptr;
+  LatexPreviewPanel *m_latexPreviewPanel = nullptr;
+  QDockWidget *m_latexPreviewDock = nullptr;
+  QLabel *m_testStatusLabel = nullptr;
   DatabasePanel *databasePanel = nullptr;
   QDockWidget *databaseDock = nullptr;
   QToolButton *m_databaseStatusButton = nullptr;
@@ -336,7 +340,7 @@ private:
   QMenu *m_databaseConnectionsMenu = nullptr;
   QAction *m_databaseToggleAction = nullptr;
   QString m_activeDebugSessionId;
-  bool m_debugStartInProgress;
+  bool m_debugStartInProgress = false;
 
   QString m_pinnedRunFilePath;
 
@@ -351,12 +355,12 @@ private:
   QString m_cachedRunTargetKey;
   RunTarget m_cachedRunTarget;
 
-  DiagnosticsManager *m_diagnosticsManager;
-  LanguageFeatureManager *m_languageFeatureManager;
+  DiagnosticsManager *m_diagnosticsManager = nullptr;
+  LanguageFeatureManager *m_languageFeatureManager = nullptr;
   std::shared_ptr<LspCompletionProvider> m_lspCompletionProvider;
-  NotificationManager *m_notificationManager;
+  NotificationManager *m_notificationManager = nullptr;
   class HackerScanlineOverlay *m_scanlineOverlay = nullptr;
-  class QToolButton *m_lspStatusLabel;
+  class QToolButton *m_lspStatusLabel = nullptr;
   QString m_lspStatusLanguageId;
   QString m_lspStatusState;
   QMap<QString, int> m_documentVersions;
@@ -373,32 +377,50 @@ private:
   QMetaObject::Connection m_formatProcessFinishedConnection;
   QMetaObject::Connection m_formatProcessErrorConnection;
 
-  SplitEditorContainer *m_splitEditorContainer;
+  SplitEditorContainer *m_splitEditorContainer = nullptr;
 
   void undo();
   void redo();
-  void open(const QString &filePath);
   bool save(const QString &filePath, bool isAutoSave = false);
-  bool saveTab(LightpadTabWidget *tabWidget, int tabIndex);
+  bool saveTab(LightpadTabWidget *tabs, int index, bool isAutoSave = false);
+  enum class SaveScope { NamedFiles, AllEditors };
+  bool saveModifiedFiles(SaveScope scope);
   bool saveTabAs(LightpadTabWidget *tabWidget, int tabIndex,
                  const QString &presetPath = QString());
   QString resolveVimPath(const QString &path) const;
   void handleVimEditorCommand(TextArea *textArea, const QString &command);
   bool maybeSaveTab(LightpadTabWidget *tabWidget, int tabIndex);
-  bool isPreviewOnlyFile(const QString &filePath) const;
-  void recordFileTimestamp(const QString &filePath);
-  bool checkExternalModification(const QString &filePath) const;
+  void updateAutoSave(const QString &filePath);
+  FileOpenGuard::TextFormat editorFormat(TextArea *editor,
+                                         const QString &path) const;
+  void recordFileState(const QString &filePath,
+                       const FileOpenGuard::FileContents &file);
+  bool checkExternalModification(const QString &filePath,
+                                 bool verifyContent = true) const;
   bool isFileOpenInEditor(const QString &filePath) const;
   void setupOpenFileWatcher();
   void watchOpenFile(const QString &filePath);
   void unwatchOpenFileIfUnused(const QString &filePath);
   void recheckOpenFilesForExternalChanges();
   bool isOpenFileModified(const QString &filePath) const;
-  bool handleExternalModification(const QString &filePath, bool allowOverwrite);
-  bool reloadOpenFileFromDisk(const QString &filePath);
+  bool handleExternalModification(const QString &filePath, bool allowOverwrite,
+                                  TextArea *savingEditor = nullptr);
+  bool reloadOpenFileFromDisk(const QString &filePath,
+                              TextArea *discardEdits = nullptr);
   bool writeOpenFileToDisk(const QString &filePath);
-  void trimTrailingWhitespace(TextArea *textArea);
-  void ensureFinalNewline(TextArea *textArea);
+
+  struct EditorTab {
+    LightpadTabWidget *tabs = nullptr;
+    int index = -1;
+    TextArea *editor = nullptr;
+  };
+  // Text editors (never viewers) showing the file.
+  QList<EditorTab> editorTabs(const QString &filePath) const;
+  // The one a save should write: the current tab, else one with edits.
+  EditorTab findEditorTab(const QString &filePath) const;
+  EditorTab autoSaveTarget(const QString &filePath) const;
+  bool writeEditor(const EditorTab &target, const QString &filePath,
+                   bool isAutoSave);
   void showFindReplace(bool onlyFind = true);
   void openDialog(Dialog dialog);
   void openConfigurationDialog();
@@ -440,7 +462,8 @@ private:
   void notifyDiagnosticsFileOpened(const QString &filePath);
   void notifyDiagnosticsFileChanged(const QString &filePath,
                                     const QString &text);
-  void notifyDiagnosticsFileSaved(const QString &filePath);
+  void notifyDiagnosticsFileSaved(const QString &filePath,
+                                  TextArea *editor = nullptr);
   void notifyDiagnosticsFileClosed(const QString &filePath);
   void flushPendingDiagnosticsChange(const QString &filePath);
   void clearPendingDiagnosticsChange(const QString &filePath);
@@ -481,7 +504,6 @@ private:
   void openCsvAsText(const QString &filePath);
   bool m_openCsvAsText = false;
 
-  QSet<QString> m_previewOnlyFiles;
   QHash<QString, FileOpenGuard::TextFormat> m_fileFormats;
   void ensureDebugPanel();
   void ensureTestPanel();
@@ -521,15 +543,16 @@ private:
   void updateProblemsStatusLabel(int errors, int warnings, int infos);
   void refreshProblemsStatusForCurrentFile();
   void restyleStatusBarItems();
+  void restyleTestStatusLabel();
   void updateVimStatusLabel(const QString &text);
   void showVimStatusMessage(const QString &message);
   void setMainWindowTitle(QString title);
-  void setFilePathAsTabText(QString filePath);
   void closeCurrentTab();
   void setupTabWidget();
   void setupTabWidgetConnections(LightpadTabWidget *tabWidget);
   void updateTabWidgetContext(LightpadTabWidget *tabWidget, int index);
   void applyTabWidgetTheme(LightpadTabWidget *tabWidget);
+  void refreshEditorActions();
   void setupTextArea();
   void connectVimMode(TextArea *textArea);
   void disconnectVimMode();
@@ -577,8 +600,7 @@ private:
   void showLaunchProblem(const QString &title, const QString &text,
                          const QString &details, const LaunchTarget &configure,
                          const QString &configureFile);
-  void saveModifiedFilesBeforeLaunch();
-  void prepareLaunchWorkspace(const QString &filePath);
+  bool prepareLaunchWorkspace(const QString &filePath);
   Terminal *launchTerminal(const QString &title,
                            const QString &workingDirectory, bool dedicated);
   // Taking a busy terminal over would kill what it is doing.
@@ -627,8 +649,6 @@ private:
   void startDebuggingForFile(const QString &filePath);
   void startDebuggingTests(const QStringList &targets,
                            const TestConfiguration &configuration);
-  void updateRunAndDebugActionLabels(const QString &fileName);
-  void refreshRunAndDebugActionLabels();
 
   void attachDebugSession(const QString &sessionId);
   void hookInferiorTerminal(DebugSession *session);
@@ -636,7 +656,7 @@ private:
   void showDebugTerminal(const QString &sessionId);
   void clearDebugSession();
   QList<LightpadTabWidget *> allTabWidgets() const;
-  void closeEvent(QCloseEvent *event);
+  void closeEvent(QCloseEvent *event) override;
   void loadSettings();
   void saveSettings();
   QString textAreaSettingsPath() const;
@@ -665,19 +685,19 @@ private:
   QSet<QString> m_loadedHighlightOverrideDirs;
 
   QString m_projectRootPath;
-  bool m_restoringSession;
-  bool m_globalSettingsLoaded;
-  GitFileSystemModel *m_fileTreeModel;
-  QItemSelectionModel *m_fileTreeSelectionModel;
+  bool m_restoringSession = false;
+  bool m_globalSettingsLoaded = false;
+  GitFileSystemModel *m_fileTreeModel = nullptr;
+  QItemSelectionModel *m_fileTreeSelectionModel = nullptr;
   QSet<QString> m_treeExpandedPaths;
-  int m_treeScrollValue;
-  bool m_treeScrollValueInitialized;
-  bool m_treeScrollSyncing;
+  int m_treeScrollValue = 0;
+  bool m_treeScrollValueInitialized = false;
+  bool m_treeScrollSyncing = false;
   QString m_treeFilterText;
   ProjectSearch::Options m_treeSearchOptions;
   int m_explorerWidth = 300;
   QString m_treeCurrentPath;
-  bool m_treeSelectionSyncing;
+  bool m_treeSelectionSyncing = false;
 
 public:
   void setProjectRootPath(const QString &path);

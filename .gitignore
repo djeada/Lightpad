@@ -76,3 +76,6 @@ Desktop.ini
 !App/build/
 _codeql_detected_source_root
 Testing/
+
+# clangd index
+.cache/

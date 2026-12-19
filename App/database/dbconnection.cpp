@@ -212,6 +212,12 @@ void DbConnection::onClosed(const QString &reason) {
 void DbConnection::failPendingRequests(const QString &message) {
   QQueue<Request> pending;
   pending.swap(m_queue);
+  if (m_hasActive) {
+    // Nobody else will report the request that was running.
+    pending.prepend(m_active);
+    m_hasActive = false;
+    m_userRequestActive = false;
+  }
   for (const Request &r : pending) {
     if (r.purpose != Purpose::User) {
       continue;

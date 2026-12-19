@@ -48,7 +48,6 @@ private:
   QString actionColor(const QString &action) const;
 
   GitIntegration *m_git;
-  Theme m_theme;
   QString m_upstream;
   QString m_rangeProblem;
 

@@ -1,16 +1,11 @@
 #include "theme.h"
+#include "../theme/colorcontrast.h"
 
 #include <QJsonObject>
 #include <QtGlobal>
 
 namespace {
-QColor mix(const QColor &a, const QColor &b, qreal t) {
-  const qreal clamped = qBound(0.0, t, 1.0);
-  return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * clamped,
-                          a.greenF() + (b.greenF() - a.greenF()) * clamped,
-                          a.blueF() + (b.blueF() - a.blueF()) * clamped,
-                          a.alphaF() + (b.alphaF() - a.alphaF()) * clamped);
-}
+using ColorContrast::mix;
 
 void writeColor(QJsonObject &json, const char *key, const QColor &color) {
   if (!color.isValid())

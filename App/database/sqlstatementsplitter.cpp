@@ -347,6 +347,11 @@ SqlStatement SqlStatementSplitter::statementAt(const QString &script,
   return before ? *before : all.first();
 }
 
+static QString withoutStrings(QString sql) {
+  static const QRegularExpression strings(QStringLiteral("'(?:[^']|'')*'"));
+  return sql.replace(strings, QStringLiteral("''"));
+}
+
 SqlStatementKind SqlStatementSplitter::classify(const QString &statement,
                                                 DbEngine engine) {
   Q_UNUSED(engine)
@@ -359,6 +364,7 @@ SqlStatementKind SqlStatementSplitter::classify(const QString &statement,
     ++i;
   }
   const QString first = wordAt(clean, i).toUpper();
+  const QString noStrings = withoutStrings(clean);
 
   static const QStringList dml = {"INSERT", "UPDATE",  "DELETE",
                                   "MERGE",  "REPLACE", "UPSERT",
@@ -379,8 +385,8 @@ SqlStatementKind SqlStatementSplitter::classify(const QString &statement,
     static const QRegularExpression into(
         QStringLiteral("\\bINTO\\s+(?!@)[#\\[\"`\\w]"),
         QRegularExpression::CaseInsensitiveOption);
-    if (into.match(clean).hasMatch() &&
-        !clean.contains(QRegularExpression(
+    if (into.match(noStrings).hasMatch() &&
+        !noStrings.contains(QRegularExpression(
             QStringLiteral("\\bINTO\\s+(OUTFILE|DUMPFILE)\\b"),
             QRegularExpression::CaseInsensitiveOption))) {
       return SqlStatementKind::Ddl;
@@ -391,10 +397,6 @@ SqlStatementKind SqlStatementSplitter::classify(const QString &statement,
     static const QRegularExpression writes(
         QStringLiteral("\\b(INSERT|UPDATE|DELETE|MERGE)\\b"),
         QRegularExpression::CaseInsensitiveOption);
-
-    QString noStrings = clean;
-    noStrings.replace(QRegularExpression(QStringLiteral("'(?:[^']|'')*'")),
-                      QStringLiteral("''"));
     return writes.match(noStrings).hasMatch() ? SqlStatementKind::Dml
                                               : SqlStatementKind::Select;
   }
@@ -458,13 +460,10 @@ QString SqlStatementSplitter::destructiveWarning(const QString &statement,
     return QStringLiteral("TRUNCATE removes every row from the table.");
   }
   if (first == QLatin1String("DELETE") || first == QLatin1String("UPDATE")) {
-    QString noStrings = clean;
-    noStrings.replace(QRegularExpression(QStringLiteral("'(?:[^']|'')*'")),
-                      QStringLiteral("''"));
     static const QRegularExpression where(
         QStringLiteral("\\bWHERE\\b"),
         QRegularExpression::CaseInsensitiveOption);
-    if (!where.match(noStrings).hasMatch()) {
+    if (!where.match(withoutStrings(clean)).hasMatch()) {
       return QStringLiteral("%1 without a WHERE clause affects every row in "
                             "the table.")
           .arg(first);

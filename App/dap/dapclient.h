@@ -13,6 +13,8 @@
 #include <QTcpSocket>
 #include <QVariant>
 
+class ServerProcess;
+
 struct DapSource {
   QString name;
   QString path;
@@ -71,9 +73,9 @@ struct DapBreakpoint {
 struct DapSourceBreakpoint {
   int line;
   int column = 0;
-  QString condition;
-  QString hitCondition;
-  QString logMessage;
+  QString condition{};
+  QString hitCondition{};
+  QString logMessage{};
 
   QJsonObject toJson() const {
     QJsonObject obj;
@@ -439,6 +441,9 @@ public:
 
   bool isDebugging() const;
 
+  // True once the adapter has asked for its configuration.
+  bool acceptsBreakpoints() const;
+
   void launch(const QString &program, const QStringList &args = {},
               const QString &cwd = {}, const QMap<QString, QString> &env = {},
               bool stopOnEntry = false);
@@ -661,11 +666,11 @@ private:
   bool connectSocket(const QString &host, quint16 port);
   void onServerOutput(bool isStderr);
   void onServerFinished(int exitCode, QProcess::ExitStatus exitStatus);
-  void shutdownServerProcess();
+  void releaseProcess(ServerProcess *&process);
   void resetSessionState();
   void abortStartup(const QString &message);
 
-  QProcess *m_process;
+  ServerProcess *m_process;
   QSet<int> m_knownThreads;
   QSet<int> m_stoppedThreads;
   bool m_allThreadsStopped = false;
@@ -675,6 +680,7 @@ private:
   QString m_socketHost;
   quint16 m_socketPort = 0;
   State m_state;
+  bool m_adapterInitialized = false;
   int m_nextSeq;
   QByteArray m_buffer;
   qint64 m_skipBytes = 0;
@@ -692,7 +698,7 @@ private:
   QSet<int> m_executingEvaluations;
   QHash<int, QList<DapStackFrame>> m_stackFrames;
   QHash<int, int> m_stackFrameCounts;
-  QProcess *m_serverProcess = nullptr;
+  ServerProcess *m_serverProcess = nullptr;
   QString m_serverProgram;
   QStringList m_serverArguments;
   QByteArray m_serverOutput;

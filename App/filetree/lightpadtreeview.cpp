@@ -599,10 +599,9 @@ void LightpadTreeView::buildEntryMenu(QMenu &menu, const QString &filePath,
   connect(relativeAction, &QAction::triggered, this, [this, selection, root]() {
     fileController->handleCopyRelativePath(selection, root);
   });
-  connect(menu.addAction(tr("Copy File Name")), &QAction::triggered, this,
-          [this, selection]() {
-            fileController->handleCopyFileName(selection);
-          });
+  connect(
+      menu.addAction(tr("Copy File Name")), &QAction::triggered, this,
+      [this, selection]() { fileController->handleCopyFileName(selection); });
 
   if (!multiple) {
     menu.addSeparator();

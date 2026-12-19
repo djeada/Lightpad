@@ -11,6 +11,7 @@ class CompletionProviderRegistry : public QObject {
   Q_OBJECT
 
 public:
+  CompletionProviderRegistry() = default;
   static CompletionProviderRegistry &instance();
 
   void registerProvider(std::shared_ptr<ICompletionProvider> provider);
@@ -42,8 +43,6 @@ signals:
   void providerUnregistered(const QString &providerId);
 
 private:
-  CompletionProviderRegistry() = default;
-  ~CompletionProviderRegistry() = default;
   CompletionProviderRegistry(const CompletionProviderRegistry &) = delete;
   CompletionProviderRegistry &
   operator=(const CompletionProviderRegistry &) = delete;

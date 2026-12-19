@@ -1,49 +1,18 @@
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
- 
+
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
-
-find_package(Qt6 REQUIRED COMPONENTS Core Widgets Gui Network Sql)
-find_package(Qt6 QUIET COMPONENTS Pdf PdfWidgets WebEngineWidgets)
-
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/build)
-
-option(ENABLE_PDF_SUPPORT "Enable PDF viewer support (requires Qt6Pdf)" ON)
-
-if(ENABLE_PDF_SUPPORT AND Qt6Pdf_FOUND AND Qt6PdfWidgets_FOUND)
-    set(HAVE_PDF_SUPPORT TRUE)
-    message(STATUS "PDF support: enabled")
-else()
-    set(HAVE_PDF_SUPPORT FALSE)
-    if(ENABLE_PDF_SUPPORT)
-        message(STATUS "PDF support: disabled (Qt6Pdf/Qt6PdfWidgets not found)")
-    else()
-        message(STATUS "PDF support: disabled (by option)")
-    endif()
-endif()
-
-if(Qt6WebEngineWidgets_FOUND)
-    set(HAVE_WEBENGINE TRUE)
-    message(STATUS "WebEngine support: enabled")
-else()
-    set(HAVE_WEBENGINE FALSE)
-    message(STATUS "WebEngine support: disabled (Qt6WebEngineWidgets not found)")
-endif()
 
 if(WIN32)
   set(CMAKE_WIN32_EXECUTABLE ON)
 endif()
 
-# Subprocess library is available in libs/ but not currently used by the main application
-# add_subdirectory(libs)
-
-set(project_ui 
+set(project_ui
     ui/mainwindow.ui
-    ui/dialogs/shortcuts.ui
     ui/panels/terminal.ui)
 
-set(project_headers 
+set(project_headers
     accessibility/accessibilitymanager.h
     completion/completionitem.h
     completion/completioninsertion.h
@@ -63,14 +32,17 @@ set(project_headers
     core/editor/texttransforms.h
     core/editor/indentation.h
     core/editor/documentsymbols.h
+    core/editor/documenttext.h
     core/editor/linenumberarea.h
     core/editor/multicursor.h
     core/editor/codefolding.h
     database/dbtypes.h
     database/sqlkeywords.h
     database/sqlcompletion.h
+    database/sqlquerycontext.h
     database/sqlstatementsplitter.h
     database/dbcatalog.h
+    database/dbstatistics.h
     database/clidialect.h
     database/idbsession.h
     database/clisession.h
@@ -91,10 +63,13 @@ set(project_headers
     database/csvimport.h
     database/resultedit.h
     dap/dapclient.h
+    dap/debuginlinescope.h
+    dap/debugoutputfilter.h
     dap/expressiontranslator.h
     dap/idebugadapter.h
     dap/debugadapterregistry.h
     dap/adapters/builtinadapters.h
+    dap/adapters/genericdebugadapter.h
     dap/adapters/abstractdebugadapter.h
     dap/adapters/processbackeddebugadapter.h
     dap/adapters/adapterutils.h
@@ -133,15 +108,16 @@ set(project_headers
     ui/panels/dbglyphs.h
     ui/panels/dbresultview.h
     ui/panels/dbinsightsview.h
+    ui/panels/dbstorageview.h
     ui/panels/sqlconsoleedit.h
     ui/panels/databasepanel.h
     ui/dialogs/connectiondialog.h
     ui/dialogs/queryhistorydialog.h
     ui/dialogs/commandpalette.h
     ui/dialogs/styleddialog.h
+    ui/dialogs/gitdialog.h
+    ui/gitui.h
     ui/dialogs/styledpopupdialog.h
-    ui/dialogs/hackerdialog.h
-    ui/dialogs/hackerpopupdialog.h
     ui/dialogs/themedmessagebox.h
     ui/dialogs/gotolinedialog.h
     ui/dialogs/gotosymboldialog.h
@@ -155,6 +131,7 @@ set(project_headers
     ui/dialogs/mergestartdialog.h
     ui/dialogs/gitremotedialog.h
     ui/dialogs/gitrepotoolsdialog.h
+    ui/dialogs/gitrepositorybrowser.h
     ui/dialogs/gitobjectexplorerdialog.h
     ui/dialogs/gitstashdialog.h
     ui/dialogs/gitlogdialog.h
@@ -188,17 +165,6 @@ set(project_headers
     ui/widgets/repositorystatemapwidget.h
     ui/widgets/notificationwidget.h
     ui/widgets/pythonenvironmentwidget.h
-    ui/widgets/hacker/hackerwidget.h
-    ui/widgets/hacker/hackerbutton.h
-    ui/widgets/hacker/hackerlineedit.h
-    ui/widgets/hacker/hackercombobox.h
-    ui/widgets/hacker/hackerlistwidget.h
-    ui/widgets/hacker/hackertabbar.h
-    ui/widgets/hacker/hackerscrollbar.h
-    ui/widgets/hacker/hackercheckbox.h
-    ui/widgets/hacker/hackerspinbox.h
-    ui/widgets/hacker/hackerprogressbar.h
-    ui/widgets/hacker/hackertablewidget.h
     ui/widgets/hacker/hackerstyle.h
     ui/widgets/hacker/hackerscanlineoverlay.h
     ui/panels/findreplacepanel.h
@@ -229,6 +195,8 @@ set(project_headers
     core/logging/logger.h
     core/recentfilesmanager.h
     core/navigationhistory.h
+    core/processgroup.h
+    core/serverprocess.h
     core/autosavemanager.h
     editor/vimmode.h
     i18n/i18n.h
@@ -248,6 +216,8 @@ set(project_headers
     syntax/pluginbasedsyntaxhighlighter.h
     syntax/syntaxpluginregistry.h
     syntax/basesyntaxplugin.h
+    syntax/bazelsyntaxplugin.h
+    syntax/cmakesyntaxplugin.h
     syntax/cppsyntaxplugin.h
     syntax/csssyntaxplugin.h
     syntax/dockerfilesyntaxplugin.h
@@ -260,8 +230,11 @@ set(project_headers
     syntax/javasyntaxplugin.h
     syntax/jsonsyntaxplugin.h
     syntax/latexsyntaxplugin.h
+    syntax/makesyntaxplugin.h
     syntax/markdownsyntaxplugin.h
+    syntax/mesonsyntaxplugin.h
     syntax/metalsyntaxplugin.h
+    syntax/ninjasyntaxplugin.h
     syntax/pythonsyntaxplugin.h
     syntax/rustsyntaxplugin.h
     syntax/shellsyntaxplugin.h
@@ -269,14 +242,15 @@ set(project_headers
     syntax/wgslsyntaxplugin.h
     syntax/yamlsyntaxplugin.h
     definition/idefinitionprovider.h
-    definition/lspdefinitionprovider.h
     definition/languagelspdefinitionprovider.h
     definition/symbolnavigationservice.h
     core/lightpadtabwidget.h
     ui/widgets/elidingtoolbutton.h
     ui/workspaceicons.h
     ui/mainwindow.h
+    ui/mainwindow_internal.h
     ui/paneltypography.h
+    ui/tabnavigation.h
     ui/popup.h
     ui/dialogs/preferences.h
     ui/dialogs/pythonenvironmentdialog.h
@@ -319,8 +293,10 @@ set(project_headers
     test_templates/autotestrunner.h
     test_templates/testfileclassifier.h
     settings/theme.h
+    theme/colorcontrast.h
     theme/themedefinition.h
     theme/themeengine.h
+    theme/themepalette.h
     theme/themepresets.h
     ui/uistylehelper.h
     ui/glyphfallback.h
@@ -338,8 +314,7 @@ if(HAVE_PDF_SUPPORT)
     list(APPEND project_headers ui/viewers/pdfviewer.h)
 endif()
 
-set(project_sources 
-    main.cpp
+set(project_sources
     accessibility/accessibilitymanager.cpp
     completion/completionproviderregistry.cpp
     completion/languagekeywordsregistry.cpp
@@ -363,11 +338,9 @@ set(project_sources
     database/sqlstatementsplitter.cpp
     database/dbcatalog.cpp
     database/dbstatistics.cpp
-    database/dbstatistics.h
     database/idbsession.cpp
     database/sqlcompletion.cpp
     database/sqlquerycontext.cpp
-    database/sqlquerycontext.h
     database/clidialect.cpp
     database/clisession.cpp
     database/sqlitesession.cpp
@@ -398,8 +371,6 @@ set(project_sources
     dap/adapters/godebugadapter.cpp
     dap/adapters/rustdebugadapter.cpp
     dap/adapters/genericdebugadapter.cpp
-    dap/adapters/genericdebugadapter.h
-    dap/debugoutputfilter.h
     dap/breakpointmanager.cpp
     dap/debugconfiguration.cpp
     dap/watchmanager.cpp
@@ -433,7 +404,6 @@ set(project_sources
     ui/panels/dbresultview.cpp
     ui/panels/dbinsightsview.cpp
     ui/panels/dbstorageview.cpp
-    ui/panels/dbstorageview.h
     ui/panels/sqlconsoleedit.cpp
     ui/panels/databasepanel.cpp
     ui/dialogs/connectiondialog.cpp
@@ -441,8 +411,6 @@ set(project_sources
     ui/dialogs/commandpalette.cpp
     ui/dialogs/styleddialog.cpp
     ui/dialogs/styledpopupdialog.cpp
-    ui/dialogs/hackerdialog.cpp
-    ui/dialogs/hackerpopupdialog.cpp
     ui/dialogs/themedmessagebox.cpp
     ui/dialogs/gotolinedialog.cpp
     ui/dialogs/gotosymboldialog.cpp
@@ -485,20 +453,11 @@ set(project_sources
     ui/widgets/gitgraphwidget.cpp
     ui/widgets/gitblamewidget.cpp
     ui/widgets/flowlayout.cpp
+    ui/gitui.cpp
+    ui/dialogs/gitdialog.cpp
     ui/widgets/repositorystatemapwidget.cpp
     ui/widgets/notificationwidget.cpp
     ui/widgets/pythonenvironmentwidget.cpp
-    ui/widgets/hacker/hackerwidget.cpp
-    ui/widgets/hacker/hackerbutton.cpp
-    ui/widgets/hacker/hackerlineedit.cpp
-    ui/widgets/hacker/hackercombobox.cpp
-    ui/widgets/hacker/hackerlistwidget.cpp
-    ui/widgets/hacker/hackertabbar.cpp
-    ui/widgets/hacker/hackerscrollbar.cpp
-    ui/widgets/hacker/hackercheckbox.cpp
-    ui/widgets/hacker/hackerspinbox.cpp
-    ui/widgets/hacker/hackerprogressbar.cpp
-    ui/widgets/hacker/hackertablewidget.cpp
     ui/widgets/hacker/hackerstyle.cpp
     ui/widgets/hacker/hackerscanlineoverlay.cpp
     ui/panels/findreplacepanel.cpp
@@ -573,7 +532,6 @@ set(project_sources
     syntax/wgslsyntaxplugin.cpp
     syntax/yamlsyntaxplugin.cpp
     definition/idefinitionprovider.cpp
-    definition/lspdefinitionprovider.cpp
     definition/languagelspdefinitionprovider.cpp
     definition/symbolnavigationservice.cpp
     core/lightpadtabwidget.cpp
@@ -659,48 +617,53 @@ set(project_resources
     format_templates/format_templates.qrc
     test_templates/test_templates.qrc)
 
-add_library(lightpad_git_ui STATIC
-    ui/gitui.cpp
-    ui/gitui.h
-    ui/dialogs/gitdialog.cpp
-    ui/dialogs/gitdialog.h
-    ui/widgets/flowlayout.cpp
-)
-target_link_libraries(lightpad_git_ui PUBLIC Qt6::Widgets)
-
-add_executable(Lightpad 
-    ${project_headers} 
+# Every application source is compiled exactly once, here. The executable links
+# these objects directly; the tests link them through lightpad_testlib.
+add_library(lightpad_objects OBJECT
+    ${project_headers}
     ${project_sources}
+    ${project_ui}
     ${project_resources})
+set_target_properties(lightpad_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(lightpad_objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
-if(APPLE)
-  set_target_properties(Lightpad PROPERTIES MACOSX_BUNDLE TRUE)
-endif()
-
-target_link_libraries(Lightpad
-    PRIVATE
+target_link_libraries(lightpad_objects
+    PUBLIC
     ZLIB::ZLIB
     SQLite::SQLite3
-    lightpad_git_ui
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
-    Qt6::Network
-    Qt6::Sql)
+    Qt6::Network)
 
 if(UNIX AND NOT APPLE)
-    target_link_libraries(Lightpad PRIVATE util)
+    target_link_libraries(lightpad_objects PUBLIC util)
 endif()
 
 if(HAVE_PDF_SUPPORT)
-    target_link_libraries(Lightpad PRIVATE Qt6::Pdf Qt6::PdfWidgets)
-    target_compile_definitions(Lightpad PRIVATE HAVE_PDF_SUPPORT)
+    target_link_libraries(lightpad_objects PUBLIC Qt6::Pdf Qt6::PdfWidgets)
+    target_compile_definitions(lightpad_objects PUBLIC HAVE_PDF_SUPPORT)
 endif()
 
 if(HAVE_WEBENGINE)
-    target_link_libraries(Lightpad PRIVATE Qt6::WebEngineWidgets)
-    target_compile_definitions(Lightpad PRIVATE HAVE_WEBENGINE)
+    target_link_libraries(lightpad_objects PUBLIC Qt6::WebEngineWidgets)
+    target_compile_definitions(lightpad_objects PUBLIC HAVE_WEBENGINE)
 endif()
 
-# Add QT_DEPRECATED_WARNINGS definition
-target_compile_definitions(Lightpad PRIVATE QT_DEPRECATED_WARNINGS)
+add_executable(Lightpad main.cpp)
+target_link_libraries(Lightpad PRIVATE lightpad_objects)
+
+if(APPLE)
+    set_target_properties(Lightpad PROPERTIES MACOSX_BUNDLE TRUE)
+endif()
+
+if(BUILD_TESTS)
+    # Shared where possible, so that linking the test binaries stays cheap. A
+    # DLL cannot export Qt's static meta objects without annotating every class.
+    if(WIN32)
+        add_library(lightpad_testlib STATIC)
+    else()
+        add_library(lightpad_testlib SHARED)
+    endif()
+    target_link_libraries(lightpad_testlib PUBLIC lightpad_objects)
+endif()

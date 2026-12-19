@@ -633,7 +633,7 @@ void VimMode::executeEx(const QString &command) {
       emit statusMessage(error);
   } else if (is("substitute", 1) || name == "&" || name == "&&" ||
              name == "~") {
-    exSubstitute(rawArgs, qMax(0, line1), qMax(0, line2), hasRange, name);
+    exSubstitute(rawArgs, qMax(0, line1), qMax(0, line2), name);
   } else if (is("global", 1) || is("vglobal", 1)) {
     exGlobal(rawArgs.trimmed(), qMax(0, line1), qMax(0, line2), hasRange,
              bang || name.startsWith('v'));
@@ -825,7 +825,7 @@ QString VimMode::expandReplacement(const QString &replacement,
 }
 
 void VimMode::exSubstitute(const QString &argsIn, int line1, int line2,
-                           bool hasRange, const QString &cmdName) {
+                           const QString &cmdName) {
   QString args = argsIn;
   while (args.startsWith(' '))
     args = args.mid(1);

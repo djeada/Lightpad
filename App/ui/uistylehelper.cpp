@@ -65,111 +65,14 @@ QColor withAlpha(QColor color, qreal alpha) {
   return color;
 }
 
-QColor blend(const QColor &a, const QColor &b, qreal t) {
-  t = qBound(0.0, t, 1.0);
-  return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * t,
-                          a.greenF() + (b.greenF() - a.greenF()) * t,
-                          a.blueF() + (b.blueF() - a.blueF()) * t,
-                          a.alphaF() + (b.alphaF() - a.alphaF()) * t);
-}
-
-struct Style {
-  ThemeColors c;
-  int radius = 6;
-  qreal glow = 0.0;
-  qreal opacity = 1.0;
-  bool borders = true;
-};
-
-Style styleFor(const Theme &theme) {
-  using ColorContrast::bestOf;
-  using ColorContrast::ensure;
-  using ColorContrast::ensureOnAll;
-
-  Style s;
-  s.radius = qMax(0, theme.borderRadius);
-  s.glow = qBound(0.0, theme.glowIntensity, 1.0);
-  s.opacity = theme.chromeOpacity;
-  s.borders = theme.panelBorders;
-
-  ThemeColors &c = s.c;
-  const QColor bg = theme.backgroundColor;
-  const QColor fg = theme.foregroundColor;
-  c.surfaceBase = bg;
-  c.surfaceRaised = theme.surfaceColor;
-  c.surfaceOverlay = theme.surfaceAltColor;
-  c.surfaceSunken = blend(bg, QColor(Qt::black), 0.15);
-  c.surfacePopover = theme.surfaceColor;
-  c.borderDefault = theme.borderColor;
-  c.borderSubtle = blend(theme.borderColor, bg, 0.35);
-  c.borderStrong = blend(theme.borderColor, fg, 0.2);
-  c.borderFocus = theme.accentColor;
-  c.textPrimary =
-      ensureOnAll(fg, {bg, theme.surfaceColor, theme.surfaceAltColor,
-                       theme.accentSoftColor});
-  c.textSecondary = ensureOnAll(blend(fg, bg, 0.35), {bg, theme.surfaceColor});
-  c.textMuted = ensureOnAll(blend(fg, bg, 0.55), {bg, theme.surfaceColor},
-                            ColorContrast::GlyphRatio);
-  c.textDisabled = ensureOnAll(blend(fg, bg, 0.65), {bg}, 2.0);
-  c.textInverse = bestOf(theme.accentColor, {bg, fg});
-  c.textLink = theme.accentColor;
-  c.inputBg = theme.surfaceColor;
-  c.inputFg = c.textPrimary;
-  c.inputBorder = theme.borderColor;
-  c.inputBorderFocus = theme.accentColor;
-  c.inputPlaceholder = c.textMuted;
-  c.inputSelection = theme.accentSoftColor;
-  c.btnPrimaryBg = theme.accentColor;
-  c.btnPrimaryFg = c.textInverse;
-  c.btnPrimaryHover = blend(theme.accentColor, fg, 0.15);
-  c.btnPrimaryActive = blend(theme.accentColor, bg, 0.2);
-  c.btnSecondaryBg = theme.surfaceColor;
-  c.btnSecondaryFg = c.textPrimary;
-  c.btnSecondaryHover = theme.hoverColor;
-  c.btnSecondaryActive = theme.pressedColor;
-  c.btnDangerBg = theme.errorColor;
-  c.btnDangerFg = bestOf(theme.errorColor, {QColor(Qt::white), bg});
-  c.btnDangerHover = blend(theme.errorColor, fg, 0.15);
-  c.btnDangerActive = blend(theme.errorColor, bg, 0.2);
-  c.btnGhostHover = theme.hoverColor;
-  c.btnGhostActive = theme.pressedColor;
-  c.accentPrimary = theme.accentColor;
-  c.accentSoft = theme.accentSoftColor;
-  c.accentGlow = withAlpha(theme.accentColor, 0.10 + 0.22 * s.glow);
-  c.scrollThumb = theme.borderColor;
-  c.scrollThumbHover = c.textMuted;
-  c.tabBg = bg;
-  c.tabActiveBg = theme.surfaceColor;
-  c.tabHoverBg = theme.hoverColor;
-  c.tabFg = ensure(blend(fg, bg, 0.4), bg, ColorContrast::SecondaryTextRatio);
-  c.tabActiveFg = c.textPrimary;
-  c.tabActiveBorder = theme.accentColor;
-  c.treeSelectedBg = theme.accentSoftColor;
-  c.treeHoverBg = theme.hoverColor;
-  c.statusSuccess = theme.successColor;
-  c.statusWarning = theme.warningColor;
-  c.statusError = theme.errorColor;
-  c.statusInfo =
-      theme.infoColor.isValid() ? theme.infoColor : theme.accentColor;
-  return s;
-}
-
-Style styleFor(const ThemeDefinition &theme) {
-  Style s;
-  s.c = theme.colors;
-  s.radius = qMax(0, theme.ui.borderRadius);
-  s.glow = qBound(0.0, theme.ui.glowIntensity, 1.0);
-  s.opacity = theme.ui.chromeOpacity;
-  s.borders = theme.ui.panelBorders;
-  return s;
-}
+using ColorContrast::mix;
 
 QString rgba(QColor color, qreal alpha) {
   color.setAlphaF(qBound(0.0, alpha, 1.0));
   return color.name(QColor::HexArgb);
 }
 
-QString chrome(const Style &s, const QColor &color) {
+QString chrome(const UiStyle &s, const QColor &color) {
   return rgba(color, s.opacity);
 }
 
@@ -182,27 +85,27 @@ QString fillStyleTemplate(
   return style;
 }
 
-QColor glowAccent(const Style &s) {
+QColor glowAccent(const UiStyle &s) {
   QColor glowColor =
       s.c.accentGlow.isValid() ? s.c.accentGlow : s.c.accentPrimary;
   glowColor.setAlpha(255);
   const QColor luminous = s.c.accentPrimary.lighter(130 + qRound(s.glow * 35));
-  return blend(glowColor, luminous, 0.45);
+  return mix(glowColor, luminous, 0.45);
 }
 
-QColor emphasizedBorder(const Style &s, const QColor &border) {
-  return blend(border, glowAccent(s), 0.08 * s.glow);
+QColor emphasizedBorder(const UiStyle &s, const QColor &border) {
+  return mix(border, glowAccent(s), 0.08 * s.glow);
 }
 
-QColor glowSurface(const Style &s, const QColor &base, qreal strength = 1.0) {
-  return blend(base, glowAccent(s), 0.04 * s.glow * strength);
+QColor glowSurface(const UiStyle &s, const QColor &base, qreal strength = 1.0) {
+  return mix(base, glowAccent(s), 0.04 * s.glow * strength);
 }
 
-QColor glowFocus(const Style &s, const QColor &accent) {
-  return blend(accent, glowAccent(s), 0.08 * s.glow);
+QColor glowFocus(const UiStyle &s, const QColor &accent) {
+  return mix(accent, glowAccent(s), 0.08 * s.glow);
 }
 
-QColor readableOn(const Style &s, const QColor &background,
+QColor readableOn(const UiStyle &s, const QColor &background,
                   const QColor &preferred = QColor()) {
   const QColor bg = ColorContrast::flatten(background, s.c.surfaceBase);
   return ColorContrast::bestOf(
@@ -210,12 +113,12 @@ QColor readableOn(const Style &s, const QColor &background,
            s.c.textInverse});
 }
 
-QColor accentTextOn(const Style &s, const QColor &background) {
+QColor accentTextOn(const UiStyle &s, const QColor &background) {
   return ColorContrast::ensure(
       s.c.accentPrimary, ColorContrast::flatten(background, s.c.surfaceBase));
 }
 
-QString borderRule(const Style &s, const QColor &color,
+QString borderRule(const UiStyle &s, const QColor &color,
                    const QString &edge = QString()) {
   if (!s.borders)
     return edge.isEmpty() ? QString("border: none;")
@@ -225,10 +128,10 @@ QString borderRule(const Style &s, const QColor &color,
              : QString("border-%1: 1px solid %2;").arg(edge, color.name());
 }
 
-int radius(const Style &s) { return s.radius; }
-int controlRadius(const Style &s) { return qMax(3, s.radius); }
+int radius(const UiStyle &s) { return s.radius; }
+int controlRadius(const UiStyle &s) { return qMax(3, s.radius); }
 
-QColor toneBase(const Style &s, UIStyleHelper::Tone tone) {
+QColor toneBase(const UiStyle &s, UIStyleHelper::Tone tone) {
   switch (tone) {
   case UIStyleHelper::Tone::Accent:
     return s.c.accentPrimary;
@@ -246,27 +149,28 @@ QColor toneBase(const Style &s, UIStyleHelper::Tone tone) {
   return s.c.textSecondary;
 }
 
-QColor toneFill(const Style &s, UIStyleHelper::Tone tone) {
+QColor toneFill(const UiStyle &s, UIStyleHelper::Tone tone) {
   if (tone == UIStyleHelper::Tone::Neutral)
     return s.c.surfaceOverlay;
   const qreal amount = ColorContrast::isDark(s.c.surfaceBase) ? 0.16 : 0.10;
-  return ColorContrast::mix(s.c.surfaceRaised, toneBase(s, tone), amount);
+  return mix(s.c.surfaceRaised, toneBase(s, tone), amount);
 }
 
-QColor toneText(const Style &s, UIStyleHelper::Tone tone) {
+QColor toneText(const UiStyle &s, UIStyleHelper::Tone tone) {
   const QColor fill = toneFill(s, tone);
   if (tone == UIStyleHelper::Tone::Neutral)
     return ColorContrast::ensure(s.c.textSecondary, fill);
   return ColorContrast::ensure(toneBase(s, tone), fill);
 }
 
-QString disabledButtonRule(const QColor &background, const QColor &foreground) {
+// An outline: a filled block reads as a pressed button on light themes.
+QString disabledButtonRule(const UiStyle &s) {
   return QString("QPushButton:disabled {"
-                 "  background: %1;"
+                 "  background: transparent;"
                  "  border: 1px solid %1;"
                  "  color: %2;"
                  "}")
-      .arg(background.name(), foreground.name());
+      .arg(s.c.borderSubtle.name(), s.c.textDisabled.name());
 }
 
 QString scrollBarRules(const QColor &thumb, const QColor &thumbHover) {
@@ -317,7 +221,113 @@ QString scrollBarRules(const QColor &thumb, const QColor &thumbHover) {
       .arg(thumb.name(), thumbHover.name());
 }
 
-QString panelStyleImpl(const Style &s, const QString &objectName) {
+QString breadcrumbStyle(const UiStyle &s, bool active) {
+  const ThemeColors &c = s.c;
+  const QColor hoverBg = c.accentSoft;
+  return QString("QPushButton {"
+                 "  background: transparent;"
+                 "  color: %1;"
+                 "  border: none;"
+                 "  padding: 2px 8px;"
+                 "  font-family: 'Ubuntu Mono', 'JetBrains Mono', 'Monospace';"
+                 "  font-size: 12px;"
+                 "%4"
+                 "}"
+                 "QPushButton:hover {"
+                 "  color: %2;"
+                 "  background: %3;"
+                 "  border-radius: 3px;"
+                 "}")
+      .arg(active ? accentTextOn(s, c.surfaceRaised).name()
+                  : c.textSecondary.name())
+      .arg(accentTextOn(s, hoverBg).name())
+      .arg(hoverBg.name())
+      .arg(active ? QStringLiteral("  font-weight: bold;") : QString());
+}
+
+} // namespace
+
+UiStyle::UiStyle(const Theme &theme)
+    : radius(qMax(0, theme.borderRadius)),
+      glow(qBound(0.0, theme.glowIntensity, 1.0)), opacity(theme.chromeOpacity),
+      borders(theme.panelBorders) {
+  using ColorContrast::bestOf;
+  using ColorContrast::ensure;
+  using ColorContrast::ensureOnAll;
+
+  const QColor bg = theme.backgroundColor;
+  const QColor fg = theme.foregroundColor;
+  c.surfaceBase = bg;
+  c.surfaceRaised = theme.surfaceColor;
+  c.surfaceOverlay = theme.surfaceAltColor;
+  c.surfaceSunken = mix(bg, QColor(Qt::black), 0.15);
+  c.surfacePopover = theme.surfaceColor;
+  c.borderDefault = theme.borderColor;
+  c.borderSubtle = mix(theme.borderColor, bg, 0.35);
+  c.borderStrong = mix(theme.borderColor, fg, 0.2);
+  c.borderFocus = theme.accentColor;
+  c.textPrimary =
+      ensureOnAll(fg, {bg, theme.surfaceColor, theme.surfaceAltColor,
+                       theme.accentSoftColor});
+  c.textSecondary = ensureOnAll(mix(fg, bg, 0.35), {bg, theme.surfaceColor});
+  c.textMuted = ensureOnAll(mix(fg, bg, 0.55), {bg, theme.surfaceColor},
+                            ColorContrast::GlyphRatio);
+  c.textDisabled = ensureOnAll(mix(fg, bg, 0.65), {bg}, 2.0);
+  c.textInverse = bestOf(theme.accentColor, {bg, fg});
+  c.textLink = theme.accentColor;
+  c.inputBg = theme.surfaceColor;
+  c.inputFg = c.textPrimary;
+  c.inputBorder = theme.borderColor;
+  c.inputBorderFocus = theme.accentColor;
+  c.inputPlaceholder = c.textMuted;
+  c.inputSelection = theme.accentSoftColor;
+  c.btnPrimaryBg = theme.accentColor;
+  c.btnPrimaryFg = c.textInverse;
+  c.btnPrimaryHover = mix(theme.accentColor, fg, 0.15);
+  c.btnPrimaryActive = mix(theme.accentColor, bg, 0.2);
+  c.btnSecondaryBg = theme.surfaceColor;
+  c.btnSecondaryFg = c.textPrimary;
+  c.btnSecondaryHover = theme.hoverColor;
+  c.btnSecondaryActive = theme.pressedColor;
+  c.btnDangerBg = theme.errorColor;
+  c.btnDangerFg = bestOf(theme.errorColor, {QColor(Qt::white), bg});
+  c.btnDangerHover = mix(theme.errorColor, fg, 0.15);
+  c.btnDangerActive = mix(theme.errorColor, bg, 0.2);
+  c.btnGhostHover = theme.hoverColor;
+  c.btnGhostActive = theme.pressedColor;
+  c.accentPrimary = theme.accentColor;
+  c.accentSoft = theme.accentSoftColor;
+  c.accentGlow = withAlpha(theme.accentColor, 0.10 + 0.22 * glow);
+  c.scrollThumb = theme.borderColor;
+  c.scrollThumbHover = c.textMuted;
+  c.tabBg = bg;
+  c.tabActiveBg = theme.surfaceColor;
+  c.tabHoverBg = theme.hoverColor;
+  c.tabFg = ensure(mix(fg, bg, 0.4), bg, ColorContrast::SecondaryTextRatio);
+  c.tabActiveFg = c.textPrimary;
+  c.tabActiveBorder = theme.accentColor;
+  c.treeSelectedBg = theme.accentSoftColor;
+  c.treeHoverBg = theme.hoverColor;
+  c.statusSuccess = theme.successColor;
+  c.statusWarning = theme.warningColor;
+  c.statusError = theme.errorColor;
+  c.statusInfo =
+      theme.infoColor.isValid() ? theme.infoColor : theme.accentColor;
+  c.syntaxString = theme.quotationFormat;
+  c.syntaxKeyword2 = theme.keywordFormat_1;
+  c.syntaxKeyword3 = theme.keywordFormat_2;
+  c.syntaxFunction = theme.functionFormat;
+  c.syntaxNumber = theme.numberFormat;
+  c.syntaxClass = theme.classFormat;
+  c.syntaxConstant = theme.constantFormat;
+}
+
+UiStyle::UiStyle(const ThemeDefinition &theme)
+    : c(theme.colors), radius(qMax(0, theme.ui.borderRadius)),
+      glow(qBound(0.0, theme.ui.glowIntensity, 1.0)),
+      opacity(theme.ui.chromeOpacity), borders(theme.ui.panelBorders) {}
+
+QString UIStyleHelper::panelStyle(const UiStyle &s, const QString &objectName) {
   const ThemeColors &c = s.c;
   const QColor hover =
       c.btnGhostHover.isValid() ? c.btnGhostHover : c.treeHoverBg;
@@ -345,7 +355,7 @@ QString panelStyleImpl(const Style &s, const QString &objectName) {
       .arg(accentTextOn(s, checked).name());
 }
 
-QString popupDialogStyleImpl(const Style &s) {
+QString UIStyleHelper::popupDialogStyle(const UiStyle &s) {
   const QColor bg = glowSurface(s, s.c.surfacePopover, 0.7);
   const QColor border = emphasizedBorder(s, s.c.borderDefault);
   return QString("background: %1; "
@@ -356,7 +366,7 @@ QString popupDialogStyleImpl(const Style &s) {
       .arg(qMin(radius(s) + 2, 10));
 }
 
-QString searchBoxStyleImpl(const Style &s) {
+QString UIStyleHelper::searchBoxStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   return QString("QLineEdit {"
                  "  padding: 8px;"
@@ -380,7 +390,7 @@ QString searchBoxStyleImpl(const Style &s) {
       .arg(readableOn(s, c.inputSelection, c.inputFg).name());
 }
 
-QString resultListStyleImpl(const Style &s) {
+QString UIStyleHelper::resultListStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor border = emphasizedBorder(s, c.borderSubtle);
   const QColor selected = glowSurface(s, c.treeSelectedBg, 1.0);
@@ -413,7 +423,7 @@ QString resultListStyleImpl(const Style &s) {
       .arg(hover.name());
 }
 
-QString panelHeaderStyleImpl(const Style &s) {
+QString UIStyleHelper::panelHeaderStyle(const UiStyle &s) {
   const QColor surface = glowSurface(s, s.c.surfaceRaised, 0.5);
   const QColor border = emphasizedBorder(s, s.c.borderSubtle);
   return QString("background: %1; "
@@ -422,7 +432,7 @@ QString panelHeaderStyleImpl(const Style &s) {
       .arg(borderRule(s, border, "bottom"));
 }
 
-QString treeViewStyleImpl(const Style &s) {
+QString UIStyleHelper::treeViewStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   return QString("QTreeView {"
                  "  background: transparent;"
@@ -486,14 +496,14 @@ QString treeViewStyleImpl(const Style &s) {
              c.scrollThumbHover.isValid() ? c.scrollThumbHover : c.textMuted);
 }
 
-QString scrollBarStyleImpl(const Style &s) {
+QString UIStyleHelper::scrollBarStyle(const UiStyle &s) {
   const auto &c = s.c;
   return scrollBarRules(
       c.scrollThumb.isValid() ? c.scrollThumb : c.borderDefault,
       c.scrollThumbHover.isValid() ? c.scrollThumbHover : c.textMuted);
 }
 
-QString contextMenuStyleImpl(const Style &s) {
+QString UIStyleHelper::contextMenuStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor bg = glowSurface(s, c.surfacePopover, 0.55);
   const QColor border = emphasizedBorder(s, c.borderDefault);
@@ -532,7 +542,7 @@ QString contextMenuStyleImpl(const Style &s) {
       .arg(c.textDisabled.name());
 }
 
-QString treeWidgetStyleImpl(const Style &s) {
+QString UIStyleHelper::treeWidgetStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor border = emphasizedBorder(s, c.borderDefault);
   const QColor selected = glowSurface(s, c.treeSelectedBg, 1.0);
@@ -582,7 +592,7 @@ QString treeWidgetStyleImpl(const Style &s) {
        {"headerBorder", borderRule(s, border, "bottom")}});
 }
 
-QString comboBoxStyleImpl(const Style &s) {
+QString UIStyleHelper::comboBoxStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor focus = glowFocus(s, c.inputBorderFocus);
   const QColor popupBg =
@@ -666,7 +676,7 @@ QString comboBoxStyleImpl(const Style &s) {
       .arg(popupFg.name());
 }
 
-QString checkBoxStyleImpl(const Style &s) {
+QString UIStyleHelper::checkBoxStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   return QString("QCheckBox, QRadioButton {"
                  "  color: %1;"
@@ -712,7 +722,7 @@ QString checkBoxStyleImpl(const Style &s) {
       .arg(c.textDisabled.name());
 }
 
-QString formDialogStyleImpl(const Style &s) {
+QString UIStyleHelper::formDialogStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor bg = glowSurface(s, c.surfaceBase, 0.35);
   const QColor border = emphasizedBorder(s, c.borderSubtle);
@@ -730,7 +740,7 @@ QString formDialogStyleImpl(const Style &s) {
       .arg(c.textSecondary.name());
 }
 
-QString groupBoxStyleImpl(const Style &s) {
+QString UIStyleHelper::groupBoxStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor bg = glowSurface(s, c.surfaceRaised, 0.45);
   const QColor border = emphasizedBorder(s, c.borderDefault);
@@ -759,7 +769,7 @@ QString groupBoxStyleImpl(const Style &s) {
       .arg(qMax(4, radius(s)));
 }
 
-QString lineEditStyleImpl(const Style &s) {
+QString UIStyleHelper::lineEditStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor focus = glowFocus(s, c.inputBorderFocus);
   return QString("QLineEdit {"
@@ -791,11 +801,11 @@ QString lineEditStyleImpl(const Style &s) {
       .arg(readableOn(s, c.inputSelection, c.inputFg).name());
 }
 
-QString primaryButtonStyleImpl(const Style &s) {
+QString UIStyleHelper::primaryButtonStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor hover = glowSurface(s, c.btnPrimaryHover, 1.0);
   const QColor pressed = glowSurface(s, c.btnPrimaryActive, 0.9);
-  return disabledButtonRule(c.surfaceSunken, c.textDisabled) +
+  return disabledButtonRule(s) +
          QString("QPushButton {"
                  "  background: %1;"
                  "  border: 1px solid %1;"
@@ -822,12 +832,12 @@ QString primaryButtonStyleImpl(const Style &s) {
              .arg(readableOn(s, hover, c.btnPrimaryFg).name());
 }
 
-QString secondaryButtonStyleImpl(const Style &s) {
+QString UIStyleHelper::secondaryButtonStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor border = emphasizedBorder(s, c.borderDefault);
   const QColor hover = glowSurface(s, c.btnSecondaryHover, 1.0);
   const QColor focus = glowFocus(s, c.borderFocus);
-  return disabledButtonRule(c.surfaceSunken, c.textDisabled) +
+  return disabledButtonRule(s) +
          QString("QPushButton {"
                  "  background: %1;"
                  "  color: %2;"
@@ -856,31 +866,7 @@ QString secondaryButtonStyleImpl(const Style &s) {
                                 : c.btnGhostActive));
 }
 
-QString breadcrumbButtonStyleImpl(const Style &s, bool active) {
-  const ThemeColors &c = s.c;
-  const QColor hoverBg = c.accentSoft;
-  return QString("QPushButton {"
-                 "  background: transparent;"
-                 "  color: %1;"
-                 "  border: none;"
-                 "  padding: 2px 8px;"
-                 "  font-family: 'Ubuntu Mono', 'JetBrains Mono', 'Monospace';"
-                 "  font-size: 12px;"
-                 "%4"
-                 "}"
-                 "QPushButton:hover {"
-                 "  color: %2;"
-                 "  background: %3;"
-                 "  border-radius: 3px;"
-                 "}")
-      .arg(active ? accentTextOn(s, c.surfaceRaised).name()
-                  : c.textSecondary.name())
-      .arg(accentTextOn(s, hoverBg).name())
-      .arg(hoverBg.name())
-      .arg(active ? QStringLiteral("  font-weight: bold;") : QString());
-}
-
-QString breadcrumbSeparatorStyleImpl(const Style &s) {
+QString UIStyleHelper::breadcrumbSeparatorStyle(const UiStyle &s) {
   return QString("QLabel {"
                  "  color: %1;"
                  "  font-family: 'Ubuntu Mono', 'JetBrains Mono', 'Monospace';"
@@ -891,7 +877,7 @@ QString breadcrumbSeparatorStyleImpl(const Style &s) {
       .arg(s.c.textMuted.name());
 }
 
-QString tabWidgetStyleImpl(const Style &s) {
+QString UIStyleHelper::tabWidgetStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor paneBorder = emphasizedBorder(s, c.borderSubtle);
   const QColor activeBorder = glowFocus(s, c.tabActiveBorder);
@@ -938,7 +924,7 @@ QString tabWidgetStyleImpl(const Style &s) {
       .arg(readableOn(s, hover, c.tabActiveFg).name());
 }
 
-QString tableWidgetStyleImpl(const Style &s) {
+QString UIStyleHelper::tableWidgetStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor border = emphasizedBorder(s, c.borderDefault);
   const QColor selected = glowSurface(s, c.accentSoft, 1.0);
@@ -986,7 +972,7 @@ QString tableWidgetStyleImpl(const Style &s) {
       .arg(c.borderSubtle.name());
 }
 
-QString plainTextEditStyleImpl(const Style &s) {
+QString UIStyleHelper::plainTextEditStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor focus = glowFocus(s, c.inputBorderFocus);
   return QString("QPlainTextEdit, QTextEdit {"
@@ -1012,7 +998,7 @@ QString plainTextEditStyleImpl(const Style &s) {
       .arg(readableOn(s, c.inputSelection, c.inputFg).name());
 }
 
-QString spinBoxStyleImpl(const Style &s) {
+QString UIStyleHelper::spinBoxStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor focus = glowFocus(s, c.inputBorderFocus);
   return QString("QSpinBox, QDoubleSpinBox {"
@@ -1034,10 +1020,10 @@ QString spinBoxStyleImpl(const Style &s) {
       .arg(qMin(controlRadius(s), 4));
 }
 
-QString dangerButtonStyleImpl(const Style &s) {
+QString UIStyleHelper::dangerButtonStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor hover = glowSurface(s, c.btnDangerHover, 1.0);
-  return disabledButtonRule(c.surfaceSunken, c.textDisabled) +
+  return disabledButtonRule(s) +
          QString("QPushButton {"
                  "  background: %1;"
                  "  color: %3;"
@@ -1059,7 +1045,7 @@ QString dangerButtonStyleImpl(const Style &s) {
              .arg(readableOn(s, hover, c.btnDangerFg).name());
 }
 
-QString progressBarStyleImpl(const Style &s) {
+QString UIStyleHelper::progressBarStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   return QString("QProgressBar {"
                  "  background: %1;"
@@ -1079,7 +1065,7 @@ QString progressBarStyleImpl(const Style &s) {
       .arg(c.accentPrimary.name());
 }
 
-QString toolBarStyleImpl(const Style &s) {
+QString UIStyleHelper::toolBarStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor hover = c.btnGhostHover;
   const QColor checked = c.accentSoft;
@@ -1130,26 +1116,26 @@ QString toolBarStyleImpl(const Style &s) {
       .arg(c.textDisabled.name());
 }
 
-QString sectionLabelStyleImpl(const Style &s) {
+QString UIStyleHelper::sectionLabelStyle(const UiStyle &s) {
   return QString("color: %1; background: transparent; font-size: 10px; "
                  "font-weight: bold; letter-spacing: 1px; "
                  "text-transform: uppercase; padding: 2px 0;")
       .arg(s.c.textMuted.name());
 }
 
-QString badgeStyleImpl(const Style &s, UIStyleHelper::Tone tone) {
+QString UIStyleHelper::badgeStyle(const UiStyle &s, UIStyleHelper::Tone tone) {
   const QColor fill = toneFill(s, tone);
   const QColor text = toneText(s, tone);
   const QColor border = tone == UIStyleHelper::Tone::Neutral
                             ? s.c.borderSubtle
-                            : ColorContrast::mix(fill, toneBase(s, tone), 0.35);
+                            : mix(fill, toneBase(s, tone), 0.35);
   return QString("background: %1; color: %2; border: 1px solid %3; "
                  "border-radius: 8px; padding: 1px 7px; font-size: 11px; "
                  "font-weight: bold;")
       .arg(fill.name(), text.name(), border.name());
 }
 
-QString bannerStyleImpl(const Style &s, UIStyleHelper::Tone tone) {
+QString UIStyleHelper::bannerStyle(const UiStyle &s, UIStyleHelper::Tone tone) {
   const QColor fill = toneFill(s, tone);
   const QColor stripe = tone == UIStyleHelper::Tone::Neutral
                             ? s.c.borderStrong
@@ -1161,13 +1147,13 @@ QString bannerStyleImpl(const Style &s, UIStyleHelper::Tone tone) {
       .arg(qMin(controlRadius(s), 4));
 }
 
-QString emptyStateStyleImpl(const Style &s) {
+QString UIStyleHelper::emptyStateStyle(const UiStyle &s) {
   return QString("color: %1; background: transparent; font-size: 12px; "
                  "padding: 16px;")
       .arg(s.c.textMuted.name());
 }
 
-QString cardStyleImpl(const Style &s, const QString &objectName) {
+QString UIStyleHelper::cardStyle(const UiStyle &s, const QString &objectName) {
   const QColor bg = glowSurface(s, s.c.surfaceRaised, 0.4);
   const QColor border = emphasizedBorder(s, s.c.borderSubtle);
   const QString body = QString("background: %1; %2 border-radius: %3px;")
@@ -1179,7 +1165,7 @@ QString cardStyleImpl(const Style &s, const QString &objectName) {
       .arg(objectName, body);
 }
 
-QString iconButtonStyleImpl(const Style &s) {
+QString UIStyleHelper::iconButtonStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor hover = c.btnGhostHover;
   const QColor checked = c.accentSoft;
@@ -1216,7 +1202,7 @@ QString iconButtonStyleImpl(const Style &s) {
       .arg(c.textDisabled.name());
 }
 
-QString listWidgetStyleImpl(const Style &s) {
+QString UIStyleHelper::listWidgetStyle(const UiStyle &s) {
   const ThemeColors &c = s.c;
   const QColor border = emphasizedBorder(s, c.borderSubtle);
   const QColor selected = glowSurface(s, c.treeSelectedBg, 1.0);
@@ -1250,21 +1236,21 @@ QString listWidgetStyleImpl(const Style &s) {
       .arg(hover.name());
 }
 
-QString headingStyleImpl(const Style &s, int pixelSize) {
+QString UIStyleHelper::headingStyle(const UiStyle &s, int pixelSize) {
   return QString("color: %1; background: transparent; font-weight: bold; "
                  "font-size: %2px;")
       .arg(s.c.textPrimary.name())
       .arg(qBound(10, pixelSize, 28));
 }
 
-QVector<QColor> seriesColorsImpl(const Style &s, const ThemeColors &syntax) {
+QVector<QColor> UIStyleHelper::seriesColors(const UiStyle &s) {
   const QColor bg = ColorContrast::flatten(s.c.surfaceBase, QColor(Qt::black));
   QVector<QColor> colors;
   for (const QColor &candidate :
-       {s.c.accentPrimary, syntax.syntaxString, syntax.syntaxKeyword2,
-        s.c.statusWarning, syntax.syntaxKeyword3, syntax.syntaxFunction,
-        s.c.statusError, syntax.syntaxNumber, syntax.syntaxClass,
-        syntax.syntaxConstant}) {
+       {s.c.accentPrimary, s.c.syntaxString, s.c.syntaxKeyword2,
+        s.c.statusWarning, s.c.syntaxKeyword3, s.c.syntaxFunction,
+        s.c.statusError, s.c.syntaxNumber, s.c.syntaxClass,
+        s.c.syntaxConstant}) {
     if (!candidate.isValid())
       continue;
     const QColor readable =
@@ -1287,233 +1273,66 @@ QVector<QColor> seriesColorsImpl(const Style &s, const ThemeColors &syntax) {
   return colors;
 }
 
-} // namespace
-
-#define LP_STYLE_PAIR(name)                                                    \
-  QString UIStyleHelper::name(const Theme &theme) {                            \
-    return name##Impl(styleFor(theme));                                        \
-  }                                                                            \
-  QString UIStyleHelper::name(const ThemeDefinition &theme) {                  \
-    return name##Impl(styleFor(theme));                                        \
-  }
-
-LP_STYLE_PAIR(popupDialogStyle)
-LP_STYLE_PAIR(searchBoxStyle)
-LP_STYLE_PAIR(resultListStyle)
-LP_STYLE_PAIR(panelHeaderStyle)
-LP_STYLE_PAIR(treeWidgetStyle)
-LP_STYLE_PAIR(treeViewStyle)
-LP_STYLE_PAIR(scrollBarStyle)
-LP_STYLE_PAIR(contextMenuStyle)
-LP_STYLE_PAIR(comboBoxStyle)
-LP_STYLE_PAIR(checkBoxStyle)
-LP_STYLE_PAIR(formDialogStyle)
-LP_STYLE_PAIR(groupBoxStyle)
-LP_STYLE_PAIR(lineEditStyle)
-LP_STYLE_PAIR(primaryButtonStyle)
-LP_STYLE_PAIR(secondaryButtonStyle)
-LP_STYLE_PAIR(breadcrumbSeparatorStyle)
-LP_STYLE_PAIR(tabWidgetStyle)
-LP_STYLE_PAIR(tableWidgetStyle)
-LP_STYLE_PAIR(plainTextEditStyle)
-LP_STYLE_PAIR(spinBoxStyle)
-LP_STYLE_PAIR(dangerButtonStyle)
-LP_STYLE_PAIR(progressBarStyle)
-LP_STYLE_PAIR(toolBarStyle)
-LP_STYLE_PAIR(sectionLabelStyle)
-LP_STYLE_PAIR(emptyStateStyle)
-LP_STYLE_PAIR(iconButtonStyle)
-LP_STYLE_PAIR(listWidgetStyle)
-
-#undef LP_STYLE_PAIR
-
-QString UIStyleHelper::panelStyle(const Theme &theme,
-                                  const QString &objectName) {
-  return panelStyleImpl(styleFor(theme), objectName);
-}
-
-QString UIStyleHelper::panelStyle(const ThemeDefinition &theme,
-                                  const QString &objectName) {
-  return panelStyleImpl(styleFor(theme), objectName);
-}
-
-QString UIStyleHelper::panelHeaderStyle(const Theme &theme,
+QString UIStyleHelper::panelHeaderStyle(const UiStyle &s,
                                         const QString &objectName) {
   return QStringLiteral("QWidget#%1 { %2 }")
-      .arg(objectName, panelHeaderStyle(theme));
+      .arg(objectName, panelHeaderStyle(s));
 }
 
-QString UIStyleHelper::panelHeaderStyle(const ThemeDefinition &theme,
-                                        const QString &objectName) {
-  return QStringLiteral("QWidget#%1 { %2 }")
-      .arg(objectName, panelHeaderStyle(theme));
+QString UIStyleHelper::subduedLabelStyle(const UiStyle &s) {
+  return QString("color: %1; background: transparent;")
+      .arg(s.c.textMuted.name());
 }
 
-QString UIStyleHelper::subduedLabelStyle(const Theme &theme) {
-  return QString("color: %1;").arg(styleFor(theme).c.textMuted.name());
-}
-
-QString UIStyleHelper::subduedLabelStyle(const ThemeDefinition &theme) {
-  return QString("color: %1;").arg(theme.colors.textMuted.name());
-}
-
-QString UIStyleHelper::titleLabelStyle(const Theme &theme) {
-  return QString("font-weight: bold; color: %1;")
-      .arg(styleFor(theme).c.textPrimary.name());
-}
-
-QString UIStyleHelper::titleLabelStyle(const ThemeDefinition &theme) {
-  return QString("font-weight: bold; color: %1;")
-      .arg(theme.colors.textPrimary.name());
+QString UIStyleHelper::titleLabelStyle(const UiStyle &s) {
+  return QString("font-weight: bold; color: %1; background: transparent;")
+      .arg(s.c.textPrimary.name());
 }
 
 QString UIStyleHelper::comboArrowImageRule(const QColor &color) {
   return chevronImageRule(color);
 }
 
-QString UIStyleHelper::breadcrumbButtonStyle(const Theme &theme) {
-  return breadcrumbButtonStyleImpl(styleFor(theme), false);
+QString UIStyleHelper::breadcrumbButtonStyle(const UiStyle &s) {
+  return breadcrumbStyle(s, false);
 }
 
-QString UIStyleHelper::breadcrumbButtonStyle(const ThemeDefinition &theme) {
-  return breadcrumbButtonStyleImpl(styleFor(theme), false);
+QString UIStyleHelper::breadcrumbActiveButtonStyle(const UiStyle &s) {
+  return breadcrumbStyle(s, true);
 }
 
-QString UIStyleHelper::breadcrumbActiveButtonStyle(const Theme &theme) {
-  return breadcrumbButtonStyleImpl(styleFor(theme), true);
+QString UIStyleHelper::infoLabelStyle(const UiStyle &s) {
+  return QString("color: %1; font-size: 11px; background: transparent;")
+      .arg(s.c.textMuted.name());
 }
 
-QString
-UIStyleHelper::breadcrumbActiveButtonStyle(const ThemeDefinition &theme) {
-  return breadcrumbButtonStyleImpl(styleFor(theme), true);
+QString UIStyleHelper::successInfoLabelStyle(const UiStyle &s) {
+  return toneLabelStyle(s, Tone::Success);
 }
 
-QString UIStyleHelper::infoLabelStyle(const Theme &theme) {
-  return QString("color: %1; font-size: 11px;")
-      .arg(styleFor(theme).c.textMuted.name());
+QString UIStyleHelper::errorInfoLabelStyle(const UiStyle &s) {
+  return toneLabelStyle(s, Tone::Error);
 }
 
-QString UIStyleHelper::infoLabelStyle(const ThemeDefinition &theme) {
-  return QString("color: %1; font-size: 11px;")
-      .arg(theme.colors.textMuted.name());
-}
-
-QString UIStyleHelper::successInfoLabelStyle(const Theme &theme) {
-  return toneLabelStyle(theme, Tone::Success);
-}
-
-QString UIStyleHelper::successInfoLabelStyle(const ThemeDefinition &theme) {
-  return toneLabelStyle(theme, Tone::Success);
-}
-
-QString UIStyleHelper::errorInfoLabelStyle(const Theme &theme) {
-  return toneLabelStyle(theme, Tone::Error);
-}
-
-QString UIStyleHelper::errorInfoLabelStyle(const ThemeDefinition &theme) {
-  return toneLabelStyle(theme, Tone::Error);
-}
-
-QString UIStyleHelper::toneLabelStyle(const Theme &theme, Tone tone) {
-  const Style s = styleFor(theme);
-  return QString("color: %1; font-size: 11px;")
+QString UIStyleHelper::toneLabelStyle(const UiStyle &s, Tone tone) {
+  return QString("color: %1; font-size: 11px; background: transparent;")
       .arg(ColorContrast::ensureOnAll(toneBase(s, tone),
                                       {s.c.surfaceBase, s.c.surfaceRaised},
                                       ColorContrast::SecondaryTextRatio)
                .name());
 }
 
-QString UIStyleHelper::toneLabelStyle(const ThemeDefinition &theme, Tone tone) {
-  const Style s = styleFor(theme);
-  return QString("color: %1; font-size: 11px;")
-      .arg(ColorContrast::ensureOnAll(toneBase(s, tone),
-                                      {s.c.surfaceBase, s.c.surfaceRaised},
-                                      ColorContrast::SecondaryTextRatio)
-               .name());
+QColor UIStyleHelper::toneColor(const UiStyle &s, Tone tone) {
+  return toneText(s, tone);
 }
 
-QString UIStyleHelper::badgeStyle(const Theme &theme, Tone tone) {
-  return badgeStyleImpl(styleFor(theme), tone);
-}
-
-QString UIStyleHelper::badgeStyle(const ThemeDefinition &theme, Tone tone) {
-  return badgeStyleImpl(styleFor(theme), tone);
-}
-
-QString UIStyleHelper::bannerStyle(const Theme &theme, Tone tone) {
-  return bannerStyleImpl(styleFor(theme), tone);
-}
-
-QString UIStyleHelper::bannerStyle(const ThemeDefinition &theme, Tone tone) {
-  return bannerStyleImpl(styleFor(theme), tone);
-}
-
-QString UIStyleHelper::cardStyle(const Theme &theme,
-                                 const QString &objectName) {
-  return cardStyleImpl(styleFor(theme), objectName);
-}
-
-QString UIStyleHelper::cardStyle(const ThemeDefinition &theme,
-                                 const QString &objectName) {
-  return cardStyleImpl(styleFor(theme), objectName);
-}
-
-QColor UIStyleHelper::toneColor(const Theme &theme, Tone tone) {
-  return toneText(styleFor(theme), tone);
-}
-
-QColor UIStyleHelper::toneColor(const ThemeDefinition &theme, Tone tone) {
-  return toneText(styleFor(theme), tone);
-}
-
-QColor UIStyleHelper::readableText(const Theme &theme, const QColor &background,
+QColor UIStyleHelper::readableText(const UiStyle &s, const QColor &background,
                                    const QColor &preferred) {
-  return readableOn(styleFor(theme), background, preferred);
+  return readableOn(s, background, preferred);
 }
 
-QColor UIStyleHelper::readableText(const ThemeDefinition &theme,
-                                   const QColor &background,
-                                   const QColor &preferred) {
-  return readableOn(styleFor(theme), background, preferred);
-}
+QColor UIStyleHelper::mutedTextColor(const UiStyle &s) { return s.c.textMuted; }
 
-QString UIStyleHelper::headingStyle(const Theme &theme, int pixelSize) {
-  return headingStyleImpl(styleFor(theme), pixelSize);
-}
-
-QString UIStyleHelper::headingStyle(const ThemeDefinition &theme,
-                                    int pixelSize) {
-  return headingStyleImpl(styleFor(theme), pixelSize);
-}
-
-QColor UIStyleHelper::mutedTextColor(const Theme &theme) {
-  return styleFor(theme).c.textMuted;
-}
-
-QColor UIStyleHelper::mutedTextColor(const ThemeDefinition &theme) {
-  return theme.colors.textMuted;
-}
-
-QColor UIStyleHelper::secondaryTextColor(const Theme &theme) {
-  return styleFor(theme).c.textSecondary;
-}
-
-QColor UIStyleHelper::secondaryTextColor(const ThemeDefinition &theme) {
-  return theme.colors.textSecondary;
-}
-
-QVector<QColor> UIStyleHelper::seriesColors(const Theme &theme) {
-  ThemeColors syntax;
-  syntax.syntaxString = theme.quotationFormat;
-  syntax.syntaxKeyword2 = theme.keywordFormat_1;
-  syntax.syntaxKeyword3 = theme.keywordFormat_2;
-  syntax.syntaxFunction = theme.functionFormat;
-  syntax.syntaxNumber = theme.numberFormat;
-  syntax.syntaxClass = theme.classFormat;
-  syntax.syntaxConstant = theme.constantFormat;
-  return seriesColorsImpl(styleFor(theme), syntax);
-}
-
-QVector<QColor> UIStyleHelper::seriesColors(const ThemeDefinition &theme) {
-  return seriesColorsImpl(styleFor(theme), theme.colors);
+QColor UIStyleHelper::secondaryTextColor(const UiStyle &s) {
+  return s.c.textSecondary;
 }

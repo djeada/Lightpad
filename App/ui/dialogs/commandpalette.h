@@ -24,7 +24,6 @@ class CommandPalette : public StyledPopupDialog {
 public:
   explicit CommandPalette(QWidget *parent = nullptr);
   ~CommandPalette();
-  using StyledPopupDialog::applyTheme;
 
   void registerAction(QAction *action, const QString &category = QString());
 
@@ -33,8 +32,6 @@ public:
   void clearCommands();
 
   void showPalette();
-
-  void applyTheme(const Theme &theme) override;
 
 protected:
   void keyPressEvent(QKeyEvent *event) override;

@@ -220,6 +220,8 @@ void DebugConcurrencyPanel::setFrameContext(DapClient *client, int frameId) {
 }
 
 QString DebugConcurrencyPanel::asyncTasksExpression() {
+  // Python 3.13+ exposes frame locals through a proxy. Give debugpy a
+  // dictionary so the inspector can expand the individual local variables.
   return QStringLiteral(
       "(lambda a: [{'Task': t.get_name(), "
       "'State': 'cancelled' if t.cancelled() else ('done' if t.done() else "
@@ -230,7 +232,7 @@ QString DebugConcurrencyPanel::asyncTasksExpression() {
       "type(t.get_coro()).__name__), "
       "'Awaiting': getattr(t.get_coro(), 'cr_await', None), "
       "'Frames': [{'Function': f.f_code.co_name, 'File': f.f_code.co_filename, "
-      "'Line': f.f_lineno, 'Locals': f.f_locals} for f in "
+      "'Line': f.f_lineno, 'Locals': {**f.f_locals}} for f in "
       "t.get_stack(limit=12)], "
       "'Object': t} for t in sorted(a.all_tasks(), key=lambda t: "
       "(t.get_name(), id(t)))[:50]])(__import__('asyncio'))");

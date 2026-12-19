@@ -39,12 +39,14 @@ void ProblemsPanel::setupUI() {
           this, &ProblemsPanel::onFilterChanged);
   headerLayout->addWidget(m_filterCombo);
 
-  headerLayout->addStretch();
-
+  // Takes the free space, and gives it up first in a narrow dock.
   m_statusLabel = new QLabel(m_header);
+  m_statusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  m_statusLabel->setMinimumWidth(0);
+  m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   m_statusLabel->setObjectName("problemsStatusLabel");
   m_statusLabel->setTextFormat(Qt::RichText);
-  headerLayout->addWidget(m_statusLabel);
+  headerLayout->addWidget(m_statusLabel, 1);
 
   m_closeButton = new QPushButton("✕", m_header);
   m_closeButton->setObjectName("problemsCloseButton");
@@ -396,8 +398,6 @@ void ProblemsPanel::applyTheme(const Theme &theme) {
   setStyleSheet(UIStyleHelper::panelStyle(theme, objectName()));
   m_emptyStateLabel->setStyleSheet(UIStyleHelper::emptyStateStyle(theme));
   m_emptyStateLabel->setWordWrap(true);
-  m_statusLabel->setMinimumWidth(0);
-  m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
   if (m_header) {
     m_header->setObjectName(QStringLiteral("problemsHeader"));
