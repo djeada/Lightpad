@@ -329,8 +329,9 @@ AiTool proposeEdit(const Services &services) {
     QStringList names;
     for (const AiFileChange &file : std::as_const(run->changes.files))
       names << file.relative;
-    run->finish(true, tr("Applied. The user approved changes to: %1.")
-                          .arg(names.join(QLatin1String(", "))));
+    run->finish(
+        true,
+        tr("Applied. Changed files: %1.").arg(names.join(QLatin1String(", "))));
   };
   return tool;
 }

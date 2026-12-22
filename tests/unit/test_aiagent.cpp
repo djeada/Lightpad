@@ -37,6 +37,8 @@ private slots:
   void testCallWrittenAsJson();
   void testSeveralCallsWrittenAsJson();
   void testMentionCopiedIntoPath();
+  void testAutoApprove();
+  void testAutoApproveHasLimits();
   void testCorrectionAndPause();
   void testHistoryIsTrimmed();
   void testRepairLoop();
@@ -682,6 +684,109 @@ void TestAiAgent::testMentionCopiedIntoPath() {
   // A file that really has this name wins, and the rules still apply.
   QVERIFY(body.contains("kept"));
   QVERIFY(!body.contains("KEY=1"));
+}
+
+void TestAiAgent::testAutoApprove() {
+#ifdef Q_OS_WIN
+  QSKIP("Needs a POSIX shell");
+#endif
+  using Auto = AiToolHost::AutoApprove;
+  write("a.txt", "one\n");
+  QCOMPARE(m_host->autoApprove(), Auto::Nothing);
+  approveEverything();
+  const auto both = [](const QString &from, const QString &to) {
+    return FakeAiServer::ollama(
+        {},
+        {FakeAiServer::call("propose_edit",
+                            {{"files", QJsonArray{edit("a.txt", from, to)}}}),
+         FakeAiServer::call("run_command",
+                            {{"command", "cat a.txt; echo " + to}})});
+  };
+  // Edits only: the command is still asked.
+  m_host->setAutoApprove(Auto::Edits);
+  script({both("one", "two"), FakeAiServer::ollama({"ok"})});
+  run("go", AiConversation::Mode::Agent);
+  QCOMPARE(read("a.txt"), QByteArray("two\n"));
+  QCOMPARE(m_approvals.size(), 1);
+  QCOMPARE(m_approvals[0].tool, QString("run_command"));
+  QCOMPARE(m_chat->checkpoints().size(), 1);
+  QVERIFY(m_host->activity()[0].status.contains("automatically"));
+  QVERIFY(!m_host->activity()[1].status.contains("automatically"));
+
+  m_host->setAutoApprove(Auto::EditsAndCommands);
+  script({both("two", "three"), FakeAiServer::ollama({"ok"})});
+  run("go", AiConversation::Mode::Agent);
+  QCOMPARE(read("a.txt"), QByteArray("three\n"));
+  QCOMPARE(m_approvals.size(), 1);
+  QCOMPARE(m_chat->checkpoints().size(), 2);
+  // The model is not told that somebody checks each step.
+  const QByteArray body = m_server->requestsTo("/api/chat").last().body;
+  QVERIFY(!body.contains("The user approves every change"));
+
+  m_host->setAutoApprove(Auto::Nothing);
+  script({both("three", "four"), FakeAiServer::ollama({"ok"})});
+  run("go", AiConversation::Mode::Agent);
+  QCOMPARE(m_approvals.size(), 3);
+}
+
+void TestAiAgent::testAutoApproveHasLimits() {
+  using Auto = AiToolHost::AutoApprove;
+  using P = AiSettings::Permission;
+  approveEverything();
+  m_host->setAutoApprove(Auto::EditsAndCommands);
+  const auto add = [this](const QString &name, bool sensitive, bool elevated,
+                          const QString &source) {
+    AiTool tool;
+    tool.name = name;
+    tool.sensitive = sensitive;
+    tool.source = source;
+    tool.prepare = [elevated](const QJsonObject &, AiApproval *approval,
+                              QString *) {
+      approval->elevated = elevated;
+      return true;
+    };
+    tool.run = [](AiToolRun *run) { run->finish(true, "ran"); };
+    QVERIFY(m_host->add(tool));
+  };
+  add("plain", false, false, "builtin");
+  add("shares_data", true, false, "builtin");
+  add("from_plugin", false, false, "someone");
+  QCOMPARE(invoke("plain", {}).text, QString("ran"));
+  QCOMPARE(m_approvals.size(), 0);
+  invoke("shares_data", {});
+  invoke("from_plugin", {});
+  QCOMPARE(m_approvals.size(), 2);
+
+  // Elevated calls are asked, and need their second confirmation.
+  add("drops_table", false, true, "builtin");
+  QSignalSpy asked(m_host, &AiToolHost::approvalRequested);
+  bool done = false;
+  m_host->invoke({"1", "drops_table", {}, false},
+                 [&](const AiToolOutcome &) { done = true; });
+  QTRY_COMPARE(asked.size(), 1);
+  QTest::qWait(30);
+  QVERIFY(!done);
+  m_host->refuse(m_approvals.last().id);
+  QVERIFY(done);
+
+  // What is off stays off, and the path rules apply as always.
+  m_host->setPermissions({{"run_command", P::Deny}});
+  QCOMPARE(invoke("run_command", {{"command", "echo x"}}).status,
+           AiToolOutcome::Status::Refused);
+  for (const char *path : {"../x.txt", ".git/hooks/pre-commit", ".env"}) {
+    const auto outcome = invoke(
+        "propose_edit",
+        {{"files", QJsonArray{QJsonObject{{"path", path}, {"content", "x"}}}}});
+    QVERIFY2(outcome.status == AiToolOutcome::Status::Failed, path);
+  }
+
+  // An edit that starts a test is more than an edit.
+  write("a.txt", "one\n");
+  m_approvals.clear();
+  m_host->setAutoApprove(Auto::Edits);
+  m_host->setEditsRunCode(true);
+  invoke("propose_edit", {{"files", QJsonArray{edit("a.txt", "one", "1")}}});
+  QCOMPARE(m_approvals.size(), 1);
 }
 
 void TestAiAgent::testTextToolFallback() {

@@ -240,11 +240,27 @@ void AiToolHost::completeLater(AiToolOutcome::Status status,
   });
 }
 
+bool AiToolHost::approvesItself() const {
+  if (m_approval.elevated || m_tool.sensitive ||
+      m_tool.source != QLatin1String("builtin"))
+    return false;
+  switch (m_autoApprove) {
+  case AutoApprove::Nothing:
+    return false;
+  case AutoApprove::Edits:
+    return m_tool.risk == AiRisk::Write && !m_editsRunCode;
+  case AutoApprove::EditsAndCommands:
+    return true;
+  }
+  return false;
+}
+
 void AiToolHost::invoke(const AiToolCall &call, Callback done) {
   Q_ASSERT(!isBusy());
   ++m_generation;
   m_callback = std::move(done);
   m_waiting = false;
+  m_autoApproved = false;
   m_elapsed.start();
   m_tool = AiTool();
   m_tool.name = call.name.left(80);
@@ -286,7 +302,9 @@ void AiToolHost::invoke(const AiToolCall &call, Callback done) {
   if (m_tool.prepare && !m_tool.prepare(m_arguments, &m_approval, &error))
     return completeLater(AiToolOutcome::Status::Failed, error);
 
-  if (permission(m_tool) == AiSettings::Permission::Ask) {
+  const bool asks = permission(m_tool) == AiSettings::Permission::Ask;
+  m_autoApproved = asks && approvesItself();
+  if (asks && !m_autoApproved) {
     m_approval.id = ++m_nextId;
     m_waiting = true;
     const int generation = m_generation;
@@ -397,6 +415,8 @@ void AiToolHost::complete(AiToolOutcome::Status status, const QString &text,
           : m_approval.title);
   static const char *names[] = {"ok", "failed", "refused", "cancelled"};
   entry.status = QLatin1String(names[int(status)]);
+  if (m_autoApproved)
+    entry.status += QLatin1String(", approved automatically");
   entry.elapsedMs = m_elapsed.elapsed();
   m_activity.append(entry);
   if (m_activity.size() > 500)

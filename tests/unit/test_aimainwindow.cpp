@@ -19,6 +19,7 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QDockWidget>
+#include <QMenu>
 #include <QSignalSpy>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -57,6 +58,8 @@ private slots:
   void testProjectSwitchClosesChat();
   void testHistoryAndRetention();
   void testSettingsPage();
+  void testAutoApproveInPanel();
+  void testSwitchModel();
   void testSuggestionInEditor();
   void testDebugPreview();
   void testClosingWhileAnswering();
@@ -536,6 +539,106 @@ void TestMainWindow::testSqlDraftDoesNotRun() {
   const QString draft = documentText(editor()->document());
   QVERIFY(AiDatabase::isDraft(draft));
   QVERIFY(draft.contains("DELETE FROM t"));
+}
+
+void TestMainWindow::testAutoApproveInPanel() {
+  using Auto = AiToolHost::AutoApprove;
+  useServer();
+  m_window->openFileAndAddToNewTab(write("a.txt", "one\ntwo\n"));
+  m_window->showAiPanel();
+  auto *button = part<QToolButton>("aiAutoApprove");
+  QVERIFY(!button->isVisible()); // Chat cannot change anything.
+  part<QComboBox>("aiMode")->setCurrentIndex(1);
+  QVERIFY(button->isVisible());
+  QCOMPARE(button->text(), QString("Asks first"));
+
+  const auto actions = button->menu()->actions();
+  QCOMPARE(actions.size(), 3);
+  actions[1]->trigger();
+  QCOMPARE(button->text(), QString("Auto: edits"));
+  m_script = {propose({edit("a.txt", "one", "ONE")}),
+              FakeAiServer::ollama({"ok"})};
+  say("Go");
+  QTRY_VERIFY(idle() && chats() == 2);
+  QVERIFY(!part<QFrame>("aiApproval")->isVisible());
+  QCOMPARE(documentText(editor()->document()), QString("ONE\ntwo\n"));
+  // Shown afterwards instead, with a way back.
+  const QString shown = part<QTextBrowser>("aiTranscript")->toPlainText();
+  QVERIFY2(shown.contains("-one") && shown.contains("+ONE"), qPrintable(shown));
+  QVERIFY(shown.contains("Revert this change"));
+
+  // Commands need a yes, and "no" is the default.
+  const auto answer = [this](const QString &which) {
+    QTimer::singleShot(100, this, [which]() {
+      QWidget *box = QApplication::activeModalWidget();
+      QVERIFY(qobject_cast<ThemedMessageBox *>(box));
+      for (QPushButton *choice : box->findChildren<QPushButton *>()) {
+        if (choice->text().remove('&') == which)
+          return choice->click();
+      }
+      QFAIL("no such button");
+    });
+  };
+  answer("No");
+  actions[2]->trigger();
+  QCOMPARE(panel()->tools().autoApprove(), Auto::Edits);
+  answer("Yes");
+  actions[2]->trigger();
+  QCOMPARE(panel()->tools().autoApprove(), Auto::EditsAndCommands);
+  QCOMPARE(button->text(), QString("Auto: all"));
+
+  // It was allowed for this project only, and is not a setting.
+  QVERIFY(!QJsonDocument(AiService::instance().settings().toJson())
+               .toJson()
+               .toLower()
+               .contains("auto"));
+  QDir().mkpath(m_dir->path() + "/elsewhere");
+  m_window->setProjectRootPath(m_dir->path() + "/elsewhere");
+  QCOMPARE(panel()->tools().autoApprove(), Auto::Nothing);
+}
+
+void TestMainWindow::testSwitchModel() {
+  useServer();
+  m_window->showAiPanel();
+  auto *button = part<QToolButton>("aiModelButton");
+  QMenu *menu = button->menu();
+  const auto entry = [menu](const QString &name) -> QAction * {
+    for (QAction *action : menu->actions()) {
+      if (action->text() == name)
+        return action;
+    }
+    return nullptr;
+  };
+  // Opening the list is enough to see what the server has.
+  menu->popup(button->mapToGlobal(QPoint(0, 0)));
+  QTRY_VERIFY(entry("other"));
+  QVERIFY(entry("m")->isChecked());
+  entry("other")->trigger();
+  menu->close();
+  const auto model = [](AiTask task) {
+    return AiService::instance().taskModel(task).model;
+  };
+  QCOMPARE(model(AiTask::Chat), QString("other"));
+  QCOMPARE(model(AiTask::Agent), QString("other"));
+  QCOMPARE(model(AiTask::Edit), QString("m"));
+  m_script = {FakeAiServer::ollama({"hello"})};
+  say("Hi");
+  QTRY_VERIFY(idle() && chats() == 1);
+  QCOMPARE(m_server->requestsTo("/api/chat").last().json()["model"].toString(),
+           QString("other"));
+
+  // Different models for chat and agent were chosen on purpose.
+  AiSettings settings = AiService::instance().settings();
+  settings.tasks[AiTask::Agent].model = "m";
+  AiService::instance().setSettings(settings);
+  settings.tasks[AiTask::Chat].model = "third";
+  AiService::instance().setSettings(settings);
+  menu->popup(button->mapToGlobal(QPoint(0, 0)));
+  QTRY_VERIFY(entry("other"));
+  entry("other")->trigger();
+  menu->close();
+  QCOMPARE(model(AiTask::Chat), QString("other"));
+  QCOMPARE(model(AiTask::Agent), QString("m"));
 }
 
 void TestMainWindow::testReviewCanLeaveFilesOut() {

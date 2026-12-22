@@ -180,3 +180,35 @@ QString AiMarkdown::toHtml(const QString &markdown, const Style &style,
   flush();
   return html;
 }
+
+QString AiMarkdown::diffToHtml(const QString &diff, const Style &style,
+                               const QColor &added, const QColor &removed) {
+  constexpr int kMaxLines = 60;
+  QStringList lines = diff.split('\n');
+  while (!lines.isEmpty() && lines.last().isEmpty())
+    lines.removeLast();
+  const qsizetype left = lines.size() - kMaxLines;
+  QStringList html;
+  for (const QString &line : lines.mid(0, kMaxLines)) {
+    const QString text = line.left(400).toHtmlEscaped();
+    const QColor color = line.startsWith('+')   ? added
+                         : line.startsWith('-') ? removed
+                         : line.startsWith('@') ? style.muted
+                                                : QColor();
+    html << (color.isValid() ? QStringLiteral("<span style=\"color:%1\">%2"
+                                              "</span>")
+                                   .arg(color.name(), text)
+                             : text);
+  }
+  if (left > 0)
+    html << QStringLiteral("<span style=\"color:%1\">%2</span>")
+                .arg(style.muted.name(), QCoreApplication::translate(
+                                             "AiMarkdown", "… %n more line(s)",
+                                             nullptr, int(left)));
+  return QStringLiteral("<table width=\"100%\" cellpadding=\"6\" "
+                        "cellspacing=\"0\" bgcolor=\"%1\"><tr><td>"
+                        "<pre style=\"font-family:'%2'; margin:0; "
+                        "white-space:pre-wrap\">%3</pre></td></tr></table>")
+      .arg(style.codeBackground.name(), style.codeFont.toHtmlEscaped(),
+           html.join('\n'));
+}

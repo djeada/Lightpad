@@ -35,6 +35,7 @@
 #include <QMenuBar>
 #include <QStatusBar>
 #include <QTextBlock>
+#include <QTimer>
 #include <QToolButton>
 
 namespace {
@@ -189,6 +190,12 @@ void MainWindow::setupAiMenu() {
                       &MainWindow::explainSelectionWithAi);
   m_aiMenu->addAction(tr("Add Selection to Chat"), this,
                       &MainWindow::addSelectionToAiChat);
+  QAction *model = m_aiMenu->addAction(tr("Switch Model…"), this, [this]() {
+    showAiPanel();
+    // The dock may only just have been created.
+    QTimer::singleShot(0, aiPanel, &AiPanel::chooseModel);
+  });
+  model->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_M));
   QAction *suggest = m_aiMenu->addAction(tr("Suggest Code at Cursor"), this,
                                          &MainWindow::suggestWithAi);
   suggest->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Backslash));
