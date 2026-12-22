@@ -2,12 +2,15 @@
 
 #include "../dap/debugadapterregistry.h"
 #include "../language/languagecatalog.h"
+#include "../language/projectroot.h"
 #include "../python/pythonprojectenvironment.h"
 #include "../test_templates/testconfiguration.h"
+#include "cargoproject.h"
 #include "runtemplatemanager.h"
 
 #include <QCoreApplication>
 #include <QFileInfo>
+#include <optional>
 
 namespace {
 
@@ -198,6 +201,7 @@ FileDebugPlan LaunchPlanner::debugPlanForFile(const RunTarget &target) {
     const RunTemplate runTemplate =
         templates.getTemplateById(target.templateId);
     QStringList buildRecipe;
+    std::optional<QStringList> cargoArguments;
     if (runTemplate.isDebuggable()) {
       QJsonObject recipe = runTemplate.debug;
       for (const QJsonValue &part : recipe.take("build").toArray()) {
@@ -205,6 +209,25 @@ FileDebugPlan LaunchPlanner::debugPlanForFile(const RunTarget &target) {
       }
       plan.configuration = DebugConfiguration::fromJson(recipe);
       plan.configuration.name = tr("Debug %1").arg(fileName);
+    } else if (target.templateId.startsWith(QLatin1String("rust_cargo"))) {
+      const QString root = ProjectRoot::find(filePath, {"Cargo.toml"},
+                                             configs.workspaceFolder());
+      const CargoProgram program = CargoProject::programFor(
+          filePath, root, expand(assignment.customArgs, filePath, assignment));
+      if (!program.error.isEmpty()) {
+        plan.error = program.error;
+        return plan;
+      }
+      plan.configuration = adapterDefaultFor(target);
+      plan.configuration.name = tr("Debug %1").arg(program.name);
+      plan.configuration.program = program.path;
+      plan.configuration.cwd = root;
+      LaunchBuildStep step;
+      step.title = tr("Building %1 for debugging…").arg(program.name);
+      step.workingDirectory = root;
+      step.command = program.buildCommand;
+      cargoArguments = program.arguments;
+      plan.buildSteps << step;
     } else {
       plan.configuration = adapterDefaultFor(target);
       if (isCLike(target.languageId) &&
@@ -217,6 +240,8 @@ FileDebugPlan LaunchPlanner::debugPlanForFile(const RunTarget &target) {
       return plan;
     }
     applyAssignment(plan.configuration, target, assignment);
+    if (cargoArguments)
+      plan.configuration.args = *cargoArguments;
     if (!buildRecipe.isEmpty()) {
       plan.buildSteps << compileStep(buildRecipe, filePath, assignment);
     }

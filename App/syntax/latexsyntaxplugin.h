@@ -2,9 +2,10 @@
 #define LATEXSYNTAXPLUGIN_H
 
 #include "basesyntaxplugin.h"
+#include "linetokenizer.h"
 #include <QVector>
 
-class LatexSyntaxPlugin : public BaseSyntaxPlugin {
+class LatexSyntaxPlugin : public BaseSyntaxPlugin, public LatexTokenizer {
 public:
   QString languageId() const override { return "latex"; }
   QString languageName() const override { return "LaTeX"; }
@@ -12,8 +13,8 @@ public:
     return {"tex", "sty", "cls", "bib", "dtx", "ins", "ltx"};
   }
 
-  QVector<SyntaxRule> syntaxRules() const override;
-  QVector<MultiLineBlock> multiLineBlocks() const override;
+  // The tokenizer does the highlighting.
+  QVector<SyntaxRule> syntaxRules() const override { return {}; }
   QStringList keywords() const override;
 
   QPair<QString, QPair<QString, QString>> commentStyle() const override {

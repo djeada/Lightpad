@@ -117,6 +117,19 @@ Choose Current file, Selection, Open files, or Project in the panel. See
 | `F3` | Next diff change when diff viewer is focused |
 | `Shift+F3` | Previous diff change when diff viewer is focused |
 
+## AI Assistant
+
+See [AI_ASSISTANT.md](AI_ASSISTANT.md).
+
+| Shortcut | Action |
+|----------|--------|
+| `Ctrl+Shift+A` | Toggle the AI Assistant panel |
+| `Ctrl+Alt+E` | Edit the selection or file with AI |
+| `Alt+\` | Suggest code at the cursor |
+| `Tab` | Accept the suggestion |
+| `Ctrl+Right` | Accept one word of the suggestion |
+| `Escape` | Dismiss the suggestion |
+
 ## Database
 
 See [DATABASE_TOOLS.md](DATABASE_TOOLS.md).
@@ -350,6 +363,8 @@ When connected to a language server (see [Go to Definition](GO_TO_DEFINITION.md)
 | `Shift+F12` | Find references |
 | `Ctrl+Shift+O` | Go to symbol |
 | `F2` | Rename symbol |
+| `Ctrl+.` | Quick fixes and refactorings |
+| `Ctrl+Shift+Space` | Parameter hints |
 
 ## Customization
 

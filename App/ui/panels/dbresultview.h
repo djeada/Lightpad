@@ -87,6 +87,7 @@ public:
 
 signals:
   void insightsRequested();
+  void askAiRequested(const DbResultSet &rows);
   void statusMessage(const QString &text);
   void pageRequested();
 
@@ -98,6 +99,7 @@ private slots:
   void updateSummary();
 
 private:
+  DbResultSet selectedResult() const;
   void selectedRowsAndColumns(QVector<int> *rows, QVector<int> *columns) const;
   void fitColumns();
   void requestPage(bool reset = false);

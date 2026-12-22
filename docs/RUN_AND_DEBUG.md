@@ -248,3 +248,7 @@ An optional `debug` recipe tells Debug how to start the same file:
 `build` runs first (with the file's extra sources and compiler flags
 appended); the rest is a launch configuration. Templates without a recipe
 debug the file with its language's debugger when one exists.
+
+## AI assistant
+
+To have a paused program explained, see "Debugging" in [AI_ASSISTANT.md](AI_ASSISTANT.md).

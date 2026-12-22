@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lightpad
+Comment=Code editor with a debugger, Git and local AI
+Exec=Lightpad %F
+Icon=lightpad
+Terminal=false
+Categories=Development;TextEditor;IDE;
+MimeType=text/plain;

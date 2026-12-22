@@ -1,6 +1,7 @@
 #ifndef TESTPANEL_H
 #define TESTPANEL_H
 
+#include "../../ai/aitestrunner.h"
 #include "../../settings/theme.h"
 #include "../../test_templates/autotestrunner.h"
 #include "../../test_templates/testconfiguration.h"
@@ -50,6 +51,8 @@ public:
   void notifyFileSaved(const QString &filePath);
 
 signals:
+  // Asks the AI assistant about a failed test.
+  void repairRequested(const AiTestTarget &target, const TestResult &failure);
   void locationClicked(const QString &filePath, int line, int column);
   void countsChanged(int passed, int failed, int skipped, int errored);
   void debugTestsRequested(const QStringList &targets,
@@ -117,6 +120,8 @@ private:
   void refreshConfigurations();
   void syncAutoRunConfiguration();
   TestConfiguration currentConfiguration() const;
+  // How to run just this test again.
+  AiTestTarget targetFor(QTreeWidgetItem *item) const;
   QString discoveryRootForConfiguration(const TestConfiguration &config) const;
   void populateTreeFromDiscovery(const QList<DiscoveredTest> &tests);
   void connectDiscoveryAdapter();

@@ -8,6 +8,8 @@ Lightpad is a modern, lightweight code editor designed for developers. It provid
 
 ### Installation
 
+Ready-made packages are described in [INSTALL.md](INSTALL.md). To build from source:
+
 #### Linux (Ubuntu/Debian)
 ```bash
 git clone https://github.com/djeada/Lightpad.git
@@ -481,6 +483,20 @@ suggestion. Selecting text or pressing Shift+Tab dismisses the popup so you
 can indent or outdent selected lines. See
 [AUTOCOMPLETION.md](../App/AUTOCOMPLETION.md) for details.
 
+### AI Assistant
+
+**AI → Set Up Local AI…** connects Lightpad to a model server on your computer,
+such as Ollama. Nothing is contacted before that. Afterwards:
+
+- **AI → AI Assistant** (`Ctrl+Shift+A`) opens the chat. Switch it to *Agent*
+  to let the model propose edits and run tests, each with your approval.
+- `Ctrl+Alt+E` changes the selection, or the file, from an instruction and
+  shows the difference first.
+- `Alt+\` suggests code at the cursor.
+
+[AI_ASSISTANT.md](AI_ASSISTANT.md) explains the features, and what stays on your
+computer.
+
 ## Recover Unsaved Work
 
 Use **File → Recover Unsaved Documents…** to review recovery drafts from interrupted
@@ -562,8 +578,16 @@ For enhanced code intelligence:
    - Code completion
    - Hover information
    - Go to definition
-   - Find references
+   - Find references (`Shift+F12`), listed by file with a filter
+   - Quick fixes and refactorings (`Ctrl+.`)
+   - Parameter hints while you type a call (`Ctrl+Shift+Space`)
+   - Inferred types at the end of a line
+   - All uses of the name at the cursor marked
+   - Precise colours for parameters, members and code that is left out
    - Inline diagnostics
+
+These commands are in **Edit → Code**, where **Show Inferred Types** turns the
+grey types off and on.
 
 ### Go to Definition
 

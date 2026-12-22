@@ -22,6 +22,7 @@ class Preferences : public QDialog {
 public:
   Preferences(MainWindow *parent);
   ~Preferences();
+  void showAiPage();
 
 private:
   void buildUi();
@@ -53,6 +54,8 @@ private:
   void applyThemeEffects();
 
   MainWindow *m_mainWindow;
+  QListWidget *m_navigation = nullptr;
+  int m_aiPage = 0;
 
   QFontComboBox *m_fontFamilyCombo;
   QSpinBox *m_fontSizeSpinner;

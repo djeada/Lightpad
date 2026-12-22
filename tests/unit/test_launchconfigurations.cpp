@@ -25,6 +25,7 @@
 #include "dap/debuginlinescope.h"
 #include "dap/debugoutputfilter.h"
 #include "dap/watchmanager.h"
+#include "run_templates/cargoproject.h"
 #include "run_templates/launchplanner.h"
 #include "run_templates/launchtemplatecatalog.h"
 #include "run_templates/runtargetresolver.h"
@@ -55,6 +56,8 @@ private slots:
   void testDebugPlanUsesTheRunSettings();
   void testDebugPlanCompilesWithTheTemplateCompiler();
   void testDebugPlanBuildsADebuggableProgram();
+  void testCargoPrograms();
+  void testDebugPlanForCargo();
   void testDebugPlanForModulesAndUndebuggableFiles();
   void testCMakeExecutablesKeepFileArguments();
 
@@ -333,6 +336,83 @@ void TestLaunchConfigurations::testRunCommandsPerDebugger() {
   native.request = "attach";
   QVERIFY(!LaunchPlanner::runCommandFor(native).isValid());
   QVERIFY(LaunchPlanner::runCommandFor(native).error.contains("Debug"));
+}
+
+void TestLaunchConfigurations::testCargoPrograms() {
+  const auto target = [](const char *kind, const char *name, const char *path) {
+    return QJsonObject{{"kind", QJsonArray{kind}},
+                       {"name", name},
+                       {"src_path", QString("/w/%1").arg(path)}};
+  };
+  QJsonObject app{
+      {"name", "app"},
+      {"manifest_path", "/w/app/Cargo.toml"},
+      {"targets", QJsonArray{target("bin", "one", "app/src/bin/one.rs"),
+                             target("bin", "app", "app/src/main.rs"),
+                             target("example", "show", "app/examples/show.rs"),
+                             target("test", "it", "app/tests/it.rs")}}};
+  const QJsonObject library{
+      {"name", "lib"},
+      {"manifest_path", "/w/app/lib/Cargo.toml"},
+      {"targets", QJsonArray{target("lib", "lib", "app/lib/src/lib.rs")}}};
+  const auto find = [&](const QString &file, const QStringList &args = {}) {
+    return CargoProject::programFor(
+        "/w/" + file,
+        QJsonObject{{"packages", QJsonArray{app, library}},
+                    {"target_directory", "/w/target"}},
+        args);
+  };
+  const CargoProgram main = find("app/src/main.rs");
+  QCOMPARE(main.error, QString());
+  QVERIFY(main.path.startsWith("/w/target/debug/app"));
+  QCOMPARE(main.buildCommand,
+           QStringList({"cargo", "build", "--package", "app", "--bin", "app"}));
+  QCOMPARE(find("app/src/bin/one.rs").name, QString("one"));
+  QVERIFY(find("app/examples/show.rs")
+              .path.startsWith("/w/target/debug/examples/show"));
+  // A module belongs to the first program, or the one the package prefers.
+  QCOMPARE(find("app/src/util.rs").name, QString("one"));
+  app["default_run"] = "app";
+  QCOMPARE(find("app/src/util.rs").name, QString("app"));
+  // Nothing to run: a test, a library inside the other package, no package.
+  QVERIFY(find("app/tests/it.rs").error.contains("Tests panel"));
+  QVERIFY(find("app/lib/src/lib.rs").error.contains("lib"));
+  QVERIFY(!find("other/x.rs").error.isEmpty());
+  // The arguments of "cargo run" choose the program and pass the rest on.
+  const CargoProgram one =
+      find("app/src/main.rs",
+           {"--release", "--bin", "one", "--features=a", "--", "--bin", "x"});
+  QCOMPARE(one.name, QString("one"));
+  QCOMPARE(one.arguments, QStringList({"--bin", "x"}));
+  QCOMPARE(one.buildCommand.mid(4),
+           QStringList({"--bin", "one", "--features", "a"}));
+  QCOMPARE(find("app/src/main.rs", {"in.txt", "-v"}).arguments,
+           QStringList({"in.txt", "-v"}));
+  QCOMPARE(find("app/lib/src/lib.rs", {"-p", "app"}).name, QString("app"));
+  QVERIFY(find("app/src/main.rs", {"--bin", "no"}).error.contains("no"));
+}
+
+void TestLaunchConfigurations::testDebugPlanForCargo() {
+  writeFile("Cargo.toml", "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n");
+  const QString source = writeFile("src/main.rs", "mod util;\nfn main() {}\n");
+  const QString module = writeFile("src/util.rs", "");
+  if (!CargoProject::programFor(source, m_workspace->path()).error.isEmpty())
+    QSKIP("Cargo does not work here");
+  for (const QString &file : {source, module}) {
+    const RunTarget target =
+        RunTargetResolver::resolve({file, "rust", m_workspace->path(), {}, {}});
+    const FileDebugPlan plan = LaunchPlanner::debugPlanForFile(target);
+    QVERIFY2(plan.isValid(), qPrintable(plan.error));
+    QVERIFY(plan.configuration.program.contains("/target/debug/shop"));
+    QCOMPARE(plan.buildSteps.size(), 1);
+    QCOMPARE(plan.buildSteps.first().command.mid(0, 2),
+             QStringList({"cargo", "build"}));
+  }
+  QVERIFY(CargoProject::gdbArguments("/bin/true").isEmpty());
+  const QString arguments =
+      CargoProject::gdbArguments(m_workspace->path() + "/target/debug/shop")
+          .join(' ');
+  QVERIFY(arguments.contains("add-auto-load-safe-path"));
 }
 
 void TestLaunchConfigurations::testDebugPlanUsesTheRunSettings() {

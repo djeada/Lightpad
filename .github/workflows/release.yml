@@ -4,9 +4,11 @@ on:
   push:
     tags:
       - "v*"
+  # Builds and tests the packages without publishing them.
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -31,6 +33,15 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set the version
+        shell: bash
+        run: |
+          VERSION="0.0.0-${GITHUB_SHA:0:8}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "LIGHTPAD_VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Install Qt (Linux/macOS)
         if: runner.os != 'Windows'
@@ -148,12 +159,16 @@ jobs:
           $qtPrefix = $env:Qt6_DIR
           if (-not $qtPrefix) { $qtPrefix = $env:QT_ROOT_DIR }
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DCMAKE_PREFIX_PATH="$qtPrefix" `
+            "-DLIGHTPAD_VERSION=$env:LIGHTPAD_VERSION" `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
 
       - name: Configure CMake (non-Windows)
         if: runner.os != 'Windows'
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF
+        run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF
+          "-DLIGHTPAD_VERSION=$LIGHTPAD_VERSION"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
         shell: bash
 
       - name: Build
@@ -199,8 +214,8 @@ jobs:
           Qt source code: https://www.qt.io/download-open-source
           EOF
           windeployqt --release --compiler-runtime dist/Lightpad.exe
-          powershell -Command "Compress-Archive -Path dist\\* -DestinationPath Lightpad-${{ runner.os }}.zip"
-          echo "ASSET=Lightpad-${RUNNER_OS}.zip" >> $GITHUB_ENV
+          powershell -Command "Compress-Archive -Path dist\\* -DestinationPath Lightpad-${LIGHTPAD_VERSION}-Windows-x64.zip"
+          echo "ASSET=Lightpad-${LIGHTPAD_VERSION}-Windows-x64.zip" >> $GITHUB_ENV
         shell: bash
 
       - name: Package (macOS)
@@ -233,8 +248,9 @@ jobs:
           Qt source code: https://www.qt.io/download-open-source
           EOF
           macdeployqt "$APP_PATH" -verbose=1 -always-overwrite
-          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "Lightpad-${RUNNER_OS}.zip"
-          echo "ASSET=Lightpad-${RUNNER_OS}.zip" >> $GITHUB_ENV
+          ASSET="Lightpad-${LIGHTPAD_VERSION}-macOS-$(uname -m).zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$ASSET"
+          echo "ASSET=$ASSET" >> $GITHUB_ENV
         shell: bash
 
       - name: Package (Linux)
@@ -282,8 +298,9 @@ jobs:
           export APPIMAGE_EXTRACT_AND_RUN=1
           ./linuxdeployqt.AppImage AppDir/Lightpad.desktop -qmake="$QMAKE_BIN" -appimage -verbose=2
           APPIMAGE_NAME="$(ls -1 *.AppImage | grep -v '^linuxdeployqt' | head -n 1)"
-          mv "$APPIMAGE_NAME" "Lightpad-${RUNNER_OS}.AppImage"
-          echo "ASSET=dist/Lightpad-${RUNNER_OS}.AppImage" >> $GITHUB_ENV
+          ASSET="Lightpad-${LIGHTPAD_VERSION}-Linux-x86_64.AppImage"
+          mv "$APPIMAGE_NAME" "$ASSET"
+          echo "ASSET=dist/$ASSET" >> $GITHUB_ENV
         shell: bash
 
       - name: Upload artifact
@@ -291,19 +308,83 @@ jobs:
         with:
           name: Lightpad-${{ runner.os }}
           path: ${{ env.ASSET }}
+          if-no-files-found: error
+
+  # On machines without Qt or a compiler set up, so that a library missing
+  # from a package is noticed.
+  smoke-test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, package: Lightpad-Linux }
+          - { os: ubuntu-24.04, package: Lightpad-Linux }
+          - { os: macos-latest, package: Lightpad-macOS }
+          - { os: windows-latest, package: Lightpad-Windows }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download package
+        uses: actions/download-artifact@v4.1.3
+        with:
+          name: ${{ matrix.package }}
+          path: package
+
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          # What every desktop has; see docs/INSTALL.md.
+          sudo apt-get install -y xvfb libopengl0 libglx0 libegl1 libfontconfig1
+          chmod +x package/*.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a \
+            python3 scripts/package_smoke_test.py package/*.AppImage
+
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          ditto -x -k package/*.zip unpacked
+          codesign --verify --deep unpacked/Lightpad.app
+          python3 scripts/package_smoke_test.py \
+            unpacked/Lightpad.app/Contents/MacOS/Lightpad
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive -Path (Get-Item package\*.zip) -DestinationPath unpacked
+          python scripts/package_smoke_test.py unpacked\Lightpad.exe
+          exit $LASTEXITCODE
 
   release:
-    needs: build
+    needs: smoke-test
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download artifacts
         uses: actions/download-artifact@v4.1.3
         with:
           path: artifacts
+          merge-multiple: true
+
+      - name: Write checksums
+        working-directory: artifacts
+        run: |
+          sha256sum Lightpad-* > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/**/*
+          files: artifacts/*
+          fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

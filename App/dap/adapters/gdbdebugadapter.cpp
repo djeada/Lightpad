@@ -1,5 +1,6 @@
 #include "builtinadapters.h"
 
+#include "../../run_templates/cargoproject.h"
 #include "processbackeddebugadapter.h"
 
 #include <QFileInfo>
@@ -12,6 +13,14 @@ public:
       : ProcessBackedDebugAdapter(createBaseConfig(), "miDebuggerPath",
                                   "Debugger Executable",
                                   "gdb or /usr/bin/gdb") {}
+
+  DebugAdapterConfig configForConfiguration(
+      const DebugConfiguration &configuration) const override {
+    DebugAdapterConfig cfg =
+        ProcessBackedDebugAdapter::configForConfiguration(configuration);
+    cfg.arguments += CargoProject::gdbArguments(configuration.program);
+    return cfg;
+  }
 
   bool isAvailable() const override {
     const QString gdbPath = config().program;

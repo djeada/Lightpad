@@ -1,6 +1,9 @@
 #include "ui/glyphfallback.h"
 #include <QApplication>
 
+#include <QStandardPaths>
+
+#include "smoketest.h"
 #include "syntax/bazelsyntaxplugin.h"
 #include "syntax/cmakesyntaxplugin.h"
 #include "syntax/cppsyntaxplugin.h"
@@ -29,6 +32,8 @@
 #include "syntax/yamlsyntaxplugin.h"
 #include "ui/mainwindow.h"
 #include "ui/widgets/hacker/hackerstyle.h"
+#include <cstdio>
+#include <cstring>
 #include <memory>
 
 void registerBuiltInSyntaxPlugins() {
@@ -62,9 +67,23 @@ void registerBuiltInSyntaxPlugins() {
 }
 
 int main(int argv, char **args) {
+  // Before anything needs a display or reads settings.
+  if (argv == 2 && std::strcmp(args[1], "--version") == 0) {
+    std::printf("Lightpad %s\n", LIGHTPAD_VERSION);
+    return 0;
+  }
+  // An exact match, so that a file can have any name.
+  const bool smokeTest = argv == 5 &&
+                         std::strcmp(args[1], "--smoke-test") == 0 &&
+                         std::strcmp(args[3], "--model-server") == 0;
+  // The user's settings stay out of it.
+  if (smokeTest)
+    QStandardPaths::setTestModeEnabled(true);
+
   QApplication app(argv, args);
   app.setApplicationName("Lightpad");
   app.setOrganizationName("Lightpad");
+  app.setApplicationVersion(LIGHTPAD_VERSION);
   app.setWindowIcon(QIcon(":/resources/icons/app.png"));
   app.setStyle(new HackerStyle());
   app.installEventFilter(new GlyphFallback(&app));
@@ -72,6 +91,11 @@ int main(int argv, char **args) {
   registerBuiltInSyntaxPlugins();
 
   MainWindow w;
+
+  if (smokeTest) {
+    const QStringList arguments = app.arguments();
+    return SmokeTest(w, arguments[2], QUrl(arguments[4])).run();
+  }
 
   QStringList arguments = app.arguments();
   if (arguments.size() > 1) {

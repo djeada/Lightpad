@@ -1,3 +1,4 @@
+#include "ai/aipanel.h"
 #include "applicationstylesheet.h"
 #include "deferredrestyle.h"
 #include "mainwindow_internal.h"
@@ -1086,6 +1087,12 @@ void MainWindow::applyActiveTheme() {
       w->setContentFont(inspectionFont);
     });
   }
+  if (aiPanel) {
+    deferTheme(aiPanel, [w = aiPanel, theme, inspectionFont] {
+      w->applyTheme(theme);
+      w->setContentFont(inspectionFont);
+    });
+  }
   if (databasePanel) {
     deferTheme(databasePanel, [w = databasePanel, theme, inspectionFont] {
       w->applyTheme(theme);
@@ -1093,7 +1100,7 @@ void MainWindow::applyActiveTheme() {
     });
   }
   restyleStatusBarItems();
-  for (QDockWidget *dock : {debugDock, databaseDock, testDock}) {
+  for (QDockWidget *dock : {debugDock, databaseDock, testDock, aiDock}) {
     if (dock && dock->titleBarWidget()) {
       DeferredRestyle::apply(dock->titleBarWidget(), QStringLiteral("font"),
                              [bar = dock->titleBarWidget(), inspectionFont] {
@@ -1131,12 +1138,14 @@ void MainWindow::updateInspectionFonts() {
   };
   if (debugPanel)
     deferFont(debugPanel, [w = debugPanel, font] { w->setContentFont(font); });
+  if (aiPanel)
+    deferFont(aiPanel, [w = aiPanel, font] { w->setContentFont(font); });
   if (databasePanel)
     deferFont(databasePanel,
               [w = databasePanel, font] { w->setContentFont(font); });
   if (testPanel)
     deferFont(testPanel, [w = testPanel, font] { w->setContentFont(font); });
-  for (QDockWidget *dock : {debugDock, databaseDock, testDock}) {
+  for (QDockWidget *dock : {debugDock, databaseDock, testDock, aiDock}) {
     if (dock && dock->titleBarWidget()) {
       deferFont(dock->titleBarWidget(), [bar = dock->titleBarWidget(), font] {
         PanelTypography::apply(bar, font);

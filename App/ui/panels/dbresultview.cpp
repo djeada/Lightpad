@@ -856,6 +856,9 @@ void DbResultView::showContextMenu(const QPoint &pos) {
   QAction *clearFilter = menu.addAction(tr("Clear filter"));
   menu.addSeparator();
   QAction *insights = menu.addAction(tr("Column insights"));
+  QAction *ask = menu.addAction(tr("Add selection to AI chat"));
+  ask->setToolTip(tr("Nothing is sent until you send a message."));
+  ask->setEnabled(m_table->selectionModel()->hasSelection());
 
   const bool hasSelection = m_table->selectionModel()->hasSelection();
   copy->setEnabled(hasSelection);
@@ -880,7 +883,27 @@ void DbResultView::showContextMenu(const QPoint &pos) {
     m_filter->clear();
   } else if (chosen == insights) {
     emit insightsRequested();
+  } else if (chosen == ask) {
+    emit askAiRequested(selectedResult());
   }
+}
+
+DbResultSet DbResultView::selectedResult() const {
+  QVector<int> rows;
+  QVector<int> columns;
+  selectedRowsAndColumns(&rows, &columns);
+  const DbResultSet &all = result();
+  DbResultSet picked;
+  for (int column : std::as_const(columns))
+    picked.columns.append(all.columns.value(column));
+  for (int row : std::as_const(rows)) {
+    QVector<QVariant> values;
+    for (int column : std::as_const(columns))
+      values.append(all.rows.value(row).value(column));
+    picked.rows.append(values);
+  }
+  picked.totalRows = picked.rows.size();
+  return picked;
 }
 
 void DbResultView::applyTheme(const Theme &theme) {

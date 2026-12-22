@@ -43,6 +43,7 @@ public:
   void clearAll();
 
   void setCurrentFrame(int frameId);
+  int currentFrameId() const { return m_currentFrameId; }
   void applyTheme(const Theme &theme);
   void setContentFont(const QFont &font);
 

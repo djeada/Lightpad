@@ -5,9 +5,11 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QObject>
+#include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QTimer>
+#include <functional>
 #include <optional>
 
 class ServerProcess;
@@ -63,6 +65,8 @@ struct LspDiagnostic {
   QString code;
   QString source;
   QString message;
+  // As the server sent it. Quick fixes need the parts that are not read here.
+  QJsonObject raw{};
 };
 
 struct LspCompletionItem {
@@ -138,6 +142,9 @@ struct LspTextEdit {
 
 struct LspWorkspaceEdit {
   QMap<QString, QList<LspTextEdit>> changes;
+  // It also creates, renames or deletes files, which is not supported. The
+  // rest alone would lose code, so nothing of it may be applied.
+  bool hasFileOperations = false;
 };
 
 namespace LspCodeActionKind {
@@ -153,6 +160,20 @@ struct LspCodeAction {
   QList<LspDiagnostic> diagnostics;
   LspWorkspaceEdit edit;
   bool isPreferred;
+  QJsonObject command{}; // To run on the server, after any edit.
+  QJsonObject raw{};     // To ask for the edit, if it was left out.
+};
+
+// Colours of a document as [line delta, start delta, length, type, modifiers].
+struct LspSemanticLegend {
+  QStringList types;
+  QStringList modifiers;
+};
+
+struct LspInlayHint {
+  LspPosition position;
+  QString label;
+  int kind = 0; // 1 is a type, 2 is a parameter name.
 };
 
 struct LspServerCapabilities {
@@ -169,6 +190,11 @@ struct LspServerCapabilities {
   bool documentFormattingProvider = false;
   bool codeActionProvider = false;
   bool semanticTokensProvider = false;
+  bool documentHighlightProvider = false;
+  bool inlayHintProvider = false;
+  bool codeActionResolve = false;
+  LspSemanticLegend semanticLegend;
+  QString signatureTriggers;
   int textDocumentSyncKind = 1;
   QStringList documentContentSchemes;
 };
@@ -224,6 +250,18 @@ public:
   int requestTypeDefinition(const QString &uri, LspPosition position);
   int requestDocumentContent(const QString &uri);
 
+  // Any other request. `done` is called once, with the error if it failed, and
+  // not at all when `context` is gone or the request was cancelled.
+  using Reply =
+      std::function<void(const QJsonValue &result, const QString &error)>;
+  int request(const QString &method, const QJsonObject &params,
+              QObject *context, Reply done);
+  // The error of a request that the server gave up because its view of the
+  // project changed meanwhile. Asking again is what it expects.
+  static QString outdatedError() { return QStringLiteral("content modified"); }
+  void cancelRequest(int id);
+  static QJsonObject positionParams(const QString &uri, LspPosition position);
+
   void setRootUri(const QString &rootUri);
   void setConfiguration(const QJsonObject &configuration);
   void setInitializationOptions(const QJsonObject &options);
@@ -234,6 +272,13 @@ public:
 
   static QList<LspLocation> parseLocations(const QJsonValue &result);
   static LspCompletionItem parseCompletionItem(const QJsonObject &obj);
+  static LspWorkspaceEdit parseWorkspaceEdit(const QJsonObject &obj);
+  static QList<LspTextEdit> parseTextEdits(const QJsonValue &value);
+  static LspSignatureHelp parseSignatureHelp(const QJsonObject &obj);
+  static QList<LspCodeAction> parseCodeActions(const QJsonValue &value);
+  static QList<LspInlayHint> parseInlayHints(const QJsonValue &value);
+  // The one change that turns `before` into `after`.
+  static QJsonObject contentChange(const QString &before, const QString &after);
 
 signals:
   void stateChanged(State state);
@@ -255,6 +300,13 @@ signals:
                               const QList<LspLocation> &locations);
   void documentContentReceived(int requestId, const QString &uri,
                                const QString &text);
+  // The server wants files changed, for example by a command that it ran.
+  // Connect directly, and set `applied` when it was done.
+  void editRequested(const LspWorkspaceEdit &edit, bool *applied);
+  // Colours or hints changed without an edit, as after loading a project.
+  void refreshRequested();
+  // An error or a warning that the server wants the user to see.
+  void messageReceived(const QString &message);
 
 private slots:
   void onReadyReadStandardOutput();
@@ -289,6 +341,14 @@ private:
   QByteArray m_buffer;
   QMap<int, QString> m_pendingRequests;
   QMap<int, QString> m_pendingContentUris;
+  struct Callback {
+    QPointer<QObject> context;
+    Reply done;
+  };
+  QMap<int, Callback> m_callbacks;
+  // What the server has, to send only the difference.
+  QMap<QString, QString> m_serverTexts;
+  QString m_lastErrorOutput;
   QString m_rootUri;
   QJsonObject m_configuration;
   QJsonObject m_initializationOptions;

@@ -1,9 +1,13 @@
 #include "../core/editor/documentsymbols.h"
+#include "../core/editor/documenttext.h"
+#include "../language/editorintelligence.h"
+#include "dialogs/referencesdialog.h"
 #include "mainwindow_internal.h"
 #include <QCryptographicHash>
 #include <QSaveFile>
 #include <algorithm>
 #include <memory>
+#include <tuple>
 
 void MainWindow::showCommandPalette() {
   if (commandPalette) {
@@ -429,52 +433,169 @@ void MainWindow::renameSymbolAtCursor() {
           return;
         }
 
-        int editCount = 0;
-        for (auto it = edit.changes.begin(); it != edit.changes.end(); ++it) {
-          const QString path = QUrl(it.key()).toLocalFile();
-          if (path.isEmpty()) {
-            continue;
-          }
-          if (!isFileOpenInEditor(path)) {
-            openFileAndAddToNewTab(path);
-          }
-          auto *target = findEditorTab(path).editor;
-          if (!target || target->isReadOnly())
-            continue;
-
-          QList<LspTextEdit> edits = it.value();
-          std::sort(edits.begin(), edits.end(),
-                    [](const LspTextEdit &a, const LspTextEdit &b) {
-                      if (a.range.start.line != b.range.start.line) {
-                        return a.range.start.line > b.range.start.line;
-                      }
-                      return a.range.start.character > b.range.start.character;
-                    });
-          QTextDocument *doc = target->document();
-          QTextCursor tc(doc);
-          tc.beginEditBlock();
-          for (const LspTextEdit &e : edits) {
-            const QTextBlock startBlock =
-                doc->findBlockByNumber(e.range.start.line);
-            const QTextBlock endBlock =
-                doc->findBlockByNumber(e.range.end.line);
-            if (!startBlock.isValid() || !endBlock.isValid()) {
-              continue;
-            }
-            tc.setPosition(
-                startBlock.position() +
-                qMin(e.range.start.character, startBlock.length() - 1));
-            tc.setPosition(endBlock.position() + qMin(e.range.end.character,
-                                                      endBlock.length() - 1),
-                           QTextCursor::KeepAnchor);
-            tc.insertText(e.newText);
-            ++editCount;
-          }
-          tc.endEditBlock();
-        }
+        const int editCount = applyWorkspaceEdit(edit);
         statusBar()->showMessage(
             tr("Renamed: %n occurrence(s) changed", nullptr, editCount), 5000);
       });
+}
+
+int MainWindow::applyWorkspaceEdit(const LspWorkspaceEdit &edit) {
+  if (edit.hasFileOperations) {
+    statusBar()->showMessage(
+        tr("Not applied: this change also creates, renames or deletes files"),
+        8000);
+    return 0;
+  }
+  int editCount = 0;
+  for (auto it = edit.changes.begin(); it != edit.changes.end(); ++it) {
+    const QString path = QUrl(it.key()).toLocalFile();
+    if (path.isEmpty()) {
+      continue;
+    }
+    if (!isFileOpenInEditor(path)) {
+      openFileAndAddToNewTab(path);
+    }
+    auto *target = findEditorTab(path).editor;
+    if (!target || target->isReadOnly())
+      continue;
+
+    QList<LspTextEdit> edits = it.value();
+    // From the end, so that positions stay valid. Texts inserted at the same
+    // place have to appear in the order given.
+    std::reverse(edits.begin(), edits.end());
+    std::stable_sort(edits.begin(), edits.end(),
+                     [](const LspTextEdit &a, const LspTextEdit &b) {
+                       if (a.range.start.line != b.range.start.line) {
+                         return a.range.start.line > b.range.start.line;
+                       }
+                       return a.range.start.character > b.range.start.character;
+                     });
+    QTextDocument *doc = target->document();
+    QTextCursor tc(doc);
+    tc.beginEditBlock();
+    for (const LspTextEdit &e : edits) {
+      const QTextBlock startBlock = doc->findBlockByNumber(e.range.start.line);
+      const QTextBlock endBlock = doc->findBlockByNumber(e.range.end.line);
+      // The line after the last one stands for the end of the text.
+      const auto offset = [doc](const QTextBlock &block, int character) {
+        return block.isValid()
+                   ? block.position() + qMin(character, block.length() - 1)
+                   : doc->characterCount() - 1;
+      };
+      tc.setPosition(offset(startBlock, e.range.start.character));
+      tc.setPosition(offset(endBlock, e.range.end.character),
+                     QTextCursor::KeepAnchor);
+      tc.insertText(e.newText);
+      ++editCount;
+    }
+    tc.endEditBlock();
+  }
+  return editCount;
+}
+
+void MainWindow::setupEditorIntelligence() {
+  EditorIntelligence::Host host;
+  host.client = [this](const QString &filePath) {
+    LspClient *client = m_languageFeatureManager->clientForFile(filePath);
+    if (client && !client->property("editsConnected").toBool()) {
+      client->setProperty("editsConnected", true);
+      connect(client, &LspClient::editRequested, this,
+              [this](const LspWorkspaceEdit &edit, bool *applied) {
+                *applied = applyWorkspaceEdit(edit) > 0;
+              });
+    }
+    return client;
+  };
+  host.flush = [this](const QString &filePath) {
+    flushPendingLanguageServerChanges(filePath);
+  };
+  host.applyEdit = [this](const LspWorkspaceEdit &edit) {
+    return applyWorkspaceEdit(edit);
+  };
+  host.showStatus = [this](const QString &message) {
+    statusBar()->showMessage(message, 5000);
+  };
+  host.showLocations = [this](const QString &title,
+                              const QList<LspLocation> &locations) {
+    showLocations(title, locations);
+  };
+  m_editorIntelligence = new EditorIntelligence(host, this);
+  m_editorIntelligence->setInlayHintsEnabled(
+      SettingsManager::instance().getValue("inlayHints", true).toBool());
+  connect(m_languageFeatureManager, &LanguageFeatureManager::serverStarted,
+          m_editorIntelligence, &EditorIntelligence::refresh);
+
+  QMenu *menu = ui->menuEdit->addMenu(tr("Code"));
+  const auto add = [&](const QString &text, const QKeySequence &shortcut,
+                       void (EditorIntelligence::*slot)()) {
+    QAction *action = menu->addAction(text, m_editorIntelligence, slot);
+    action->setShortcut(shortcut);
+    m_codeActions.append(action);
+  };
+  add(tr("Find References"), Qt::SHIFT | Qt::Key_F12,
+      &EditorIntelligence::findReferences);
+  add(tr("Quick Fix…"), Qt::CTRL | Qt::Key_Period,
+      &EditorIntelligence::showCodeActions);
+  add(tr("Parameter Hints"), Qt::CTRL | Qt::SHIFT | Qt::Key_Space,
+      &EditorIntelligence::showSignatureHelp);
+  // keyPressEvent() handles its key, F2.
+  m_codeActions.append(menu->addAction(tr("Rename Symbol…"), this,
+                                       &MainWindow::renameSymbolAtCursor));
+  menu->addSeparator();
+  QAction *hints = menu->addAction(tr("Show Inferred Types"));
+  hints->setCheckable(true);
+  hints->setChecked(m_editorIntelligence->inlayHintsEnabled());
+  connect(hints, &QAction::toggled, this, [this](bool enabled) {
+    m_editorIntelligence->setInlayHintsEnabled(enabled);
+    SettingsManager::instance().setValue("inlayHints", enabled);
+  });
+}
+
+void MainWindow::showLocations(const QString &title,
+                               const QList<LspLocation> &locations) {
+  const TextArea *source = getCurrentTextArea();
+  const QString sourcePath = source ? source->resolveFilePath() : QString();
+  QHash<QString, QStringList> files;
+  QList<ReferencesDialog::Entry> entries;
+  for (const LspLocation &location : locations) {
+    const QString path = DiagnosticUtils::uriToFilePath(location.uri);
+    if (path.isEmpty())
+      continue;
+    if (!files.contains(path)) {
+      // An open editor may hold a newer text than the file.
+      if (const TextArea *editor = findEditorTab(path).editor) {
+        files[path] = documentText(editor->document()).split('\n');
+      } else {
+        QFile file(path);
+        if (file.open(QIODevice::ReadOnly))
+          files[path] = QString::fromUtf8(file.readAll()).split('\n');
+      }
+    }
+    entries.append({path, location.range.start.line,
+                    location.range.start.character,
+                    files[path].value(location.range.start.line)});
+  }
+  // Servers answer in any order.
+  std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
+    return std::tie(a.filePath, a.line, a.column) <
+           std::tie(b.filePath, b.line, b.column);
+  });
+  if (!m_referencesDialog)
+    m_referencesDialog = new ReferencesDialog(this);
+  m_referencesDialog->disconnect(this);
+  connect(m_referencesDialog, &ReferencesDialog::entryChosen, this,
+          [this, sourcePath](const QString &path, int line, int column) {
+            recordNavigationLocation();
+            DefinitionTarget target;
+            target.filePath = path;
+            target.sourceFilePath = sourcePath;
+            target.line = line + 1;
+            target.column = column;
+            jumpToTarget(target);
+            if (TextArea *editor = getCurrentTextArea())
+              editor->setFocus();
+          });
+  m_referencesDialog->showEntries(title, entries, m_projectRootPath);
 }
 
 void MainWindow::handleDefinitionResults(

@@ -10,11 +10,12 @@
 // to go through here.
 inline QString documentText(const QTextDocument *document) {
   QString text = document->toRawText();
-  for (QChar &c : text) {
-    if (c == QChar::ParagraphSeparator || c == QChar::LineSeparator ||
-        c == QChar(0xfdd0) || c == QChar(0xfdd1)) {
-      c = QLatin1Char('\n');
-    }
+  // Plain integers: this runs over the whole text while typing.
+  char16_t *unit = reinterpret_cast<char16_t *>(text.data());
+  for (char16_t *end = unit + text.size(); unit != end; ++unit) {
+    const char16_t c = *unit;
+    if (c == 0x2029 || c == 0x2028 || c == 0xfdd0 || c == 0xfdd1)
+      *unit = u'\n';
   }
   return text;
 }

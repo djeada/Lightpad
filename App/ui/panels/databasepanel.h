@@ -69,6 +69,7 @@ public:
 signals:
   void openInEditorRequested(const QString &title, const QString &sql);
   void statusMessage(const QString &text);
+  void askAiRequested(const DbResultSet &rows);
 
 public slots:
   void newConnection();
@@ -166,6 +167,9 @@ private:
                                    DbConnection **conn = nullptr) const;
 
   bool ensurePassword(DbConnection *conn);
+  // For scripts that the AI assistant wrote.
+  bool confirmDraft(DbConnection *conn, const QString &script,
+                    const QStringList &statements);
   bool confirmStatements(DbConnection *conn, const QStringList &statements);
   bool bindParameters(DbConnection *conn, QStringList *statements);
   void lintStatements(DbConnection *conn, const QStringList &statements);

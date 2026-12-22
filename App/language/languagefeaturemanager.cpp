@@ -57,6 +57,7 @@ QList<DiagnosticsServerConfig> LanguageFeatureManager::defaultServerConfigs() {
       {"js", "typescript-language-server", {"--stdio"}},
       {"ts", "typescript-language-server", {"--stdio"}},
       {"dockerfile", "docker-langserver", {"--stdio"}},
+      {"latex", "texlab", {}},
       {"java", "jdtls", {}},
   };
   configs.last().initializationOptions =
@@ -86,6 +87,16 @@ void LanguageFeatureManager::openDocument(const QString &filePath,
         QString("No language server configured for '%1'.").arg(effectiveLang);
     LOG_DEBUG(message);
     emit serverUnavailable(effectiveLang, message);
+    return;
+  }
+
+  // Lightpad has its own LaTeX support, so a missing server is no error.
+  if (effectiveLang == "latex" &&
+      configForLanguage("latex").command == "texlab" &&
+      QStandardPaths::findExecutable("texlab").isEmpty()) {
+    emit serverUnavailable(
+        effectiveLang,
+        tr("Install texlab for LaTeX completion and references."));
     return;
   }
 
@@ -432,6 +443,10 @@ LspClient *LanguageFeatureManager::ensureClient(const QString &languageId,
             emit serverHealthChanged(languageId, ServerHealthStatus::Running);
             emit serverStarted(languageId);
             flushPendingDocuments(clientKey);
+          });
+  connect(client, &LspClient::messageReceived, this,
+          [this, languageId](const QString &message) {
+            emit serverMessage(languageId, message);
           });
   connect(client, &LspClient::error, this,
           [this, languageId](const QString &message) {

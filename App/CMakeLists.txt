@@ -13,6 +13,40 @@ set(project_ui
     ui/panels/terminal.ui)
 
 set(project_headers
+    ai/aitypes.h
+    ai/ainetworkpolicy.h
+    ai/aitransport.h
+    ai/aiprovider.h
+    ai/aistreamreply.h
+    ai/aifim.h
+    ai/ollamaprovider.h
+    ai/openaiprovider.h
+    ai/aisettings.h
+    ai/aiservice.h
+    ai/aipathpolicy.h
+    ai/airedactor.h
+    ai/aipatch.h
+    ai/aiworkspace.h
+    ai/aichanges.h
+    ai/aicontext.h
+    ai/aitools.h
+    ai/aitestrunner.h
+    ai/aibuiltintools.h
+    ai/aiconversation.h
+    ai/aichathistory.h
+    ai/aimarkdown.h
+    ai/aidatabase.h
+    ai/aidebugcontext.h
+    ai/aibenchmark.h
+    ai/aiextensions.h
+    ai/aighosttext.h
+    ai/iaiextension.h
+    ui/ai/aidiffview.h
+    ui/ai/aidialogs.h
+    ui/ai/aisetupdialogs.h
+    ui/ai/aisettingspage.h
+    ui/ai/aipanel.h
+    smoketest.h
     accessibility/accessibilitymanager.h
     completion/completionitem.h
     completion/completioninsertion.h
@@ -121,6 +155,7 @@ set(project_headers
     ui/dialogs/themedmessagebox.h
     ui/dialogs/gotolinedialog.h
     ui/dialogs/gotosymboldialog.h
+    ui/dialogs/referencesdialog.h
     ui/dialogs/recentfilesdialog.h
     ui/dialogs/documentrecoverydialog.h
     ui/dialogs/filequickopen.h
@@ -205,6 +240,7 @@ set(project_headers
     language/languagecatalog.h
     language/projectroot.h
     language/languagefeaturemanager.h
+    language/editorintelligence.h
     diagnostics/diagnosticsmanager.h
     diagnostics/compilerdiagnosticparser.h
     diagnostics/diagnosticutils.h
@@ -214,6 +250,7 @@ set(project_headers
     plugins/pluginmanager.h
     syntax/lightpadsyntaxhighlighter.h
     syntax/pluginbasedsyntaxhighlighter.h
+    syntax/linetokenizer.h
     syntax/syntaxpluginregistry.h
     syntax/basesyntaxplugin.h
     syntax/bazelsyntaxplugin.h
@@ -280,6 +317,7 @@ set(project_headers
     filetree/explorersearchwidget.h
     run_templates/runtemplatemanager.h
     run_templates/runtargetresolver.h
+    run_templates/cargoproject.h
     run_templates/launchplanner.h
     run_templates/launchtemplatecatalog.h
     core/pathvariables.h
@@ -315,6 +353,38 @@ if(HAVE_PDF_SUPPORT)
 endif()
 
 set(project_sources
+    ai/aitypes.cpp
+    ai/ainetworkpolicy.cpp
+    ai/aitransport.cpp
+    ai/aiprovider.cpp
+    ai/aistreamreply.cpp
+    ai/aifim.cpp
+    ai/ollamaprovider.cpp
+    ai/openaiprovider.cpp
+    ai/aisettings.cpp
+    ai/aiservice.cpp
+    ai/aipathpolicy.cpp
+    ai/airedactor.cpp
+    ai/aipatch.cpp
+    ai/aiworkspace.cpp
+    ai/aichanges.cpp
+    ai/aicontext.cpp
+    ai/aitools.cpp
+    ai/aitestrunner.cpp
+    ai/aibuiltintools.cpp
+    ai/aiconversation.cpp
+    ai/aichathistory.cpp
+    ai/aimarkdown.cpp
+    ai/aidatabase.cpp
+    ai/aidebugcontext.cpp
+    ai/aibenchmark.cpp
+    ai/aiextensions.cpp
+    ai/aighosttext.cpp
+    ui/ai/aidiffview.cpp
+    ui/ai/aidialogs.cpp
+    ui/ai/aisetupdialogs.cpp
+    ui/ai/aisettingspage.cpp
+    ui/ai/aipanel.cpp
     accessibility/accessibilitymanager.cpp
     completion/completionproviderregistry.cpp
     completion/languagekeywordsregistry.cpp
@@ -414,6 +484,7 @@ set(project_sources
     ui/dialogs/themedmessagebox.cpp
     ui/dialogs/gotolinedialog.cpp
     ui/dialogs/gotosymboldialog.cpp
+    ui/dialogs/referencesdialog.cpp
     ui/dialogs/recentfilesdialog.cpp
     ui/dialogs/documentrecoverydialog.cpp
     ui/dialogs/filequickopen.cpp
@@ -505,11 +576,13 @@ set(project_sources
     python/pythonbackendproject.cpp
     lsp/lspclient.cpp
     language/languagefeaturemanager.cpp
+    language/editorintelligence.cpp
     diagnostics/diagnosticsmanager.cpp
     diagnostics/compilerdiagnosticparser.cpp
     plugins/pluginmanager.cpp
     syntax/lightpadsyntaxhighlighter.cpp
     syntax/pluginbasedsyntaxhighlighter.cpp
+    syntax/linetokenizer.cpp
     syntax/syntaxpluginregistry.cpp
     syntax/cppsyntaxplugin.cpp
     syntax/csssyntaxplugin.cpp
@@ -537,6 +610,8 @@ set(project_sources
     core/lightpadtabwidget.cpp
     ui/mainwindow.cpp
     ui/mainwindow_database.cpp
+    ui/mainwindow_ai.cpp
+    smoketest.cpp
     ui/mainwindow_backend.cpp
     ui/mainwindow_run.cpp
     ui/mainwindow_recovery.cpp
@@ -579,6 +654,7 @@ set(project_sources
     filetree/explorersearchwidget.cpp
     run_templates/runtemplatemanager.cpp
     run_templates/runtargetresolver.cpp
+    run_templates/cargoproject.cpp
     run_templates/launchplanner.cpp
     run_templates/launchtemplatecatalog.cpp
     format_templates/formattemplatemanager.cpp
@@ -652,9 +728,23 @@ endif()
 
 add_executable(Lightpad main.cpp)
 target_link_libraries(Lightpad PRIVATE lightpad_objects)
+target_compile_definitions(Lightpad PRIVATE
+    LIGHTPAD_VERSION="${LIGHTPAD_VERSION}")
 
 if(APPLE)
     set_target_properties(Lightpad PROPERTIES MACOSX_BUNDLE TRUE)
+endif()
+
+include(GNUInstallDirs)
+install(TARGETS Lightpad
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    BUNDLE DESTINATION .)
+if(UNIX AND NOT APPLE)
+    install(FILES resources/lightpad.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES resources/icons/app.png
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps
+        RENAME lightpad.png)
 endif()
 
 if(BUILD_TESTS)

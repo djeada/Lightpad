@@ -1268,6 +1268,29 @@ void TestPanel::runItems(const QList<QTreeWidgetItem *> &selection,
   }
 }
 
+AiTestTarget TestPanel::targetFor(QTreeWidgetItem *item) const {
+  AiTestTarget target;
+  target.configuration = currentConfiguration();
+  target.label = item->text(0);
+  TestConfiguration &config = target.configuration;
+  if (config.outputFormat == "pytest") {
+    const QStringList tests = pytestTargets(item);
+    if (!tests.isEmpty()) {
+      config = PytestIntegration::withTargets(config, tests);
+      return target;
+    }
+  }
+  const QString id = item->data(0, TestIdRole).toString();
+  if (config.outputFormat == "jest_json")
+    config.env["LIGHTPAD_JEST_SELECTION"] =
+        PytestIntegration::selectionValue({id});
+  const bool cargo =
+      config.outputFormat == "cargo" || config.outputFormat == "cargo_json";
+  target.testName = cargo ? id : item->text(0);
+  target.filePath = item->data(0, FilePathRole).toString();
+  return target;
+}
+
 static QString workspaceConfigurationKey(const QString &folder) {
   return QStringLiteral("workspaceConfigurationId_%1")
       .arg(qHash(QDir::cleanPath(folder)));
@@ -2038,6 +2061,16 @@ void TestPanel::onContextMenu(const QPoint &pos) {
                  [testId]() { QApplication::clipboard()->setText(testId); });
 
   menu.addSeparator();
+
+  const TestResult result = m_testResults.value(testId);
+  if (idle && !isSuite &&
+      (result.status == TestStatus::Failed ||
+       result.status == TestStatus::Errored)) {
+    const AiTestTarget target = targetFor(item);
+    menu.addAction(tr("Explain and Fix with AI…"), [this, target, result]() {
+      emit repairRequested(target, result);
+    });
+  }
 
   if (m_testResults.contains(testId)) {
     menu.addAction(tr("Show Output"), [this, item]() {

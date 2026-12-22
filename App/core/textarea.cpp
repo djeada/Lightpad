@@ -457,6 +457,11 @@ TextArea::TextArea(QWidget *parent)
   m_vimMode = new VimMode(this, this);
   connect(m_vimMode, &VimMode::visualSelectionChanged, this,
           &TextArea::scheduleExtraSelectionsRefresh);
+  connect(document(), &QTextDocument::contentsChange, this,
+          [this](int, int removed, int added) {
+            if (removed || added)
+              ++m_textVersion;
+          });
   mainFont = QApplication::font();
   QPlainTextEdit::setFont(mainFont);
   QPlainTextEdit::setStyleSheet(editorFontStyleSheet(mainFont));
@@ -1061,7 +1066,7 @@ void TextArea::keyPressEvent(QKeyEvent *keyEvent) {
 
     QTextCursor cursor = textCursor();
     m_lastCompletionRequestPosition = cursor.position();
-    m_lastCompletionRequestRevision = document()->revision();
+    m_lastCompletionRequestRevision = textVersion();
     CompletionContext ctx;
     ctx.documentUri = getDocumentUri();
     ctx.languageId = m_languageId;
@@ -1094,9 +1099,27 @@ void TextArea::contextMenuEvent(QContextMenuEvent *event) {
     }
   });
 
-  menu->addAction(tr("Refactor"));
+  if (mainWindow) {
+    for (QAction *action : mainWindow->codeActions())
+      menu->addAction(action);
+  }
 
   menu->addSeparator();
+
+  if (mainWindow && !isFilePreview()) {
+    const bool selected = textCursor().hasSelection();
+    QMenu *ai = menu->addMenu(tr("AI"));
+    ai->addAction(selected ? tr("Edit Selection…") : tr("Edit File…"), this,
+                  [this]() { mainWindow->editWithAi(); })
+        ->setEnabled(!isReadOnly());
+    ai->addAction(tr("Explain Selection"), this, [this]() {
+        mainWindow->explainSelectionWithAi();
+      })->setEnabled(selected);
+    ai->addAction(tr("Add Selection to Chat"), this, [this]() {
+        mainWindow->addSelectionToAiChat();
+      })->setEnabled(selected);
+    menu->addSeparator();
+  }
 
   const QString contextFilePath = resolveFilePath();
   const QString contextFileName = QFileInfo(contextFilePath).fileName();
@@ -1571,6 +1594,25 @@ void TextArea::updateExtraSelections() {
     extraSelections.append(selection);
   }
 
+  for (const LspRange &range : std::as_const(m_occurrences)) {
+    const QTextBlock block = document()->findBlockByNumber(range.start.line);
+    if (!block.isValid() || range.end.line != range.start.line)
+      continue;
+    const int length = block.length() - 1;
+    QTextEdit::ExtraSelection selection;
+    QColor color = mainWindow ? mainWindow->getTheme().accentColor
+                              : palette().color(QPalette::Text);
+    color.setAlpha(48);
+    selection.format.setBackground(color);
+    selection.cursor = QTextCursor(block);
+    selection.cursor.setPosition(block.position() +
+                                 qMin(range.start.character, length));
+    selection.cursor.setPosition(block.position() +
+                                     qMin(range.end.character, length),
+                                 QTextCursor::KeepAnchor);
+    extraSelections.append(selection);
+  }
+
   constexpr int kBracketScanCharacterLimit = 200000;
   const bool canScanBrackets =
       document() && document()->characterCount() <= kBracketScanCharacterLimit;
@@ -1746,6 +1788,7 @@ void TextArea::updateSyntaxHighlightTags(QString searchKey,
     pluginHighlighter->setSearchPattern(m_searchPattern);
     syntaxHighlighter = pluginHighlighter;
     updateHighlighterViewport();
+    emit highlighterReplaced();
     return;
   }
 
@@ -1901,6 +1944,10 @@ void TextArea::expandTabsToSpacesInDocument() {
   setTextCursor(restored);
 }
 
+bool TextArea::isCompletionPopupVisible() const {
+  return m_completionWidget && m_completionWidget->isVisible();
+}
+
 void TextArea::triggerCompletion() {
   if (isReadOnly() || !m_completionEngine ||
       !isCompletionEnabledForLanguage(m_languageId))
@@ -1911,7 +1958,7 @@ void TextArea::triggerCompletion() {
 
   CompletionContext ctx;
   m_lastCompletionRequestPosition = cursor.position();
-  m_lastCompletionRequestRevision = document()->revision();
+  m_lastCompletionRequestRevision = textVersion();
   ctx.documentUri = getDocumentUri();
   ctx.languageId = m_languageId;
   ctx.prefix = prefix;
@@ -1931,7 +1978,7 @@ void TextArea::triggerCompletion() {
 void TextArea::onCompletionsReady(const QList<CompletionItem> &items) {
   if (isReadOnly() ||
       m_lastCompletionRequestPosition != textCursor().position() ||
-      m_lastCompletionRequestRevision != document()->revision()) {
+      m_lastCompletionRequestRevision != textVersion()) {
     hideCompletionPopup();
     return;
   }
@@ -2387,6 +2434,36 @@ void TextArea::paintEvent(QPaintEvent *event) {
         }
       }
       block = block.next();
+    }
+  }
+
+  if (!m_inlayHints.isEmpty()) {
+    QPainter painter(viewport());
+    QFont hintFont = mainFont;
+    hintFont.setItalic(true);
+    painter.setFont(hintFont);
+    QColor color = palette().color(QPalette::Text);
+    color.setAlpha(110);
+    painter.setPen(color);
+    const QFontMetrics fm(hintFont);
+    const int currentLine = textCursor().blockNumber();
+    for (const auto &hint : m_inlayHints) {
+      const QTextBlock block = hint.first.block();
+      const int line = block.blockNumber();
+      // Other notes after a line are more important.
+      if (!block.isVisible() || (m_debugInlineStopLine > 0) ||
+          (m_inlineBlameEnabled && line == currentLine))
+        continue;
+      QTextCursor end(block);
+      end.movePosition(QTextCursor::EndOfBlock);
+      const QRect rect = cursorRect(end);
+      if (rect.top() > event->rect().bottom() ||
+          rect.bottom() < event->rect().top())
+        continue;
+      const int x = rect.right() + fm.horizontalAdvance("   ");
+      painter.drawText(
+          QRect(x, rect.top(), qMax(0, viewport()->width() - x), rect.height()),
+          Qt::AlignVCenter | Qt::AlignLeft, hint.second);
     }
   }
 
@@ -3131,6 +3208,38 @@ void TextArea::setDiagnostics(const QList<LspDiagnostic> &diagnostics) {
   }
 
   scheduleExtraSelectionsRefresh();
+}
+
+void TextArea::setSemanticTokens(const QVector<SemanticToken> &tokens) {
+  if (auto *highlighter =
+          qobject_cast<PluginBasedSyntaxHighlighter *>(syntaxHighlighter))
+    highlighter->setSemanticTokens(tokens);
+}
+
+void TextArea::setOccurrences(const QList<LspRange> &ranges) {
+  if (ranges.isEmpty() && m_occurrences.isEmpty())
+    return;
+  m_occurrences = ranges;
+  scheduleExtraSelectionsRefresh();
+}
+
+void TextArea::setInlayHints(const QMap<int, QString> &hints) {
+  if (hints.isEmpty() && m_inlayHints.isEmpty())
+    return;
+  m_inlayHints.clear();
+  for (auto it = hints.cbegin(); it != hints.cend(); ++it) {
+    const QTextBlock block = document()->findBlockByNumber(it.key());
+    if (block.isValid())
+      m_inlayHints.append({QTextCursor(block), it.value()});
+  }
+  viewport()->update();
+}
+
+QStringList TextArea::inlayHints() const {
+  QStringList texts;
+  for (const auto &hint : m_inlayHints)
+    texts.append(hint.second);
+  return texts;
 }
 
 void TextArea::clearDiagnostics() {

@@ -93,6 +93,14 @@ void MainWindow::setupDiagnostics() {
         updateLspStatusLabel(languageId, "unavailable");
       });
 
+  connect(m_languageFeatureManager, &LanguageFeatureManager::serverMessage,
+          this, [this](const QString &languageId, const QString &message) {
+            statusBar()->showMessage(
+                QString("%1: %2").arg(LanguageCatalog::displayName(languageId),
+                                      message.section('\n', 0, 0)),
+                15000);
+          });
+
   connect(m_languageFeatureManager, &LanguageFeatureManager::serverStarted,
           this, [this](const QString &languageId) {
             if (m_notificationManager) {
@@ -359,8 +367,8 @@ void MainWindow::notifyDiagnosticsFileOpened(const QString &filePath) {
 }
 
 void MainWindow::notifyDiagnosticsFileChanged(const QString &filePath,
-                                              const QString &text) {
-  if (!m_languageFeatureManager || filePath.isEmpty()) {
+                                              TextArea *editor) {
+  if (!m_languageFeatureManager || filePath.isEmpty() || !editor) {
     return;
   }
 
@@ -376,17 +384,18 @@ void MainWindow::notifyDiagnosticsFileChanged(const QString &filePath,
   }
 
   if (!onType) {
-    m_pendingDiagnosticsTexts[filePath] = text;
+    m_pendingDiagnosticsEditors[filePath] = editor;
     return;
   }
 
   const int debounceMs = qMax(0, diagSettings.value("debounceMs").toInt(200));
   if (debounceMs == 0) {
-    m_languageFeatureManager->changeDocument(filePath, version, text);
+    m_languageFeatureManager->changeDocument(filePath, version,
+                                             documentText(editor->document()));
     return;
   }
 
-  m_pendingDiagnosticsTexts[filePath] = text;
+  m_pendingDiagnosticsEditors[filePath] = editor;
 
   QTimer *timer = m_diagnosticsChangeTimers.value(filePath, nullptr);
   if (!timer) {
@@ -457,7 +466,7 @@ void MainWindow::flushPendingLanguageServerChanges(const QString &filePath) {
 
 void MainWindow::flushPendingDiagnosticsChange(const QString &filePath) {
   if (!m_languageFeatureManager || filePath.isEmpty() ||
-      !m_pendingDiagnosticsTexts.contains(filePath)) {
+      !m_pendingDiagnosticsEditors.contains(filePath)) {
     return;
   }
 
@@ -465,17 +474,18 @@ void MainWindow::flushPendingDiagnosticsChange(const QString &filePath) {
     timer->stop();
   }
 
-  const QString text = m_pendingDiagnosticsTexts.take(filePath);
+  const QPointer<TextArea> editor = m_pendingDiagnosticsEditors.take(filePath);
   const int version = m_documentVersions.value(filePath, 0);
-  if (version <= 0) {
+  if (version <= 0 || !editor) {
     return;
   }
 
-  m_languageFeatureManager->changeDocument(filePath, version, text);
+  m_languageFeatureManager->changeDocument(filePath, version,
+                                           documentText(editor->document()));
 }
 
 void MainWindow::clearPendingDiagnosticsChange(const QString &filePath) {
-  m_pendingDiagnosticsTexts.remove(filePath);
+  m_pendingDiagnosticsEditors.remove(filePath);
 
   if (QTimer *timer = m_diagnosticsChangeTimers.take(filePath)) {
     timer->stop();
@@ -656,6 +666,7 @@ void MainWindow::restyleStatusBarItems() {
   restyleTestStatusLabel();
   refreshProblemsStatusForCurrentFile();
   updateDatabaseStatusChip();
+  updateAiStatusChip();
   if (m_lspStatusLabel && m_lspStatusLabel->isVisible() &&
       !m_lspStatusState.isEmpty()) {
     updateLspStatusLabel(m_lspStatusLanguageId, m_lspStatusState);

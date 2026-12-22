@@ -663,6 +663,9 @@ void MainWindow::ensureTestPanel() {
 
   testPanel->restoreState();
 
+  connect(testPanel, &TestPanel::repairRequested, this,
+          &MainWindow::repairTestWithAi);
+
   connect(testPanel, &TestPanel::debugTestsRequested, this,
           &MainWindow::startDebuggingTests);
 

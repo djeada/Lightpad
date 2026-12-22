@@ -1,4 +1,7 @@
+#include "../ai/aiservice.h"
 #include "../core/documentrecovery.h"
+#include "../language/editorintelligence.h"
+#include "ai/aipanel.h"
 #include "mainwindow_internal.h"
 #include "panels/databasepanel.h"
 #include <QCryptographicHash>
@@ -61,6 +64,10 @@ void markEditorSaved(TextArea *area) {
   area->setProperty(kStaleEditorProperty, {});
 }
 } // namespace
+
+void MainWindow::replaceEditorText(TextArea *editor, const QString &text) {
+  replaceEditorContentsKeepingUndo(editor, text);
+}
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow), font(QApplication::font()) {
@@ -154,7 +161,9 @@ MainWindow::MainWindow(QWidget *parent)
 
   setupTabWidget();
   setupDatabaseMenu();
+  setupAiMenu();
   setupBackendMenu();
+  setupEditorIntelligence();
   setupCommandPalette();
   setupGoToLineDialog();
   setupGoToSymbolDialog();
@@ -532,6 +541,11 @@ MainWindow::~MainWindow() {
   hide();
   delete m_documentRecovery;
   m_documentRecovery = nullptr;
+  // These use the editors and the AI workspace, which go away below.
+  delete preferences;
+  delete aiDock;
+  aiDock = nullptr;
+  aiPanel = nullptr;
   delete ui;
 }
 
@@ -600,6 +614,7 @@ void MainWindow::loadSettings() {
 
   SettingsManager &globalSettings = SettingsManager::instance();
   globalSettings.loadSettings();
+  AiService::instance().loadSettings();
   m_restoringSession = true;
   setInlineBlameEnabled(
       globalSettings.getValue("inlineBlameEnabled", false).toBool());
@@ -726,6 +741,7 @@ void MainWindow::saveSettings() {
   globalSettings.setValue("showTestDock", testDock && testDock->isVisible());
   globalSettings.setValue("showDatabaseDock",
                           databaseDock && databaseDock->isVisible());
+  globalSettings.setValue("showAiDock", aiDock && aiDock->isVisible());
   globalSettings.setValue("showMarkdownPreviewDock",
                           m_markdownPreviewDock &&
                               m_markdownPreviewDock->isVisible());
@@ -860,6 +876,7 @@ void MainWindow::restoreSessionUiState() {
     ensureDebugPanel();
     ensureTestPanel();
     ensureDatabasePanel();
+    ensureAiPanel();
   }
 
   if (showSourceControlDock) {
@@ -892,6 +909,11 @@ void MainWindow::restoreSessionUiState() {
 
   if (showDatabaseDock) {
     showDatabasePanel();
+  }
+
+  if (globalSettings.getValue("showAiDock", false).toBool()) {
+    ensureAiPanel();
+    revealRightDock(aiDock, 420);
   }
 
   const QString markdownPreviewFilePath =
@@ -1037,6 +1059,8 @@ void MainWindow::syncViewToggleActionStates() {
     m_databaseToggleAction->setChecked(databaseDock &&
                                        databaseDock->isVisible());
   }
+  if (m_aiToggleAction)
+    m_aiToggleAction->setChecked(aiDock && aiDock->isVisible());
   if (ui->actionToggle_Problems) {
     ui->actionToggle_Problems->setChecked(m_problemsDock &&
                                           m_problemsDock->isVisible());
@@ -3404,14 +3428,15 @@ void MainWindow::setupTextArea() {
                 const QString path = page->getFilePath();
                 if (m_languageFeatureManager && !path.isEmpty() &&
                     !textArea->isFilePreview())
-                  notifyDiagnosticsFileChanged(
-                      path, documentText(textArea->document()));
+                  notifyDiagnosticsFileChanged(path, textArea);
               });
       textArea->setProperty("editorHooksInstalled", true);
     }
 
     ensureStatusLabels();
     connectVimMode(textArea);
+    if (m_editorIntelligence)
+      m_editorIntelligence->setEditor(textArea);
 
     if (m_completionEngine) {
       textArea->setCompletionEngine(m_completionEngine);
