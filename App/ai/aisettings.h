@@ -51,6 +51,10 @@ struct AiSettings {
   int agentMaxSteps = 25;
   int agentMaxMinutes = 15;
   int agentMaxTestRuns = 3;
+  // Which questions about the agent's steps are answered with yes on the
+  // user's behalf. Everything, unless they ask to be asked.
+  enum class AutoApprove { Nothing, Edits, EditsAndCommands };
+  AutoApprove autoApprove = AutoApprove::EditsAndCommands;
   QMap<QString, Permission> toolPermissions;
 
   bool extensionsEnabled = false;

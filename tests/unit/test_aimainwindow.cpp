@@ -14,6 +14,7 @@
 #include "ui/ai/aisetupdialogs.h"
 #include "ui/dialogs/themedmessagebox.h"
 #include "ui/mainwindow.h"
+#include "ui/widgets/hacker/hackerstyle.h"
 
 #include <QCheckBox>
 #include <QClipboard>
@@ -35,6 +36,7 @@ class TestMainWindow : public QObject {
   Q_OBJECT
 
 private slots:
+  void initTestCase() { QApplication::setStyle(new HackerStyle); }
   void init();
   void cleanup();
 
@@ -53,6 +55,9 @@ private slots:
   void testInlineEditRefusesStaleText();
   void testInlineEditRefusesSecretFiles();
   void testChatNeverWrites();
+  void testChatFindsFilesItself();
+  void testModeListShowsWholeNames();
+  void testLeftAlone();
   void testSqlDraftDoesNotRun();
   void testReviewCanLeaveFilesOut();
   void testProjectSwitchClosesChat();
@@ -60,6 +65,7 @@ private slots:
   void testSettingsPage();
   void testAutoApproveInPanel();
   void testSwitchModel();
+  void testTokenTotals();
   void testSuggestionInEditor();
   void testDebugPreview();
   void testClosingWhileAnswering();
@@ -91,6 +97,8 @@ private:
   }
   void useServer(const QString &model = "m") {
     AiSettings settings;
+    // Most tests here are about what the user is asked.
+    settings.autoApprove = AiSettings::AutoApprove::Nothing;
     AiConnection connection;
     connection.id = "c";
     connection.name = "Local";
@@ -196,6 +204,7 @@ void TestMainWindow::testWholeWorkflow() {
   setup.findChild<QPushButton *>("aiSetupSave")->click();
   QVERIFY(AiService::instance().isReady(AiTask::Agent));
   m_window->showAiPanel();
+  panel()->setAutoApprove(AiToolHost::AutoApprove::Nothing);
 
   // A scoped question.
   QTextCursor cursor = editor()->textCursor();
@@ -515,8 +524,14 @@ void TestMainWindow::testChatNeverWrites() {
        "```txt\ntwo\n```"})};
   say("Change it");
   QTRY_VERIFY(idle() && chats() == 1);
-  // Chat mode does not even offer tools.
-  QVERIFY(!m_server->requestsTo("/api/chat").last().json().contains("tools"));
+  // Nothing that could change something is offered.
+  QStringList offered;
+  for (const QJsonValue &tool :
+       m_server->requestsTo("/api/chat").last().json()["tools"].toArray())
+    offered << tool["function"]["name"].toString();
+  offered.sort();
+  QCOMPARE(offered, QStringList({"get_diagnostics", "get_symbols", "list_files",
+                                 "read_file", "search_project"}));
   QCOMPARE(read("a.txt"), QByteArray("one\n"));
   QCOMPARE(documentText(editor()->document()), QString("one\n"));
   auto *transcript = part<QTextBrowser>("aiTranscript");
@@ -526,6 +541,83 @@ void TestMainWindow::testChatNeverWrites() {
   emit transcript->anchorClicked(QUrl("lightpad:apply?entry=1&block=0"));
   QVERIFY(m_window->findChild<AiEditDialog *>());
   QCOMPARE(documentText(editor()->document()), QString("one\n"));
+}
+
+// Without a file being added by hand.
+void TestMainWindow::testChatFindsFilesItself() {
+  useServer();
+  write("src/deep/needle.txt", "the answer is 42\n");
+  m_window->openFileAndAddToNewTab(write("a.txt", "one\ntwo\n"));
+  editor()->moveCursor(QTextCursor::End);
+  m_window->showAiPanel();
+  m_script = {
+      FakeAiServer::ollama(
+          {}, {FakeAiServer::call("search_project", {{"query", "answer"}})}),
+      propose({edit("a.txt", "one", "1")}), // Not possible here.
+      FakeAiServer::ollama({"It is 42."})};
+  say("What is the answer?");
+  QTRY_VERIFY(idle() && chats() == 3);
+  // It is told what is open, and gets what it looked for.
+  const auto requests = m_server->requestsTo("/api/chat");
+  QVERIFY(requests.first().body.contains("a.txt"));
+  QVERIFY(!requests.first().body.contains("two"));
+  QVERIFY(requests[1].body.contains("the answer is 42"));
+  QVERIFY(!part<QFrame>("aiApproval")->isVisible());
+  QCOMPARE(read("a.txt"), QByteArray("one\ntwo\n"));
+  QVERIFY(
+      part<QTextBrowser>("aiTranscript")->toPlainText().contains("It is 42."));
+
+  // A server elsewhere only gets what the user adds.
+  AiSettings settings = AiService::instance().settings();
+  settings.connections[0].url = "http://192.0.2.1:9";
+  AiService::instance().setSettings(settings);
+  QTRY_COMPARE(part<QToolButton>("aiPreviewContext")->text(),
+               QString("Nothing added"));
+}
+
+void TestMainWindow::testModeListShowsWholeNames() {
+  m_window->showAiPanel();
+  auto *mode = part<QComboBox>("aiMode");
+  mode->showPopup();
+  QTRY_VERIFY(mode->view()->isVisible());
+  QVERIFY2(mode->view()->viewport()->width() >=
+               mode->view()->sizeHintForColumn(0),
+           qPrintable(QString("%1 of %2")
+                          .arg(mode->view()->viewport()->width())
+                          .arg(mode->view()->sizeHintForColumn(0))));
+  mode->hidePopup();
+}
+
+// Nothing may go on by itself when nobody does anything: a layout that
+// answers its own changes takes all memory in the end.
+void TestMainWindow::testLeftAlone() {
+  useServer();
+  m_window->openFileAndAddToNewTab(write("a.cpp", "int a;\n"));
+  m_window->showAiPanel();
+  part<QPlainTextEdit>("aiInput")->setPlainText("One line\nand another");
+  m_script = {FakeAiServer::ollama({"```cpp\nint b;\n```\n\n| a | b |\n"
+                                    "|---|---|\n| 1 | 2 |\n"})};
+  part<QPushButton>("aiSend")->click();
+  QTRY_VERIFY(idle() && chats() == 1);
+  class Counter : public QObject {
+  public:
+    int layouts = 0;
+    bool eventFilter(QObject *, QEvent *event) override {
+      layouts += event->type() == QEvent::LayoutRequest ||
+                 event->type() == QEvent::Resize;
+      return false;
+    }
+  } counter;
+  for (const int width : {360, 700}) {
+    m_window->resizeDocks({m_window->aiDock}, {width}, Qt::Horizontal);
+    QTest::qWait(400);
+    counter.layouts = 0;
+    qApp->installEventFilter(&counter);
+    QTest::qWait(400);
+    qApp->removeEventFilter(&counter);
+    QVERIFY2(counter.layouts < 20,
+             qPrintable(QString::number(counter.layouts)));
+  }
 }
 
 void TestMainWindow::testSqlDraftDoesNotRun() {
@@ -550,16 +642,19 @@ void TestMainWindow::testAutoApproveInPanel() {
   QVERIFY(!button->isVisible()); // Chat cannot change anything.
   part<QComboBox>("aiMode")->setCurrentIndex(1);
   QVERIFY(button->isVisible());
-  QCOMPARE(button->text(), QString("Asks first"));
 
-  const auto actions = button->menu()->actions();
-  QCOMPARE(actions.size(), 3);
-  actions[1]->trigger();
-  QCOMPARE(button->text(), QString("Auto: edits"));
-  m_script = {propose({edit("a.txt", "one", "ONE")}),
-              FakeAiServer::ollama({"ok"})};
+  // Everything is applied unless the user wants to be asked.
+  AiSettings settings = AiService::instance().settings();
+  settings.autoApprove = AiSettings().autoApprove;
+  AiService::instance().setSettings(settings);
+  QCOMPARE(button->text(), QString("Auto: all"));
+  m_script = {
+      propose({edit("a.txt", "one", "ONE")}),
+      FakeAiServer::ollama(
+          {}, {FakeAiServer::call("run_command", {{"command", "echo ran"}})}),
+      FakeAiServer::ollama({"ok"})};
   say("Go");
-  QTRY_VERIFY(idle() && chats() == 2);
+  QTRY_VERIFY(idle() && chats() == 3);
   QVERIFY(!part<QFrame>("aiApproval")->isVisible());
   QCOMPARE(documentText(editor()->document()), QString("ONE\ntwo\n"));
   // Shown afterwards instead, with a way back.
@@ -567,34 +662,20 @@ void TestMainWindow::testAutoApproveInPanel() {
   QVERIFY2(shown.contains("-one") && shown.contains("+ONE"), qPrintable(shown));
   QVERIFY(shown.contains("Revert this change"));
 
-  // Commands need a yes, and "no" is the default.
-  const auto answer = [this](const QString &which) {
-    QTimer::singleShot(100, this, [which]() {
-      QWidget *box = QApplication::activeModalWidget();
-      QVERIFY(qobject_cast<ThemedMessageBox *>(box));
-      for (QPushButton *choice : box->findChildren<QPushButton *>()) {
-        if (choice->text().remove('&') == which)
-          return choice->click();
-      }
-      QFAIL("no such button");
-    });
-  };
-  answer("No");
+  // Another choice is kept, also for the next project and the next start.
+  const auto actions = button->menu()->actions();
+  QCOMPARE(actions.size(), 3);
+  actions[1]->trigger();
+  QCOMPARE(button->text(), QString("Auto: edits"));
   actions[2]->trigger();
-  QCOMPARE(panel()->tools().autoApprove(), Auto::Edits);
-  answer("Yes");
-  actions[2]->trigger();
-  QCOMPARE(panel()->tools().autoApprove(), Auto::EditsAndCommands);
-  QCOMPARE(button->text(), QString("Auto: all"));
-
-  // It was allowed for this project only, and is not a setting.
-  QVERIFY(!QJsonDocument(AiService::instance().settings().toJson())
-               .toJson()
-               .toLower()
-               .contains("auto"));
+  QCOMPARE(button->text(), QString("Asks first"));
+  QCOMPARE(panel()->tools().autoApprove(), Auto::Nothing);
   QDir().mkpath(m_dir->path() + "/elsewhere");
   m_window->setProjectRootPath(m_dir->path() + "/elsewhere");
   QCOMPARE(panel()->tools().autoApprove(), Auto::Nothing);
+  QCOMPARE(AiSettings::fromJson(AiService::instance().settings().toJson())
+               .autoApprove,
+           Auto::Nothing);
 }
 
 void TestMainWindow::testSwitchModel() {
@@ -639,6 +720,41 @@ void TestMainWindow::testSwitchModel() {
   menu->close();
   QCOMPARE(model(AiTask::Chat), QString("other"));
   QCOMPARE(model(AiTask::Agent), QString("m"));
+}
+
+void TestMainWindow::testTokenTotals() {
+  useServer();
+  m_window->showAiPanel();
+  auto *label = part<QLabel>("aiUsage");
+  QVERIFY(!label->isVisible());
+  // The scripted server reports 12 tokens in and 5 out for each answer.
+  say("One");
+  QTRY_VERIFY(idle() && chats() == 1);
+  QTRY_COMPARE(label->text(), QString("12 in · 5 out"));
+  QVERIFY(label->isVisible());
+  QVERIFY(!label->toolTip().contains("m on Local"));
+
+  AiSettings settings = AiService::instance().settings();
+  settings.tasks[AiTask::Chat].model = "other";
+  AiService::instance().setSettings(settings);
+  say("Two");
+  QTRY_VERIFY(idle() && chats() == 2);
+  QTRY_COMPARE(label->text(), QString("24 in · 10 out"));
+  // Each model by itself.
+  QVERIFY2(label->toolTip().contains("other on Local: 12 in, 5 out"),
+           qPrintable(label->toolTip()));
+
+  // Kept with the chat, and gone with a new one.
+  QList<AiEntry> saved;
+  for (const AiEntry &entry : panel()->conversation().entries())
+    saved << AiEntry::fromJson(entry.toJson());
+  part<QToolButton>("aiNewChat")->click();
+  QVERIFY(!label->isVisible());
+  panel()->conversation().restore(saved);
+  saved[1].usage.promptTokens = 123456;
+  panel()->conversation().restore(saved);
+  AiService::instance().setSettings(settings); // Refreshes the panel.
+  QCOMPARE(label->text(), QString("123k in · 10 out"));
 }
 
 void TestMainWindow::testReviewCanLeaveFilesOut() {

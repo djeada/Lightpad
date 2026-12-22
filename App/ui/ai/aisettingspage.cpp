@@ -536,21 +536,30 @@ void AiSettingsPage::updateExtensions() {
                                    : tool.source));
       auto *combo = new QComboBox(m_permissions);
       using Permission = AiSettings::Permission;
-      if (AiToolHost::defaultPermission(tool) == Permission::Allow)
+      constexpr int kAutomatic = -1; // Follows the choice in the panel.
+      const bool automatic = m_tools->canApprove(tool);
+      if (automatic)
+        combo->addItem(tr("As in the panel"), kAutomatic);
+      else if (AiToolHost::defaultPermission(tool) == Permission::Allow)
         combo->addItem(tr("Allow"), int(Permission::Allow));
       combo->addItem(tr("Ask"), int(Permission::Ask));
       combo->addItem(tr("Off"), int(Permission::Deny));
-      const Permission now = m_tools->permission(tool);
-      combo->setCurrentIndex(combo->findData(int(now)));
+      const bool chosen =
+          m_service.settings().toolPermissions.contains(tool.name);
+      combo->setCurrentIndex(combo->findData(
+          automatic && !chosen ? kAutomatic : int(m_tools->permission(tool))));
       connect(combo, &QComboBox::activated, this,
               [this, combo, tool = tool.name]() {
-                const auto choice = Permission(combo->currentData().toInt());
+                const int choice = combo->currentData().toInt();
                 // The table is rebuilt; let the combo box finish first.
                 QMetaObject::invokeMethod(
                     this,
                     [this, tool, choice]() {
                       apply([&](AiSettings &settings) {
-                        settings.toolPermissions[tool] = choice;
+                        if (choice == kAutomatic)
+                          settings.toolPermissions.remove(tool);
+                        else
+                          settings.toolPermissions[tool] = Permission(choice);
                       });
                     },
                     Qt::QueuedConnection);

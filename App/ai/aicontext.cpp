@@ -27,6 +27,8 @@ QString kindId(Item::Kind kind) {
     return QStringLiteral("symbols");
   case Item::Kind::Search:
     return QStringLiteral("search");
+  case Item::Kind::Position:
+    return QStringLiteral("open");
   case Item::Kind::Text:
     break;
   }
@@ -70,8 +72,9 @@ QJsonObject AiContextItem::toReference() const {
 AiContextItem AiContextItem::fromReference(const QJsonObject &object) {
   AiContextItem item;
   const QString kind = object["kind"].toString();
-  for (Kind candidate : {Kind::Selection, Kind::File, Kind::Diagnostics,
-                         Kind::Symbols, Kind::Search, Kind::Text}) {
+  for (Kind candidate :
+       {Kind::Selection, Kind::File, Kind::Diagnostics, Kind::Symbols,
+        Kind::Search, Kind::Text, Kind::Position}) {
     if (kindId(candidate) == kind)
       item.kind = candidate;
   }
@@ -275,6 +278,19 @@ void AiContextBuilder::addSymbols(const QString &path) {
   if (text.isEmpty())
     return omit(item, tr("No symbols were found."));
   add(item, text);
+}
+
+void AiContextBuilder::addPosition(const QString &path, int line) {
+  const auto target = m_policy.resolve(path, AiPathPolicy::Access::Read);
+  // Not even the name of a file that may not be read.
+  if (!target.ok())
+    return;
+  AiContextItem item;
+  item.kind = AiContextItem::Kind::Position;
+  item.title = tr("Open in the editor");
+  add(item, QStringLiteral("The user has %1 open, with the cursor in line %2.")
+                .arg(target.relative)
+                .arg(line));
 }
 
 void AiContextBuilder::addText(const QString &title, const QString &text,

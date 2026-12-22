@@ -8,7 +8,15 @@
 
 // One source that may go into a prompt, or the reason it does not.
 struct AiContextItem {
-  enum class Kind { Selection, File, Diagnostics, Symbols, Search, Text };
+  enum class Kind {
+    Selection,
+    File,
+    Diagnostics,
+    Symbols,
+    Search,
+    Text,
+    Position // Which file is open, without its content.
+  };
   Kind kind = Kind::File;
   QString title;
   QString path; // Absolute; empty when the item is not about one file.
@@ -59,6 +67,8 @@ public:
                     int startLine, int endLine);
   void addDiagnostics(const QString &path);
   void addSymbols(const QString &path);
+  // Tells the model where the user is, so that "this" means something.
+  void addPosition(const QString &path, int line);
   void addText(const QString &title, const QString &text,
                AiContextItem::Kind kind = AiContextItem::Kind::Text);
 

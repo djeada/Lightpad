@@ -379,6 +379,12 @@ void MainWindow::ensureAiPanel() {
         editor->document()->findBlock(qMax(start, end - 1)).blockNumber() + 1;
     return selection;
   };
+  hooks.position = [this]() -> QPair<QString, int> {
+    TextArea *editor = getCurrentTextArea();
+    if (!editor || editor->isFilePreview())
+      return {};
+    return {editor->resolveFilePath(), editor->textCursor().blockNumber() + 1};
+  };
   hooks.databases = &DatabaseManager::instance();
   aiPanel = new AiPanel(AiService::instance(), *m_aiWorkspace, hooks, this);
   connect(aiPanel, &AiPanel::openLocationRequested, this,

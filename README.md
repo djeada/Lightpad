@@ -40,7 +40,7 @@ Conditional breakpoints, values next to the code, call stack, watches and a cons
 <td width="50%" valign="top">
 
 **AI agent**<br>
-Reads files, proposes edits and runs tests. Every change waits for your approval.
+Finds the code, changes it and runs the tests. Review every step first, or let it work.
 
 <a href="docs/images/ai-agent.png"><img src="docs/images/ai-agent.png" alt="The agent proposing an edit as a diff with Refuse and Apply buttons"></a>
 

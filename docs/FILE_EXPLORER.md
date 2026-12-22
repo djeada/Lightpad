@@ -63,6 +63,9 @@ rename, duplication, destination-based move/copy, deletion, run/debug and path
 utilities. Shift-click or Ctrl-click to select multiple entries. Selecting both
 a folder and its descendants operates on that folder once.
 
+**Open in Browser** shows a file in your web browser, even if its type normally
+opens in another program.
+
 Copies and moves never replace an existing destination. A numbered suffix is
 added instead, including when the existing entry is a dangling symbolic link.
 Partial cut-and-paste failures retain failed sources on the clipboard for retry.

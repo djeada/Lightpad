@@ -5,9 +5,12 @@
 #include "../../ai/aichathistory.h"
 #include "../../ai/aiconversation.h"
 #include "../../ai/aiextensions.h"
+#include "../../ai/aimarkdown.h"
 #include "../../settings/theme.h"
 
 #include <QHash>
+#include <QPair>
+#include <QSet>
 #include <QWidget>
 
 class DatabaseManager;
@@ -18,9 +21,9 @@ class QLabel;
 class QMenu;
 class QPlainTextEdit;
 class QPushButton;
-class QTextBrowser;
 class QToolButton;
 class AiDiffView;
+class AiTranscript;
 
 // Chat and agent, in a dock. Owns the tools and everything they reach; the
 // main window provides the editors through the workspace and the hooks.
@@ -35,6 +38,8 @@ public:
   };
   struct Hooks {
     std::function<Selection()> selection; // Of the current editor.
+    // Its file and the line of the cursor.
+    std::function<QPair<QString, int>()> position;
     // Database access is optional.
     DatabaseManager *databases = nullptr;
   };
@@ -76,6 +81,7 @@ public:
   QString codeBlock(int entry, int block) const;
   // Opens the list of models that can be used for the current mode.
   void chooseModel();
+  // Saved in the settings.
   void setAutoApprove(AiToolHost::AutoApprove what);
 
 signals:
@@ -108,6 +114,13 @@ private:
   void attach(const Attachment &attachment);
   void updateAttachments();
   void updateState();
+  void updateUsage(); // The tokens of the whole chat.
+  void fitInput();
+  static void setFlag(QWidget *widget, const char *name, bool on);
+  bool isLocal() const; // The server of the current mode.
+  // Whether the model can look things up by itself.
+  bool readsProject() const;
+  QStringList suggestions() const;
   void updateCounts();
   void showApproval(const AiApproval &approval);
   void hideApproval();
@@ -124,6 +137,8 @@ private:
   void search();
   void setPlan(const QJsonArray &steps);
 
+  static QColor quietColor();
+  AiMarkdown::Style textStyle() const;
   QString entryHtml(int index) const;
   void appendEntry(int index);
   void redrawLast();
@@ -145,8 +160,11 @@ private:
   AiApproval m_approval;
   // Edits nobody looked at before, by checkpoint, to show them afterwards.
   QHash<QString, QString> m_unseenDiffs;
+  QSet<int> m_expanded; // Steps whose whole output is shown.
+  mutable QHash<QString, QString> m_highlighted; // Code, already coloured.
   Theme m_theme;
   QFont m_font;
+  int m_textSize = 13;
 
   QComboBox *m_modeCombo;
   QToolButton *m_modelButton;
@@ -154,12 +172,13 @@ private:
   QToolButton *m_historyButton;
   QToolButton *m_newButton;
   QToolButton *m_moreButton;
+  QLabel *m_titleLabel;
   QFrame *m_banner;
   QLabel *m_bannerText;
   QPushButton *m_bannerButton;
   QLabel *m_notice;
   QLabel *m_plan;
-  QTextBrowser *m_transcript;
+  AiTranscript *m_transcript;
   QFrame *m_approvalCard;
   QLabel *m_approvalTitle;
   QLabel *m_approvalWarning;
@@ -168,18 +187,19 @@ private:
   QPushButton *m_reviewButton;
   QPushButton *m_approveButton;
   QPushButton *m_refuseButton;
+  QFrame *m_composer;
   QWidget *m_chips;
   QHBoxLayout *m_chipLayout;
   QToolButton *m_addButton;
   QToolButton *m_previewButton;
   QPlainTextEdit *m_input = nullptr;
   QLabel *m_stateLabel;
+  QLabel *m_usageLabel;
   QToolButton *m_regenerateButton;
   QToolButton *m_pauseButton;
   QPushButton *m_sendButton;
   QTimer *m_redraw;
   QTimer *m_count;
-  int m_lastStart = 0; // Where the last entry begins in the transcript.
 };
 
 #endif

@@ -9,6 +9,7 @@
 #include "../uistylehelper.h"
 #include "aidialogs.h"
 #include "aidiffview.h"
+#include "aitranscript.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -21,48 +22,80 @@
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLocale>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QStyle>
-#include <QTextBrowser>
 #include <QTimer>
 #include <QToolButton>
 #include <QUrlQuery>
 #include <QVBoxLayout>
+#include <QtMath>
+#include <algorithm>
 
 namespace {
 
-// Answers must not make the transcript load anything.
-class Transcript : public QTextBrowser {
-public:
-  using QTextBrowser::QTextBrowser;
-
-protected:
-  QVariant loadResource(int, const QUrl &) override { return {}; }
-  // Keeps the end in view when a card below takes up space.
-  void resizeEvent(QResizeEvent *event) override {
-    QScrollBar *bar = verticalScrollBar();
-    const bool follow = bar->value() >= bar->maximum() - 30;
-    QTextBrowser::resizeEvent(event);
-    if (follow)
-      bar->setValue(bar->maximum());
-  }
+// What a step does and to what, in a few words. The full call is in the
+// activity list.
+struct Step {
+  QString action;
+  QString object;
+  QString path; // If the object is a file of the project.
+  int line = 0;
 };
 
-// The arguments of a tool call in a few words. The full call is in the
-// activity list.
-QString callSummary(const AiEntry &entry) {
+Step describeStep(const AiEntry &entry) {
+  const QString &tool = entry.tool;
   const QJsonDocument document = QJsonDocument::fromJson(entry.detail.toUtf8());
-  // Long calls are cut, which leaves no valid JSON.
-  if (!document.isObject())
-    return entry.detail.startsWith('{') ? QString() : entry.detail;
   const QJsonObject arguments = document.object();
-  if (entry.tool == QLatin1String("update_plan"))
-    return {};
-  if (entry.tool == QLatin1String("propose_edit"))
-    return arguments["summary"].toString();
+  const auto text = [&arguments](const char *key) {
+    return arguments[QLatin1String(key)].toString().simplified();
+  };
+  const auto file = [&](const QString &action) {
+    Step step{action, text("path"), text("path")};
+    step.line = arguments["start_line"].toInt();
+    if (step.line > 0 && arguments["end_line"].toInt() > 0)
+      step.object += QStringLiteral(":%1-%2").arg(step.line).arg(
+          arguments["end_line"].toInt());
+    return step;
+  };
+  const QString folder = text("folder");
+  if (tool == QLatin1String("read_file"))
+    return file(AiPanel::tr("Read"));
+  if (tool == QLatin1String("get_symbols"))
+    return file(AiPanel::tr("Outline of"));
+  if (tool == QLatin1String("get_diagnostics"))
+    return file(AiPanel::tr("Problems"));
+  if (tool == QLatin1String("list_files"))
+    return {AiPanel::tr("List files"), folder, {}};
+  if (tool == QLatin1String("search_project")) {
+    QStringList where{folder, text("files")};
+    where.removeAll(QString());
+    return {AiPanel::tr("Search"),
+            text("query") + (where.isEmpty()
+                                 ? QString()
+                                 : AiPanel::tr(" in %1").arg(
+                                       where.join(QLatin1String(", ")))),
+            {}};
+  }
+  if (tool == QLatin1String("propose_edit"))
+    return {AiPanel::tr("Edit"), text("summary"), {}};
+  if (tool == QLatin1String("run_command"))
+    return {AiPanel::tr("Run"), text("command"), {}};
+  if (tool == QLatin1String("update_plan"))
+    return {AiPanel::tr("Update the plan"), {}, {}};
+  // Tests, databases and extensions. Long calls are cut, which leaves no
+  // valid JSON.
+  Step step{tool == QLatin1String("run_tests") ? AiPanel::tr("Run tests")
+                                               : tool,
+            {},
+            {}};
+  if (!document.isObject()) {
+    step.object = entry.detail.startsWith('{') ? QString() : entry.detail;
+    return step;
+  }
   QStringList parts;
   for (const QJsonValue &value : arguments) {
     if (value.isString())
@@ -70,7 +103,24 @@ QString callSummary(const AiEntry &entry) {
     else if (value.isDouble() || value.isBool())
       parts << value.toVariant().toString();
   }
-  return parts.join(QLatin1String(", "));
+  step.object = parts.join(QLatin1String(", "));
+  return step;
+}
+
+QColor mixed(const QColor &a, const QColor &b, qreal share) {
+  return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * share,
+                          a.greenF() + (b.greenF() - a.greenF()) * share,
+                          a.blueF() + (b.blueF() - a.blueF()) * share);
+}
+
+// 950, 12.3k, 240k, 1.2M
+QString shortCount(qint64 count) {
+  if (count < 1000)
+    return QString::number(count);
+  const bool millions = count >= 999500;
+  const double value = count / (millions ? 1e6 : 1e3);
+  return QString::number(value, 'f', value < 99.95 ? 1 : 0) +
+         QLatin1Char(millions ? 'M' : 'k');
 }
 
 QString seconds(qint64 ms) {
@@ -129,13 +179,16 @@ AiPanel::AiPanel(AiService &service, AiWorkspace &workspace, Hooks hooks,
     else
       redrawAll();
   });
+  connect(m_chat, &AiConversation::entryRemoved, this, &AiPanel::redrawAll);
   connect(m_chat, &AiConversation::textStreamed, this, [this]() {
     if (!m_redraw->isActive())
       m_redraw->start();
   });
   connect(m_chat, &AiConversation::cleared, this, [this]() {
     setNotice({});
+    m_expanded.clear();
     redrawAll();
+    updateState();
   });
   connect(m_chat, &AiConversation::stateChanged, this, &AiPanel::updateState);
   connect(m_chat, &AiConversation::finished, this, [this]() {
@@ -146,6 +199,7 @@ AiPanel::AiPanel(AiService &service, AiWorkspace &workspace, Hooks hooks,
   const auto applySettings = [this]() {
     const AiSettings &settings = m_service.settings();
     m_host->setPermissions(settings.toolPermissions);
+    m_host->setAutoApprove(settings.autoApprove);
     m_toolServices->maxFileKb = settings.maxFileKb;
     m_extensions->apply(settings);
     updateState();
@@ -193,26 +247,15 @@ AiContextBuilder AiPanel::builder(const AiPathPolicy &policy) const {
 void AiPanel::buildUi() {
   setObjectName("aiPanel");
   auto *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(6, 4, 6, 6);
-  layout->setSpacing(5);
+  layout->setContentsMargins(8, 4, 8, 8);
+  layout->setSpacing(6);
 
   auto *top = new QHBoxLayout;
-  m_modeCombo = new QComboBox(this);
-  m_modeCombo->setObjectName("aiMode");
-  m_modeCombo->setAccessibleName(tr("Mode"));
-  m_modeCombo->addItem(tr("Chat"));
-  m_modeCombo->addItem(tr("Agent"));
-  m_modeCombo->setItemData(
-      0, tr("Answers questions. Cannot change or run anything."),
-      Qt::ToolTipRole);
-  m_modeCombo->setItemData(1,
-                           tr("Works on the project with tools. Asks before it "
-                              "changes a file or runs something."),
-                           Qt::ToolTipRole);
-  m_modelButton = toolButton(QString(), "aiModelButton", this);
-  m_modelButton->setPopupMode(QToolButton::InstantPopup);
-  m_modelButton->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-  m_modelButton->installEventFilter(this);
+  top->setSpacing(2);
+  m_titleLabel = new QLabel(this);
+  m_titleLabel->setObjectName("aiTitle");
+  m_titleLabel->setTextFormat(Qt::PlainText);
+  m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   m_newButton = toolButton(tr("New"), "aiNewChat", this);
   m_newButton->setToolTip(tr("Start a new chat"));
   m_historyButton = toolButton(tr("History"), "aiHistory", this);
@@ -220,8 +263,7 @@ void AiPanel::buildUi() {
   m_moreButton = toolButton(QStringLiteral("⋯"), "aiMore", this);
   m_moreButton->setAccessibleName(tr("More"));
   m_moreButton->setPopupMode(QToolButton::InstantPopup);
-  top->addWidget(m_modeCombo);
-  top->addWidget(m_modelButton, 1);
+  top->addWidget(m_titleLabel, 1);
   top->addWidget(m_newButton);
   top->addWidget(m_historyButton);
   top->addWidget(m_moreButton);
@@ -254,11 +296,9 @@ void AiPanel::buildUi() {
   m_plan->hide();
   layout->addWidget(m_plan);
 
-  m_transcript = new Transcript(this);
+  m_transcript = new AiTranscript(this);
   m_transcript->setObjectName("aiTranscript");
   m_transcript->setAccessibleName(tr("Conversation"));
-  m_transcript->setOpenLinks(false);
-  m_transcript->setFrameShape(QFrame::NoFrame);
   connect(m_transcript, &QTextBrowser::anchorClicked, this, &AiPanel::openLink);
   layout->addWidget(m_transcript, 1);
 
@@ -322,46 +362,81 @@ void AiPanel::buildUi() {
     m_host->approve(approval.id, {}, approval.elevated);
   });
 
-  m_chips = new QWidget(this);
-  m_chipLayout = new QHBoxLayout(m_chips);
-  m_chipLayout->setContentsMargins(0, 0, 0, 0);
-  m_chipLayout->setSpacing(4);
-  layout->addWidget(m_chips);
-
-  m_input = new QPlainTextEdit(this);
-  m_input->setObjectName("aiInput");
-  m_input->setAccessibleName(tr("Message"));
-  m_input->setPlaceholderText(
-      tr("Ask a question. Use @path or @path:10-20 to add a file."));
-  m_input->setTabChangesFocus(true);
-  m_input->setFixedHeight(84);
-  m_input->installEventFilter(this);
-  layout->addWidget(m_input);
-
-  auto *bottom = new QHBoxLayout;
-  m_addButton = toolButton(tr("Add"), "aiAddContext", this);
-  m_addButton->setToolTip(tr("Add context to the message"));
-  m_addButton->setPopupMode(QToolButton::InstantPopup);
-  m_previewButton = toolButton(QString(), "aiPreviewContext", this);
-  m_previewButton->setToolTip(tr("Show exactly what is sent"));
-  m_autoButton = toolButton(QString(), "aiAutoApprove", this);
-  m_autoButton->setPopupMode(QToolButton::InstantPopup);
+  // What is going on, and what goes along with the message.
+  auto *status = new QHBoxLayout;
+  status->setSpacing(2);
   m_stateLabel = new QLabel(this);
   m_stateLabel->setObjectName("aiState");
   m_stateLabel->setTextFormat(Qt::PlainText);
   m_stateLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
   m_regenerateButton = toolButton(tr("Ask Again"), "aiRegenerate", this);
-  m_pauseButton = toolButton(tr("Pause"), "aiPause", this);
-  m_sendButton = new QPushButton(tr("Send"), this);
+  m_previewButton = toolButton(QString(), "aiPreviewContext", this);
+  m_usageLabel = new QLabel(this);
+  m_usageLabel->setObjectName("aiUsage");
+  m_usageLabel->setTextFormat(Qt::PlainText);
+  status->addWidget(m_stateLabel, 1);
+  status->addWidget(m_usageLabel);
+  status->addWidget(m_regenerateButton);
+  status->addWidget(m_previewButton);
+  layout->addLayout(status);
+
+  // The message and everything that decides what happens with it.
+  m_composer = new QFrame(this);
+  m_composer->setObjectName("aiComposer");
+  auto *composer = new QVBoxLayout(m_composer);
+  composer->setContentsMargins(8, 6, 8, 6);
+  composer->setSpacing(4);
+  m_chips = new QWidget(m_composer);
+  m_chips->setObjectName("aiChips");
+  m_chipLayout = new QHBoxLayout(m_chips);
+  m_chipLayout->setContentsMargins(0, 0, 0, 0);
+  m_chipLayout->setSpacing(4);
+  composer->addWidget(m_chips);
+  m_input = new QPlainTextEdit(m_composer);
+  m_input->setObjectName("aiInput");
+  m_input->setAccessibleName(tr("Message"));
+  m_input->setFrameShape(QFrame::NoFrame);
+  m_input->setTabChangesFocus(true);
+  m_input->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+  m_input->installEventFilter(this);
+  composer->addWidget(m_input);
+
+  auto *bottom = new QHBoxLayout;
+  bottom->setSpacing(2);
+  m_addButton = toolButton(QStringLiteral("+"), "aiAddContext", m_composer);
+  m_addButton->setAccessibleName(tr("Add"));
+  m_addButton->setToolTip(
+      tr("Add a file, the selection or problems to the message"));
+  m_addButton->setPopupMode(QToolButton::InstantPopup);
+  m_modeCombo = new QComboBox(m_composer);
+  m_modeCombo->setObjectName("aiMode");
+  m_modeCombo->setAccessibleName(tr("Mode"));
+  m_modeCombo->addItem(tr("Chat"));
+  m_modeCombo->addItem(tr("Agent"));
+  m_modeCombo->setItemData(
+      0, tr("Answers questions. Cannot change or run anything."),
+      Qt::ToolTipRole);
+  m_modeCombo->setItemData(
+      1, tr("Works on the project: changes files and runs commands."),
+      Qt::ToolTipRole);
+  m_autoButton = toolButton(QString(), "aiAutoApprove", m_composer);
+  m_autoButton->setPopupMode(QToolButton::InstantPopup);
+  m_modelButton = toolButton(QString(), "aiModelButton", m_composer);
+  m_modelButton->setPopupMode(QToolButton::InstantPopup);
+  m_modelButton->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  m_modelButton->installEventFilter(this);
+  m_pauseButton = toolButton(tr("Pause"), "aiPause", m_composer);
+  m_sendButton = new QPushButton(tr("Send"), m_composer);
   m_sendButton->setObjectName("aiSend");
   bottom->addWidget(m_addButton);
-  bottom->addWidget(m_previewButton);
+  bottom->addWidget(m_modeCombo);
+  bottom->addWidget(m_modelButton, 100);
   bottom->addWidget(m_autoButton);
-  bottom->addWidget(m_stateLabel, 1);
-  bottom->addWidget(m_regenerateButton);
+  bottom->addStretch(1);
   bottom->addWidget(m_pauseButton);
   bottom->addWidget(m_sendButton);
-  layout->addLayout(bottom);
+  composer->addLayout(bottom);
+  layout->addWidget(m_composer);
 
   m_redraw = new QTimer(this);
   m_redraw->setSingleShot(true);
@@ -373,10 +448,15 @@ void AiPanel::buildUi() {
   connect(m_count, &QTimer::timeout, this, &AiPanel::updateCounts);
   connect(m_input, &QPlainTextEdit::textChanged, this, [this]() {
     m_count->start();
+    fitInput();
     updateState();
   });
-  connect(m_modeCombo, &QComboBox::currentIndexChanged, this,
-          &AiPanel::updateState);
+  connect(m_modeCombo, &QComboBox::currentIndexChanged, this, [this]() {
+    updateState();
+    updateCounts();
+    if (m_chat->entries().isEmpty())
+      redrawAll();
+  });
   connect(m_newButton, &QToolButton::clicked, this, &AiPanel::newChat);
   connect(m_previewButton, &QToolButton::clicked, this,
           &AiPanel::previewContext);
@@ -504,38 +584,26 @@ void AiPanel::buildApprovalMenu() {
     QAction *action = menu->addAction(name);
     action->setCheckable(true);
     action->setToolTip(tip);
-    connect(action, &QAction::triggered, this, [this, what]() {
-      if (what == Auto::EditsAndCommands && m_host->autoApprove() != what &&
-          ThemedMessageBox::question(
-              this, tr("Approve Automatically"),
-              tr("The agent will change files and run commands without asking "
-                 "you. Commands are not confined to the project and may not "
-                 "be possible to undo, and a text the model reads may try to "
-                 "mislead it.\n\nUse this only in a project you could restore. "
-                 "It ends when you open another project or close Lightpad."),
-              ThemedMessageBox::Yes | ThemedMessageBox::No,
-              ThemedMessageBox::No) != ThemedMessageBox::Yes)
-        return;
-      setAutoApprove(what);
-    });
+    connect(action, &QAction::triggered, this,
+            [this, what]() { setAutoApprove(what); });
     connect(menu, &QMenu::aboutToShow, action, [this, action, what]() {
       action->setChecked(m_host->autoApprove() == what);
     });
   };
+  add(Auto::EditsAndCommands, tr("Apply Everything"),
+      tr("Changes files and runs tests and commands right away. Still asks "
+         "for database access and tools of extensions."));
+  add(Auto::Edits, tr("Apply Edits, Ask for Commands"),
+      tr("Changes files right away. Asks before it runs something."));
   add(Auto::Nothing, tr("Ask First"),
       tr("Shows every change and command before it happens."));
-  add(Auto::Edits, tr("Approve Edits"),
-      tr("Changes files right away. Each change can be reverted. Asks before "
-         "it runs something."));
-  add(Auto::EditsAndCommands, tr("Approve Edits and Commands…"),
-      tr("Also runs tests and commands right away. Still asks for database "
-         "access and tools of extensions."));
   m_autoButton->setMenu(menu);
 }
 
 void AiPanel::setAutoApprove(AiToolHost::AutoApprove what) {
-  m_host->setAutoApprove(what);
-  updateState();
+  AiSettings settings = m_service.settings();
+  settings.autoApprove = what;
+  m_service.setSettings(settings);
 }
 
 // --- Appearance ------------------------------------------------------------
@@ -549,155 +617,262 @@ void AiPanel::applyTheme(const Theme &theme) {
       QStringLiteral(
           "QWidget#aiPanel { background: %1; }"
           "QLabel { color: %2; background: transparent; }"
-          "QLabel#aiState { color: %3; }"
-          "QToolButton { color: %2; border: none; padding: 3px 7px;"
-          " border-radius: 4px; background: transparent; }"
+          "QLabel#aiState, QLabel#aiTitle, QLabel#aiUsage { color: %3; }"
+          "QToolButton { color: %2; border: none; padding: 4px 8px;"
+          " border-radius: 5px; background: transparent; }"
           "QToolButton:hover { background: %4; }"
           "QToolButton:disabled { color: %3; }"
-          "QToolButton#aiAutoApprove[automatic=\"true\"] { color: %8;"
-          " font-weight: bold; }"
+          "QToolButton#aiPreviewContext, QToolButton#aiRegenerate {"
+          " color: %3; }"
+          "QToolButton#aiAddContext { font-size: 17px; padding: 1px 8px; }"
+          "QToolButton#aiAutoApprove[asks=\"true\"] { color: %6; }"
+          "QToolButton#aiChip { background: %4; border: 1px solid %5; }"
           "QToolButton::menu-indicator { image: none; }"
-          "QTextBrowser#aiTranscript, QPlainTextEdit { background: %5;"
-          " color: %2; border: 1px solid %6; border-radius: 4px; }"
-          "QFrame#aiBanner, QFrame#aiApproval { border: 1px solid %7;"
-          " border-radius: 6px; background: %4; }")
+          "QToolButton#aiModelButton, QToolButton#aiAutoApprove {"
+          " padding-right: 20px; }"
+          "QToolButton#aiModelButton::menu-indicator,"
+          "QToolButton#aiAutoApprove::menu-indicator { %7"
+          " subcontrol-origin: padding; subcontrol-position: center right;"
+          " right: 7px; width: 9px; height: 6px; }")
           .arg(colors.surfaceBase.name(), colors.textPrimary.name(),
-               colors.textMuted.name(), colors.surfaceRaised.name(),
-               colors.editorBg.name(), colors.borderDefault.name(),
-               colors.accentPrimary.name(), colors.statusWarning.name()));
+               quietColor().name(), colors.surfaceRaised.name(),
+               colors.borderDefault.name(), colors.accentPrimary.name(),
+               UIStyleHelper::comboArrowImageRule(quietColor())) +
+      QStringLiteral(
+          "QTextBrowser#aiTranscript { background: transparent; color: %1;"
+          " border: none; font-size: %2px; }"
+          "QPlainTextEdit { background: %3; color: %1;"
+          " border: 1px solid %4; border-radius: 4px; }"
+          "QFrame#aiComposer { background: %3; border: 1px solid %4;"
+          " border-radius: 9px; }"
+          "QWidget#aiChips { background: transparent; }"
+          "QFrame#aiComposer[focused=\"true\"] { border-color: %5; }"
+          "QPlainTextEdit#aiInput { background: transparent; border: none;"
+          " font-family: \"%6\"; font-size: %2px; }"
+          "QFrame#aiComposer QComboBox { background: transparent;"
+          " border: none; padding: 3px 6px; min-height: 18px; }"
+          "QFrame#aiComposer QComboBox:hover { background: %7;"
+          " border-radius: 5px; }"
+          "QFrame#aiBanner, QFrame#aiApproval { border: 1px solid %5;"
+          " border-radius: 8px; background: %7; }")
+          .arg(colors.textPrimary.name())
+          .arg(m_textSize)
+          .arg(colors.inputBg.name(), colors.borderDefault.name(),
+               colors.accentPrimary.name(), font().family(),
+               colors.surfaceRaised.name()));
+  QPalette palette = m_input->palette();
+  palette.setColor(QPalette::PlaceholderText, quietColor());
+  m_input->setPalette(palette);
+  m_transcript->setCardBorder(colors.borderSubtle);
+  m_highlighted.clear();
   for (QPushButton *button : {m_bannerButton, m_reviewButton, m_refuseButton})
     button->setStyleSheet(UIStyleHelper::secondaryButtonStyle(theme));
   for (QPushButton *button : {m_approveButton, m_sendButton})
     button->setStyleSheet(UIStyleHelper::primaryButtonStyle(theme));
   m_approvalWarning->setStyleSheet(
       UIStyleHelper::toneLabelStyle(theme, UIStyleHelper::Tone::Warning));
+  fitInput();
   redrawAll();
 }
 
 void AiPanel::setContentFont(const QFont &font) {
   m_font = font;
+  // Follows the editor's size, but text takes less room than code.
+  const int size = qBound(13, qRound(QFontInfo(font).pixelSize() * 0.68), 20);
+  if (size != m_textSize) {
+    m_textSize = size;
+    applyTheme(m_theme);
+  }
   m_approvalDetail->setFont(font);
   m_approvalDiff->setFont(font);
   redrawAll();
 }
 
+// The muted colour of some themes is hard to read in small text.
+QColor AiPanel::quietColor() {
+  const ThemeColors &colors = ThemeEngine::instance().activeTheme().colors;
+  return mixed(colors.textMuted, colors.textPrimary, 0.35);
+}
+
+AiMarkdown::Style AiPanel::textStyle() const {
+  const ThemeColors &colors = ThemeEngine::instance().activeTheme().colors;
+  AiMarkdown::Style style;
+  style.codeBackground = mixed(colors.surfaceBase, colors.surfaceRaised, 0.8);
+  style.link = colors.accentPrimary;
+  style.muted = quietColor();
+  style.codeFont = m_font.family();
+  style.size = m_textSize;
+  style.highlight = [this](const QString &code, const QString &language) {
+    const QString key = language + '\n' + code;
+    const auto known = m_highlighted.constFind(key);
+    if (known != m_highlighted.constEnd())
+      return *known;
+    // A block that is being written makes a new text each time.
+    if (m_highlighted.size() > 200)
+      m_highlighted.clear();
+    return *m_highlighted.insert(
+        key, AiTranscript::highlight(code, language, m_theme));
+  };
+  return style;
+}
+
 QString AiPanel::entryHtml(int index) const {
   const AiEntry &entry = m_chat->entries()[index];
   const ThemeColors &colors = ThemeEngine::instance().activeTheme().colors;
-  AiMarkdown::Style style;
-  style.codeBackground = colors.surfaceRaised;
-  style.link = colors.accentPrimary;
-  style.muted = colors.textMuted;
-  style.codeFont = m_font.family();
+  const AiMarkdown::Style style = textStyle();
+  const int small = m_textSize - 2;
   const auto span = [](const QColor &color, const QString &html) {
     return QStringLiteral("<span style=\"color:%1\">%2</span>")
         .arg(color.name(), html);
   };
+  const auto muted = [&](const QString &html) {
+    return QStringLiteral("<span style=\"color:%1; font-size:%2px\">%3</span>")
+        .arg(quietColor().name())
+        .arg(small)
+        .arg(html);
+  };
   const auto link = [&](const QString &target, const QString &label) {
-    return QStringLiteral("<a href=\"%1\" style=\"color:%2\">%3</a>")
+    return QStringLiteral("<a href=\"%1\" style=\"color:%2; "
+                          "text-decoration:none\">%3</a>")
         .arg(target, colors.accentPrimary.name(), label.toHtmlEscaped());
+  };
+  const auto openLink = [&](const QString &path, int line,
+                            const QString &label) {
+    return link(QStringLiteral("lightpad:open?path=%1&line=%2")
+                    .arg(QString::fromLatin1(QUrl::toPercentEncoding(path)))
+                    .arg(qMax(1, line)),
+                label);
   };
   QString html;
   switch (entry.kind) {
   case AiEntry::Kind::User: {
-    html = QStringLiteral("<p><b>%1</b></p><p>%2</p>")
-               .arg(tr("You"), entry.text.toHtmlEscaped().replace(
-                                   '\n', QLatin1String("<br>")));
+    html = entry.text.toHtmlEscaped().replace('\n', QLatin1String("<br>"));
     QStringList sources;
     for (const AiContextItem &item : entry.references) {
-      if (!item.included)
+      if (!item.included || item.kind == AiContextItem::Kind::Position)
         continue;
       sources << (item.relative.isEmpty()
                       ? item.title.toHtmlEscaped()
-                      : link(QStringLiteral("lightpad:open?path=%1&line=%2")
-                                 .arg(QString::fromLatin1(
-                                     QUrl::toPercentEncoding(item.relative)))
-                                 .arg(qMax(1, item.startLine)),
-                             item.kind == AiContextItem::Kind::File
-                                 ? item.location()
-                                 : item.title));
+                      : openLink(item.relative, item.startLine,
+                                 item.kind == AiContextItem::Kind::File
+                                     ? item.location()
+                                     : item.title));
     }
     if (!sources.isEmpty())
-      html += QStringLiteral("<p><small>%1</small></p>")
-                  .arg(span(colors.textMuted,
-                            tr("With: %1").arg(sources.join(", "))));
+      html += QStringLiteral("<p style=\"margin:5px 0 0 0\">%1</p>")
+                  .arg(muted(tr("With: %1").arg(sources.join(", "))));
+    html =
+        QStringLiteral("<table width=\"100%\" cellpadding=\"9\" "
+                       "cellspacing=\"0\" bgcolor=\"%1\" "
+                       "style=\"margin-top:%2px; margin-bottom:10px\">"
+                       "<tr><td>%3</td></tr></table>")
+            .arg(mixed(colors.surfaceRaised, colors.accentPrimary, 0.12).name())
+            .arg(index == 0 ? 0 : 14)
+            .arg(html);
     break;
   }
   case AiEntry::Kind::Assistant: {
-    html = QStringLiteral("<p><b>%1</b> <small>%2</small></p>")
-               .arg(tr("Assistant"),
-                    span(colors.textMuted, entry.model.toHtmlEscaped()));
+    // The model is named once per answer, not at each of its steps.
+    bool first = true;
+    for (int i = index - 1; i >= 0 && first; --i) {
+      const AiEntry &before = m_chat->entries()[i];
+      if (before.kind == AiEntry::Kind::User)
+        break;
+      first = before.kind != AiEntry::Kind::Assistant ||
+              before.model != entry.model;
+    }
+    if (first)
+      html = QStringLiteral("<p style=\"margin:4px 0 7px 0; font-size:%1px\">"
+                            "<b>%2</b></p>")
+                 .arg(small)
+                 .arg(span(colors.accentPrimary, entry.model.toHtmlEscaped()));
     if (entry.text.isEmpty() && entry.status == AiEntry::Status::Running)
-      html += span(colors.textMuted, tr("Thinking…"));
+      html += QStringLiteral("<p style=\"margin:0\">%1</p>")
+                  .arg(muted(tr("Thinking…")));
     else
       html += AiMarkdown::toHtml(entry.text, style, index, true);
     if (entry.status == AiEntry::Status::Cancelled)
-      html += QStringLiteral("<p>%1</p>")
-                  .arg(span(colors.textMuted, tr("(stopped)")));
+      html += QStringLiteral("<p style=\"margin:0\">%1</p>")
+                  .arg(muted(tr("(stopped)")));
     break;
   }
   case AiEntry::Kind::Tool: {
-    const QColor color =
-        entry.status == AiEntry::Status::Ok        ? colors.statusSuccess
-        : entry.status == AiEntry::Status::Running ? colors.textMuted
-                                                   : colors.statusWarning;
-    static const char *states[] = {QT_TR_NOOP("running"), QT_TR_NOOP("done"),
-                                   QT_TR_NOOP("failed"), QT_TR_NOOP("refused"),
-                                   QT_TR_NOOP("stopped")};
-    QString state = tr(states[int(entry.status)]);
-    if (entry.elapsedMs > 0)
-      state += QStringLiteral(", ") + seconds(entry.elapsedMs);
+    using Status = AiEntry::Status;
+    const Step step = describeStep(entry);
+    const QString mark = entry.status == Status::Ok
+                             ? span(colors.statusSuccess, "✓")
+                         : entry.status == Status::Running
+                             ? span(quietColor(), "•")
+                             : span(colors.statusWarning,
+                                    entry.status == Status::Failed ? "✕" : "–");
+    QStringList notes;
+    if (entry.status == Status::Running)
+      notes << tr("running…");
+    else if (entry.status == Status::Failed)
+      notes << tr("failed");
+    else if (entry.status == Status::Refused)
+      notes << tr("refused");
+    else if (entry.status == Status::Cancelled)
+      notes << tr("stopped");
+    if (entry.elapsedMs >= 100)
+      notes << seconds(entry.elapsedMs);
+    const QString object = AiRedactor::redact(step.object).left(160);
     html =
-        QStringLiteral("<p><small>%1 <b>%2</b> %3</small></p>")
-            .arg(span(color, QStringLiteral("●")), entry.tool.toHtmlEscaped(),
-                 span(colors.textMuted, AiRedactor::redact(callSummary(entry))
-                                                .left(160)
-                                                .toHtmlEscaped() +
-                                            QStringLiteral(" — ") + state));
+        QStringLiteral("<p style=\"margin:0 0 4px 2px; font-size:%1px\">"
+                       "%2&nbsp; %3 %4%5</p>")
+            .arg(m_textSize - 1)
+            .arg(mark, span(quietColor(), step.action.toHtmlEscaped()),
+                 step.path.isEmpty() ? object.toHtmlEscaped()
+                                     : openLink(step.path, step.line, object),
+                 notes.isEmpty() ? QString()
+                                 : muted(QStringLiteral(" &nbsp;") +
+                                         notes.join(QStringLiteral(" · "))));
     // Results matter to the user when something went wrong or was tested.
-    if (!entry.text.isEmpty() && (entry.status == AiEntry::Status::Failed ||
-                                  entry.tool == QLatin1String("run_tests") ||
-                                  entry.tool == QLatin1String("run_command")))
-      html += AiMarkdown::toHtml(
-          entry.tool == QLatin1String("run_command")
-              ? QStringLiteral("~~~~~~\n%1\n~~~~~~").arg(entry.text.right(3000))
-              : entry.text.left(3000),
-          style, index, false);
+    const bool command = entry.tool == QLatin1String("run_command") ||
+                         entry.tool == QLatin1String("run_tests");
+    if (!entry.text.trimmed().isEmpty() &&
+        (entry.status == Status::Failed || command)) {
+      // The end tells what came of it.
+      constexpr int kShown = 12;
+      const QStringList lines = entry.text.trimmed().split('\n');
+      const bool cut = lines.size() > kShown + 3 && !m_expanded.contains(index);
+      html += AiMarkdown::box(
+          (cut ? lines.mid(lines.size() - kShown) : lines).join('\n'), style);
+      if (cut)
+        html +=
+            QStringLiteral("<p style=\"margin:0 0 8px 2px; "
+                           "font-size:%1px\">%2</p>")
+                .arg(small)
+                .arg(link(QStringLiteral("lightpad:expand?entry=%1").arg(index),
+                          tr("Show all %n lines", nullptr, int(lines.size()))));
+    }
     if (const QString diff = m_unseenDiffs.value(entry.checkpointId);
         !diff.isEmpty())
       html += AiMarkdown::diffToHtml(diff, style, colors.statusSuccess,
                                      colors.statusError);
     if (!entry.checkpointId.isEmpty())
-      html += QStringLiteral("<p><small>%1</small></p>")
+      html += QStringLiteral("<p style=\"margin:0 0 8px 2px; font-size:%1px\">"
+                             "%2</p>")
+                  .arg(small)
                   .arg(link(QStringLiteral("lightpad:revert?id=%1")
                                 .arg(entry.checkpointId),
                             tr("Revert this change")));
     break;
   }
   case AiEntry::Kind::Note:
-    html = QStringLiteral("<p>%1</p>")
-               .arg(span(entry.status == AiEntry::Status::Failed
-                             ? colors.statusError
-                             : colors.textMuted,
-                         entry.text.toHtmlEscaped()));
+    html = QStringLiteral("<p style=\"margin:4px 0 6px 0\">%1</p>")
+               .arg(entry.status == AiEntry::Status::Failed
+                        ? span(colors.statusError, entry.text.toHtmlEscaped())
+                        : muted(entry.text.toHtmlEscaped()));
     break;
   }
   return html;
 }
 
 void AiPanel::appendEntry(int index) {
-  QScrollBar *bar = m_transcript->verticalScrollBar();
-  const bool follow = bar->value() >= bar->maximum() - 30;
   if (index == 0)
-    m_transcript->clear();
-  QTextCursor cursor(m_transcript->document());
-  cursor.movePosition(QTextCursor::End);
-  if (index > 0)
-    cursor.insertBlock(QTextBlockFormat(), QTextCharFormat());
-  m_lastStart = cursor.position();
-  cursor.insertHtml(entryHtml(index));
-  if (follow)
-    bar->setValue(bar->maximum());
+    m_transcript->reset();
+  m_transcript->addEntry(entryHtml(index));
 }
 
 void AiPanel::redrawLast() {
@@ -705,37 +880,61 @@ void AiPanel::redrawLast() {
   if (last < 0)
     return;
   m_redraw->stop();
-  QScrollBar *bar = m_transcript->verticalScrollBar();
-  const bool follow = bar->value() >= bar->maximum() - 30;
-  const int before = bar->value();
-  QTextCursor cursor(m_transcript->document());
-  cursor.beginEditBlock();
-  cursor.setPosition(
-      qMin(m_lastStart, m_transcript->document()->characterCount() - 1));
-  cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
-  cursor.removeSelectedText();
-  cursor.setBlockFormat(QTextBlockFormat());
-  cursor.insertHtml(entryHtml(last));
-  cursor.endEditBlock();
-  bar->setValue(follow ? bar->maximum() : before);
+  m_transcript->replaceLast(entryHtml(last));
+}
+
+QStringList AiPanel::suggestions() const {
+  if (mode() == AiConversation::Mode::Agent)
+    return {tr("Run the tests and fix what fails"),
+            tr("Find and fix bugs in the open file"),
+            tr("Write tests for the open file")};
+  return {tr("What does this project do?"), tr("Explain the open file"),
+          tr("Are there bugs in the open file?")};
 }
 
 void AiPanel::redrawAll() {
   m_redraw->stop();
-  m_transcript->clear();
-  m_lastStart = 0;
   const int count = m_chat->entries().size();
-  if (count == 0) {
-    m_transcript->setHtml(
-        QStringLiteral("<p style=\"color:%1\">%2</p>")
-            .arg(ThemeEngine::instance().activeTheme().colors.textMuted.name(),
-                 tr("Ask about your code. Only what is listed below the "
-                    "conversation is sent along with your message.")
-                     .toHtmlEscaped()));
+  if (count > 0) {
+    m_transcript->reset();
+    for (int i = 0; i < count; ++i)
+      appendEntry(i);
     return;
   }
-  for (int i = 0; i < count; ++i)
-    appendEntry(i);
+  const ThemeColors &colors = ThemeEngine::instance().activeTheme().colors;
+  const bool agent = mode() == AiConversation::Mode::Agent;
+  const QString text =
+      agent ? (m_host->autoApprove() == AiToolHost::AutoApprove::Nothing
+                   ? tr("The agent reads the project, changes files and runs "
+                        "commands. It asks before each change and command.")
+               : m_host->autoApprove() == AiToolHost::AutoApprove::Edits
+                   ? tr("The agent reads the project and changes files right "
+                        "away. It asks before it runs something.")
+                   : tr("The agent reads the project, changes files and runs "
+                        "commands without asking. You can revert its edits."))
+      : readsProject()
+          ? tr("The model finds and reads the files it needs. It cannot "
+               "change anything.")
+          : tr("Only what you add to a message is sent along with it.");
+  QString html =
+      QStringLiteral("<p align=\"center\" style=\"margin:48px 0 6px 0; "
+                     "font-size:%1px\"><b>%2</b></p>"
+                     "<p align=\"center\" style=\"margin:0 12px 18px 12px; "
+                     "color:%3; line-height:118%\">%4</p>")
+          .arg(m_textSize + 5)
+          .arg(agent ? tr("What should be done?") : tr("Ask about your code"),
+               quietColor().name(), text.toHtmlEscaped());
+  if (agent || readsProject()) {
+    const QStringList prompts = suggestions();
+    for (qsizetype i = 0; i < prompts.size(); ++i)
+      html +=
+          QStringLiteral("<p align=\"center\" style=\"margin:0 0 9px 0\">"
+                         "<a href=\"lightpad:suggest?n=%1\" style=\"color:%2; "
+                         "text-decoration:none\">%3</a></p>")
+              .arg(i)
+              .arg(colors.accentPrimary.name(), prompts[i].toHtmlEscaped());
+  }
+  m_transcript->reset(html);
 }
 
 // --- State -----------------------------------------------------------------
@@ -747,6 +946,37 @@ AiConversation::Mode AiPanel::mode() const {
 
 AiTask AiPanel::task() const {
   return mode() == AiConversation::Mode::Agent ? AiTask::Agent : AiTask::Chat;
+}
+
+void AiPanel::setFlag(QWidget *widget, const char *name, bool on) {
+  if (widget->property(name).toBool() == on)
+    return;
+  widget->setProperty(name, on);
+  widget->style()->unpolish(widget);
+  widget->style()->polish(widget);
+}
+
+void AiPanel::fitInput() {
+  // Grows with the message, up to a point. The document counts lines.
+  const int lines = qBound(2, qRound(m_input->document()->size().height()), 9);
+  const int margin = 2 * qCeil(m_input->document()->documentMargin()) + 2;
+  m_input->setFixedHeight(lines * m_input->fontMetrics().lineSpacing() +
+                          margin);
+}
+
+bool AiPanel::isLocal() const {
+  const AiConnection *connection =
+      m_service.settings().connection(m_service.taskModel(task()).connectionId);
+  return connection && connection->isLoopback();
+}
+
+bool AiPanel::readsProject() const {
+  if (m_workspace.root().isEmpty())
+    return false;
+  // Who agreed to a server elsewhere agreed to send it what is listed for a
+  // chat message, not whatever the model asks for.
+  return mode() == AiConversation::Mode::Agent ||
+         (isLocal() && m_service.model(AiTask::Chat).tools != AiSupport::No);
 }
 
 void AiPanel::updateState() {
@@ -764,16 +994,22 @@ void AiPanel::updateState() {
       : automatic == AiToolHost::AutoApprove::Edits ? tr("Auto: edits")
                                                     : tr("Auto: all"));
   m_autoButton->setToolTip(tr("What the agent may do without asking"));
-  const bool highlight = automatic != AiToolHost::AutoApprove::Nothing;
-  if (m_autoButton->property("automatic").toBool() != highlight) {
-    m_autoButton->setProperty("automatic", highlight);
-    m_autoButton->style()->unpolish(m_autoButton);
-    m_autoButton->style()->polish(m_autoButton);
-  }
+  setFlag(m_autoButton, "asks", automatic == AiToolHost::AutoApprove::Nothing);
   const QString model = m_service.describeTask(task());
-  m_modelButton->setText(m_modelButton->fontMetrics().elidedText(
-      model, Qt::ElideRight, qMax(60, m_modelButton->width() - 16)));
+  const QString name = m_service.taskModel(task()).isSet()
+                           ? m_service.taskModel(task()).model
+                           : tr("Choose a model");
+  const QFontMetrics metrics = m_modelButton->fontMetrics();
+  m_modelButton->setMaximumWidth(metrics.horizontalAdvance(name) + 34);
+  m_modelButton->setText(metrics.elidedText(
+      name, Qt::ElideRight, qMax(30, m_modelButton->width() - 30)));
   m_modelButton->setToolTip(model + '\n' + m_service.model(task()).summary());
+  m_input->setPlaceholderText(agent ? tr("Say what to do. @path adds a file.")
+                                    : tr("Ask a question. @path adds a file."));
+  QString title = tr("New chat");
+  if (!m_chat->entries().isEmpty())
+    title = m_chat->entries().first().text.simplified().left(120);
+  m_titleLabel->setText(title);
 
   QString problem = m_service.problem(task());
   QString button = m_service.settings().connections.isEmpty()
@@ -838,6 +1074,57 @@ void AiPanel::updateState() {
             QStringLiteral(" · ") + seconds(m_chat->workingMs());
   m_stateLabel->setText(text);
   m_stateLabel->setToolTip(text);
+  updateUsage();
+}
+
+void AiPanel::updateUsage() {
+  struct Sum {
+    QString model;
+    qint64 input = 0;
+    qint64 output = 0;
+  };
+  QList<Sum> models; // In the order of their first answer.
+  Sum all;
+  bool complete = true;
+  for (const AiEntry &entry : m_chat->entries()) {
+    if (entry.kind != AiEntry::Kind::Assistant ||
+        entry.status == AiEntry::Status::Running)
+      continue;
+    if (entry.usage.promptTokens < 0 && entry.usage.outputTokens < 0) {
+      complete = false;
+      continue;
+    }
+    auto sum = std::find_if(models.begin(), models.end(), [&](const Sum &s) {
+      return s.model == entry.model;
+    });
+    if (sum == models.end())
+      sum = models.insert(models.end(), Sum{entry.model});
+    for (Sum *target : {&*sum, &all}) {
+      target->input += qMax(0, entry.usage.promptTokens);
+      target->output += qMax(0, entry.usage.outputTokens);
+    }
+  }
+  m_usageLabel->setVisible(!models.isEmpty());
+  if (models.isEmpty())
+    return;
+  m_usageLabel->setText(
+      tr("%1 in · %2 out").arg(shortCount(all.input), shortCount(all.output)));
+  const QLocale locale;
+  const auto line = [&locale](const QString &name, const Sum &sum) {
+    return tr("%1: %2 in, %3 out")
+        .arg(name, locale.toString(sum.input), locale.toString(sum.output));
+  };
+  QStringList lines{line(tr("Tokens in this chat"), all)};
+  if (models.size() > 1) {
+    for (const Sum &sum : std::as_const(models))
+      lines << line(sum.model, sum);
+  }
+  lines << tr("Each step sends the conversation again, and counts as input "
+              "every time.");
+  if (!complete)
+    lines << tr("Answers without a count from the server, such as stopped "
+                "ones, are missing.");
+  m_usageLabel->setToolTip(lines.join('\n'));
 }
 
 void AiPanel::setPlan(const QJsonArray &steps) {
@@ -947,6 +1234,11 @@ AiContextBundle AiPanel::buildContext(const QString &message) const {
   }
   for (const AiMention &mention : AiMention::find(message))
     context.addFile(mention.path, mention.startLine, mention.endLine);
+  if (readsProject() && isLocal() && m_hooks.position) {
+    const auto [path, line] = m_hooks.position();
+    if (!path.isEmpty())
+      context.addPosition(path, line);
+  }
   // The question itself and some of the earlier chat need room too.
   const int budget = m_service.promptBudget(task());
   return context.build(
@@ -956,10 +1248,20 @@ AiContextBundle AiPanel::buildContext(const QString &message) const {
 void AiPanel::updateCounts() {
   const AiContextBundle bundle = buildContext(m_input->toPlainText());
   int left = 0;
-  for (const AiContextItem &item : bundle.items)
+  bool added = false;
+  for (const AiContextItem &item : bundle.items) {
     left += !item.included || item.truncated;
-  QString text =
-      bundle.isEmpty() ? tr("No context") : tr("~%1 tokens").arg(bundle.used);
+    added =
+        added || (item.included && item.kind != AiContextItem::Kind::Position);
+  }
+  const bool reads = readsProject();
+  QString text = added   ? tr("~%1 tokens added").arg(bundle.used)
+                 : reads ? tr("Finds files itself")
+                         : tr("Nothing added");
+  m_previewButton->setToolTip(
+      reads ? tr("The model looks up what it needs in the project. Click to "
+                 "see what is sent with the message.")
+            : tr("Show exactly what is sent"));
   if (left > 0)
     text += QStringLiteral(" · ") + tr("%n left out", nullptr, left);
   m_previewButton->setText(text);
@@ -1017,6 +1319,7 @@ void AiPanel::send() {
   updateCounts();
   if (!m_chat->isBusy())
     setPlan({});
+  m_chat->setChatReads(readsProject());
   m_chat->send(message, context, mode());
 }
 
@@ -1035,6 +1338,7 @@ void AiPanel::ask(const QString &message, const AiContextBundle &context,
     return;
   }
   setPlan({});
+  m_chat->setChatReads(readsProject());
   m_chat->send(message, context, mode);
 }
 
@@ -1063,8 +1367,7 @@ void AiPanel::repairTest(const AiTestTarget &target,
                             AiTestRunner::signatureOf({failure}));
   ask(tr("The test %1 fails. Explain why in a few sentences, then fix the "
          "cause with propose_edit. Do not weaken the test. After each change "
-         "I approve, the test is run again and you get the result (at most "
-         "%2 times).")
+         "the test is run again and you get the result (at most %2 times).")
           .arg(target.describe())
           .arg(attempts),
       context.build(m_service.promptBudget(AiTask::Agent) / 2),
@@ -1075,6 +1378,11 @@ bool AiPanel::eventFilter(QObject *object, QEvent *event) {
   if (object == m_modelButton && event->type() == QEvent::Resize)
     QMetaObject::invokeMethod(this, &AiPanel::updateState,
                               Qt::QueuedConnection);
+  if (object == m_input &&
+      (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut))
+    setFlag(m_composer, "focused", event->type() == QEvent::FocusIn);
+  if (object == m_input && event->type() == QEvent::Resize)
+    QMetaObject::invokeMethod(this, &AiPanel::fitInput, Qt::QueuedConnection);
   if (object == m_input && event->type() == QEvent::KeyPress) {
     auto *key = static_cast<QKeyEvent *>(event);
     if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
@@ -1212,6 +1520,19 @@ void AiPanel::openLink(const QUrl &url) {
       revertCheckpoint(value("id"));
     return;
   }
+  if (action == QLatin1String("suggest")) {
+    m_input->setPlainText(suggestions().value(value("n").toInt()));
+    m_input->moveCursor(QTextCursor::End);
+    focusInput();
+    return;
+  }
+  if (action == QLatin1String("expand")) {
+    m_expanded.insert(value("entry").toInt());
+    const int position = m_transcript->verticalScrollBar()->value();
+    redrawAll();
+    m_transcript->verticalScrollBar()->setValue(position);
+    return;
+  }
   const QString code =
       codeBlock(value("entry").toInt(), value("block").toInt());
   if (action == QLatin1String("copy"))
@@ -1243,6 +1564,7 @@ void AiPanel::newChat() {
 void AiPanel::openChat(const QString &id) {
   saveChat();
   m_chat->restore(m_history.load(m_root, id));
+  updateState();
   m_chatId = id;
   setPlan({});
   updateState();
@@ -1254,8 +1576,6 @@ void AiPanel::setProject(const QString &root) {
   m_chat->stop();
   saveChat();
   m_root = root;
-  // It was allowed for the other project.
-  setAutoApprove(AiToolHost::AutoApprove::Nothing);
   m_unseenDiffs.clear();
   m_chat->clear();
   m_chatId = AiChatHistory::newId();

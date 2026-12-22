@@ -39,6 +39,7 @@ signals:
   void toggleTestMarkerRequested(const QString &path, bool markAsTest);
   void revealInFileManagerRequested(const QString &path);
   void openInTerminalRequested(const QString &directory);
+  void openInBrowserRequested(const QString &path);
   void findInFolderRequested(const QString &directory);
 
 protected:

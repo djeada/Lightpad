@@ -31,6 +31,8 @@ public:
                 QStyleHintReturn *returnData) const override;
 
   void polish(QPalette &palette) override;
+  void polish(QWidget *widget) override;
+  using QProxyStyle::polish;
 
 private:
   void drawMenuItem(const QStyleOption *option, QPainter *painter,

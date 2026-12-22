@@ -72,6 +72,7 @@ AiTool listFiles(const Services &services) {
   tool.description = QStringLiteral(
       "List the project's files below a folder. Ignored files are left out.");
   tool.risk = AiRisk::ReadOnly;
+  tool.readsProject = true;
   tool.parameters =
       object({{"folder", path("Folder relative to the project; empty for the "
                               "whole project",
@@ -125,6 +126,7 @@ AiTool readFile(const Services &services) {
       "Read a project file, including unsaved changes in the editor. Large "
       "files need a line range. Line numbers are not part of the output.");
   tool.risk = AiRisk::ReadOnly;
+  tool.readsProject = true;
   tool.parameters =
       object({{"path", path("File relative to the project")},
               {"start_line", number("First line, from 1", 1, 10000000)},
@@ -167,6 +169,7 @@ AiTool searchProject(const Services &services) {
       "Search the text of the project's files on disk. Returns path:line and "
       "the matching line.");
   tool.risk = AiRisk::ReadOnly;
+  tool.readsProject = true;
   tool.timeoutMs = 30000;
   tool.parameters = object(
       {{"query",
@@ -232,6 +235,7 @@ AiTool getDiagnostics(const Services &services) {
       "Errors and warnings the editor currently shows for a file, or for all "
       "files when no path is given.");
   tool.risk = AiRisk::ReadOnly;
+  tool.readsProject = true;
   tool.parameters = object({{"path", path("File relative to the project")}});
   tool.run = [services](AiToolRun *run) {
     const AiPathPolicy policy = services->policy();
@@ -259,6 +263,7 @@ AiTool getSymbols(const Services &services) {
   tool.description = QStringLiteral(
       "Outline of a file: classes and functions with their line numbers.");
   tool.risk = AiRisk::ReadOnly;
+  tool.readsProject = true;
   tool.parameters =
       object({{"path", path("File relative to the project")}}, {"path"});
   tool.run = [services](AiToolRun *run) {

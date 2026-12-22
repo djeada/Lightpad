@@ -1,3 +1,4 @@
+#include "../core/browserlauncher.h"
 #include "ai/aipanel.h"
 #include "mainwindow_internal.h"
 
@@ -265,10 +266,16 @@ void MainWindow::registerTreeView(LightpadTreeView *treeView) {
                       this, nullptr);
   QObject::disconnect(treeView, &LightpadTreeView::openInTerminalRequested,
                       this, nullptr);
+  QObject::disconnect(treeView, &LightpadTreeView::openInBrowserRequested, this,
+                      nullptr);
   connect(treeView, &LightpadTreeView::revealInFileManagerRequested, this,
           &MainWindow::revealPathInFileManager);
   connect(treeView, &LightpadTreeView::openInTerminalRequested, this,
           &MainWindow::openTerminalAtPath);
+  connect(treeView, &LightpadTreeView::openInBrowserRequested, this,
+          [](const QString &path) {
+            BrowserLauncher::open(QUrl::fromLocalFile(path));
+          });
 }
 
 void MainWindow::setTreeFilterText(const QString &text) {
