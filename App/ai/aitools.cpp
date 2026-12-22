@@ -2,6 +2,7 @@
 
 #include "airedactor.h"
 
+#include <QDir>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QTimer>
@@ -170,12 +171,23 @@ bool AiToolHost::checkPaths(QJsonObject &arguments, const AiTool &tool,
   const auto access = tool.risk == AiRisk::ReadOnly
                           ? AiPathPolicy::Access::Read
                           : AiPathPolicy::Access::Write;
+  // People write "@src/a.cpp" to attach a file, and models copy it. Undone
+  // before the policy looks at the path, and only if no such file exists.
+  const auto withoutMention = [&policy](const QString &path) {
+    const QString plain = path.trimmed().mid(1);
+    const QDir root(policy.root());
+    return path.trimmed().startsWith('@') && !plain.isEmpty() &&
+                   !root.exists(path.trimmed()) && root.exists(plain)
+               ? plain
+               : path;
+  };
   // Anywhere in the arguments, not just at the top.
   std::function<bool(QJsonValue &, const QJsonObject &)> check =
       [&](QJsonValue &value, const QJsonObject &schema) {
         const QString format = schema["format"].toString();
         if (value.isString() && format == QLatin1String("workspace-path")) {
-          const auto target = policy.resolve(value.toString(), access);
+          const auto target =
+              policy.resolve(withoutMention(value.toString()), access);
           if (!target.ok()) {
             *error = target.message;
             return false;
@@ -183,7 +195,8 @@ bool AiToolHost::checkPaths(QJsonObject &arguments, const AiTool &tool,
           value = target.relative;
         } else if (value.isString() &&
                    format == QLatin1String("workspace-folder")) {
-          const auto target = policy.resolveFolder(value.toString());
+          const auto target =
+              policy.resolveFolder(withoutMention(value.toString()));
           if (!target.ok()) {
             *error = target.message;
             return false;

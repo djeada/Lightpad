@@ -11,6 +11,30 @@ namespace {
 constexpr int kMaxCallsPerAnswer = 8;
 constexpr int kMaxMalformed = 3;
 constexpr int kMaxRepeats = 3;
+
+// Behind the JSON object that starts at `start`, or -1 if there is none.
+qsizetype jsonObjectEnd(const QString &text, qsizetype start) {
+  if (start >= text.size() || text.at(start) != '{')
+    return -1;
+  int depth = 0;
+  bool inString = false;
+  for (qsizetype i = start; i < text.size(); ++i) {
+    const QChar ch = text.at(i);
+    if (inString) {
+      if (ch == '\\')
+        ++i;
+      else if (ch == '"')
+        inString = false;
+    } else if (ch == '"') {
+      inString = true;
+    } else if (ch == '{') {
+      ++depth;
+    } else if (ch == '}' && --depth == 0) {
+      return i + 1;
+    }
+  }
+  return -1;
+}
 } // namespace
 
 QJsonObject AiEntry::toJson() const {
@@ -426,28 +450,59 @@ std::optional<AiToolCall> AiConversation::parseTextCall(const QString &answer) {
   return std::nullopt;
 }
 
-std::optional<AiToolCall>
-AiConversation::parseStrayCall(const QString &answer, const QStringList &names,
-                               QString *before) {
-  static const QRegularExpression call(
-      QStringLiteral("(?:```(?:json|tool|tool_call|xml)?\\s*|<tool_call>\\s*|^)"
-                     "(\\{.*\\})\\s*(?:```|</tool_call>)?\\s*$"),
-      QRegularExpression::DotMatchesEverythingOption);
+QList<AiToolCall> AiConversation::parseStrayCalls(const QString &answer,
+                                                  const QStringList &names,
+                                                  QString *before) {
+  // A call without a block around it only counts at the very start.
+  static const QRegularExpression open(
+      QStringLiteral("```(?:json|tool|tool_call|xml)?\\s*(?=[\\[{])|"
+                     "<tool_call>\\s*(?=[\\[{])|^(?=[\\[{])"));
+  static const QRegularExpression separators(QStringLiteral("[\\s,\\[\\]]*"));
+  static const QRegularExpression close(
+      QStringLiteral("\\s*(?:```|</tool_call>|$)"));
+  constexpr auto anchored = QRegularExpression::AnchorAtOffsetMatchOption;
+  constexpr auto normal = QRegularExpression::NormalMatch;
+
   const QString text = AiPatch::withoutReasoning(answer).trimmed();
-  const auto match = call.match(text);
-  if (!match.hasMatch())
-    return std::nullopt;
-  const QJsonObject object =
-      QJsonDocument::fromJson(match.captured(1).toUtf8()).object();
-  if (object.size() != 2 || !object["arguments"].isObject() ||
-      !names.contains(object["name"].toString()))
-    return std::nullopt;
-  *before = text.left(match.capturedStart()).trimmed();
-  AiToolCall result;
-  result.id = QStringLiteral("text");
-  result.name = object["name"].toString();
-  result.arguments = object["arguments"].toObject();
-  return result;
+  QList<AiToolCall> calls;
+  QStringList prose;
+  qsizetype position = 0;
+  while (position < text.size()) {
+    const auto start = open.match(text, position);
+    if (!start.hasMatch())
+      return {}; // Text after the last call: it only shows an example.
+    qsizetype at = start.capturedEnd();
+    QList<AiToolCall> found;
+    while (true) {
+      at = separators.match(text, at, normal, anchored).capturedEnd();
+      const qsizetype end = jsonObjectEnd(text, at);
+      if (end < 0)
+        break;
+      const QJsonObject object =
+          QJsonDocument::fromJson(text.mid(at, end - at).toUtf8()).object();
+      if (object.size() != 2 || !object["arguments"].isObject() ||
+          !names.contains(object["name"].toString()))
+        return {};
+      AiToolCall call;
+      call.id = QStringLiteral("text%1").arg(calls.size() + found.size());
+      call.name = object["name"].toString();
+      call.arguments = object["arguments"].toObject();
+      found.append(call);
+      at = end;
+    }
+    const auto end = close.match(text, at, normal, anchored);
+    // Running only the calls that can be read would skip a step.
+    if (found.isEmpty() || (start.capturedLength() > 0 && !end.hasMatch()))
+      return {};
+    prose << text.mid(position, start.capturedStart() - position).trimmed();
+    calls += found;
+    position = start.capturedLength() > 0 ? end.capturedEnd() : at;
+    while (position < text.size() && text.at(position).isSpace())
+      ++position;
+  }
+  prose.removeAll(QString());
+  *before = prose.join(QLatin1String("\n\n"));
+  return calls;
 }
 
 void AiConversation::onAnswer(const AiResult &result) {
@@ -490,11 +545,11 @@ void AiConversation::onAnswer(const AiResult &result) {
       QStringList names;
       for (const AiToolDefinition &tool : m_tools->definitions())
         names << tool.name;
-      if (auto call = parseStrayCall(result.text, names, &text)) {
-        call->id += QString::number(m_messages.size());
-        calls = {*call};
-        entry.text = text;
-      }
+      calls =
+          parseStrayCalls(result.text, names, &text).mid(0, kMaxCallsPerAnswer);
+      for (AiToolCall &call : calls)
+        call.id += QStringLiteral("_%1").arg(m_messages.size());
+      entry.text = text;
     }
   }
   entry.status = AiEntry::Status::Ok;

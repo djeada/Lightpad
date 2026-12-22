@@ -35,6 +35,8 @@ private slots:
   void testRepeatedAndMalformedCallsStop();
   void testTextToolFallback();
   void testCallWrittenAsJson();
+  void testSeveralCallsWrittenAsJson();
+  void testMentionCopiedIntoPath();
   void testCorrectionAndPause();
   void testHistoryIsTrimmed();
   void testRepairLoop();
@@ -592,21 +594,94 @@ void TestAiAgent::testCallWrittenAsJson() {
   QVERIFY(requests[1].body.contains("content here"));
   QVERIFY(requests[1].body.contains("\"tool_calls\""));
 
-  const QStringList names{"read_file"};
+  const QStringList names{"read_file", "propose_edit"};
   QString before;
-  const auto parse = [&](const QString &text) {
-    return AiConversation::parseStrayCall(text, names, &before);
+  const auto count = [&](const QString &text) {
+    return AiConversation::parseStrayCalls(text, names, &before).size();
   };
   const QString call = R"({"name": "read_file", "arguments": {"path": "b"}})";
-  QVERIFY(parse(call));
-  QVERIFY(parse("<tool_call>\n" + call + "\n</tool_call>"));
-  QVERIFY(parse("Now:\n```\n" + call + "\n```"));
+  QCOMPARE(count(call), 1);
+  QCOMPARE(count("<tool_call>\n" + call + "\n</tool_call>"), 1);
+  QCOMPARE(count("Now:\n```\n" + call + "\n```"), 1);
   QCOMPARE(before, QString("Now:"));
   // An example with an explanation, other JSON, and unknown tools.
-  QVERIFY(!parse("```json\n" + call + "\n```\nThis would read it."));
-  QVERIFY(!parse(R"({"name": "x", "arguments": {}})"));
-  QVERIFY(!parse(R"({"name": "read_file", "version": 1})"));
-  QVERIFY(!parse("Use {braces}"));
+  QCOMPARE(count("```json\n" + call + "\n```\nThis would read it."), 0);
+  QCOMPARE(count(call + "\nThis would read it."), 0);
+  QCOMPARE(count(R"({"name": "x", "arguments": {}})"), 0);
+  QCOMPARE(count(R"({"name": "read_file", "version": 1})"), 0);
+  QCOMPARE(count("Use {braces}"), 0);
+  QCOMPARE(count("[ ] open"), 0);
+  QCOMPARE(count({}), 0);
+
+  // Several in one answer, in all the ways they are written.
+  const QString edit = R"({"name": "propose_edit", "arguments": {"files": [
+    {"path": "b", "content": "} \"{\" ```\n"}]}})";
+  QCOMPARE(count(call + '\n' + edit), 2);
+  QCOMPARE(before, QString());
+  QCOMPARE(count('[' + call + ",\n" + edit + ']'), 2);
+  QCOMPARE(count("```json\n" + call + "\n" + edit + "\n```"), 2);
+  QCOMPARE(count("<tool_call>" + call + "</tool_call>\n<tool_call>" + edit +
+                 "</tool_call>"),
+           2);
+  QCOMPARE(count("First:\n```json\n" + call + "\n```\nThen:\n```json\n" + edit +
+                 "\n```"),
+           2);
+  QCOMPARE(before, QString("First:\n\nThen:"));
+  // Never only some of them.
+  const QString broken = edit.chopped(1);
+  QCOMPARE(count(call + '\n' + broken), 0);
+  QCOMPARE(count(broken + '\n' + call), 0);
+  QCOMPARE(count("```json\n" + broken + "\n```\n```json\n" + call + "\n```"),
+           0);
+  QCOMPARE(count(call + "\n{\"name\": \"x\", \"arguments\": {}}"), 0);
+}
+
+void TestAiAgent::testSeveralCallsWrittenAsJson() {
+  // Seen from Qwen2.5-Coder 7B: two calls below each other, without a block.
+  write("a.txt", "one\n");
+  const auto text = [](const QString &name, const QJsonObject &arguments) {
+    return QString::fromUtf8(
+        QJsonDocument(QJsonObject{{"name", name}, {"arguments", arguments}})
+            .toJson());
+  };
+  script({FakeAiServer::ollama(
+              {text("read_file", {{"path", "a.txt"}}) +
+               text("propose_edit",
+                    {{"files", QJsonArray{edit("a.txt", "one", "1")}}})}),
+          FakeAiServer::ollama({"Done."})});
+  approveEverything();
+  run("go", AiConversation::Mode::Agent);
+  QCOMPARE(m_approvals.size(), 1);
+  QCOMPARE(read("a.txt"), QByteArray("1\n"));
+  const auto messages =
+      m_server->requestsTo("/api/chat").last().json()["messages"].toArray();
+  int results = 0;
+  for (const QJsonValue &message : messages)
+    results += message["role"].toString() == "tool";
+  QCOMPARE(results, 2);
+}
+
+void TestAiAgent::testMentionCopiedIntoPath() {
+  write("src/a.txt", "one\n");
+  write("@real.txt", "kept\n");
+  write("real.txt", "other\n");
+  write(".env", "KEY=1\n");
+  script(
+      {FakeAiServer::ollama(
+           {}, {FakeAiServer::call("read_file", {{"path", "@real.txt"}}),
+                FakeAiServer::call("read_file", {{"path", "@.env"}}),
+                FakeAiServer::call(
+                    "propose_edit",
+                    {{"files", QJsonArray{edit("@src/a.txt", "one", "1")}}})}),
+       FakeAiServer::ollama({"Done."})});
+  approveEverything();
+  run("go", AiConversation::Mode::Agent);
+  QCOMPARE(read("src/a.txt"), QByteArray("1\n"));
+  QVERIFY(!QFile::exists(m_root + "/@src/a.txt"));
+  const QByteArray body = m_server->requestsTo("/api/chat").last().body;
+  // A file that really has this name wins, and the rules still apply.
+  QVERIFY(body.contains("kept"));
+  QVERIFY(!body.contains("KEY=1"));
 }
 
 void TestAiAgent::testTextToolFallback() {
