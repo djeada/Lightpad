@@ -21,6 +21,10 @@ struct Style {
 QString toHtml(const QString &markdown, const Style &style, int entry,
                bool blockActions);
 
+// A unified diff with coloured lines, cut to a readable length.
+QString diffToHtml(const QString &diff, const Style &style, const QColor &added,
+                   const QColor &removed);
+
 } // namespace AiMarkdown
 
 #endif

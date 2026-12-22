@@ -7,6 +7,7 @@
 #include "../../ai/aiextensions.h"
 #include "../../settings/theme.h"
 
+#include <QHash>
 #include <QWidget>
 
 class DatabaseManager;
@@ -73,6 +74,9 @@ public:
   // only some of the files.
   void reviewPending();
   QString codeBlock(int entry, int block) const;
+  // Opens the list of models that can be used for the current mode.
+  void chooseModel();
+  void setAutoApprove(AiToolHost::AutoApprove what);
 
 signals:
   void openLocationRequested(const QString &path, int line);
@@ -116,6 +120,7 @@ private:
   void saveChat();
   void fillHistoryMenu();
   void fillModelMenu();
+  void buildApprovalMenu();
   void search();
   void setPlan(const QJsonArray &steps);
 
@@ -138,11 +143,14 @@ private:
   QString m_chatId;
   QList<Attachment> m_attachments;
   AiApproval m_approval;
+  // Edits nobody looked at before, by checkpoint, to show them afterwards.
+  QHash<QString, QString> m_unseenDiffs;
   Theme m_theme;
   QFont m_font;
 
   QComboBox *m_modeCombo;
   QToolButton *m_modelButton;
+  QToolButton *m_autoButton;
   QToolButton *m_historyButton;
   QToolButton *m_newButton;
   QToolButton *m_moreButton;

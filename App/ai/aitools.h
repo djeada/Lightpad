@@ -118,6 +118,17 @@ public:
   AiSettings::Permission permission(const AiTool &tool) const;
   static AiSettings::Permission defaultPermission(const AiTool &tool);
 
+  // Which questions are answered with yes on the user's behalf. Not saved.
+  // What an extension offers, what shares database content and anything
+  // elevated is always asked, and a tool that is off stays off.
+  enum class AutoApprove { Nothing, Edits, EditsAndCommands };
+  void setAutoApprove(AutoApprove what) { m_autoApprove = what; }
+  AutoApprove autoApprove() const { return m_autoApprove; }
+  // While a test runs after every edit, an edit also runs code.
+  void setEditsRunCode(bool on) { m_editsRunCode = on; }
+  // Whether the last call that needed an approval got it that way.
+  bool wasAutoApproved() const { return m_autoApproved; }
+
   // One call at a time; `done` is never called from within invoke().
   void invoke(const AiToolCall &call, Callback done);
   bool isBusy() const { return bool(m_callback); }
@@ -147,6 +158,7 @@ private:
   void completeLater(AiToolOutcome::Status status, const QString &text,
                      bool malformed = false);
   bool checkPaths(QJsonObject &arguments, const AiTool &tool, QString *error);
+  bool approvesItself() const;
 
   PolicyFactory m_policy;
   QList<AiTool> m_tools;
@@ -158,6 +170,9 @@ private:
   AiApproval m_approval;
   QJsonObject m_arguments;
   QPointer<AiToolRun> m_run;
+  AutoApprove m_autoApprove = AutoApprove::Nothing;
+  bool m_editsRunCode = false;
+  bool m_autoApproved = false;
   bool m_waiting = false;
   int m_nextId = 0;
   int m_generation = 0;

@@ -125,6 +125,7 @@ See [AI_ASSISTANT.md](AI_ASSISTANT.md).
 |----------|--------|
 | `Ctrl+Shift+A` | Toggle the AI Assistant panel |
 | `Ctrl+Alt+E` | Edit the selection or file with AI |
+| `Ctrl+Alt+M` | Switch the AI model |
 | `Alt+\` | Suggest code at the cursor |
 | `Tab` | Accept the suggestion |
 | `Ctrl+Right` | Accept one word of the suggestion |

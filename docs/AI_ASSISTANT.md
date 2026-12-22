@@ -59,6 +59,25 @@ change* restores the files. Checkpoints do not use Git, and your later edits
 in other parts of a file are kept. What a command changed is not covered by a
 checkpoint.
 
+The button below the conversation says what the agent may do without asking:
+
+| Choice | What happens |
+|---|---|
+| **Asks first** | You see every edit and command before it happens. This is the default |
+| **Auto: edits** | Files are changed right away. The diff appears in the conversation, with *Revert this change*. Commands and tests are still asked |
+| **Auto: all** | Tests and commands run right away too |
+
+The choice is not saved. It ends when you open another project or close
+Lightpad. The rules for files, the limits and the database questions stay the
+same. See [Permissions](#permissions) before you use *Auto: all*.
+
+### Switching models
+
+Click the model's name at the top of the panel, or press `Ctrl+Alt+M`, to see
+the models of all your servers and pick one. The conversation goes on with the
+new model, and each answer names the model that wrote it. Chat and agent switch
+together unless you chose different models for them in the preferences.
+
 ### Failing tests
 
 Right-click a failed test and choose **Explain and Fix with AI…**. The agent
@@ -145,19 +164,20 @@ checkpoints.
 
 ## Permissions
 
-| Tool | Default | Can be allowed without asking |
+| Tool | Default | Without asking |
 |---|---|---|
-| Read files, list, search, problems, symbols | Allowed | Yes |
-| Edit files | Ask | No |
-| Run tests | Ask | No |
-| Run a command | Ask | No |
-| Read a database schema | Ask | No |
-| Run SQL | Ask; twice if it may change data | No |
-| Tools of plugins and MCP servers | Ask | No |
+| Read files, list, search, problems, symbols | Allowed | Always |
+| Edit files | Ask | With *Auto: edits* or *Auto: all* |
+| Run tests | Ask | With *Auto: all* |
+| Run a command | Ask | With *Auto: all* |
+| Read a database schema | Ask | Never |
+| Run SQL | Ask; twice if it may change data | Never |
+| Tools of plugins and MCP servers | Ask | Never |
 
 Any of them can be denied. Text in files or test output may try to instruct the
-model. That is why no setting removes the approval: read what you approve. An
-approved command is not confined to the project.
+model, so read what you approve. A command is not confined to the project. With
+*Auto: all* nobody looks at it first: use that only in a project you could
+restore, for example one that is committed to Git, and with text you trust.
 
 ## Limits
 

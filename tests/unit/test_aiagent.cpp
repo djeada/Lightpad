@@ -35,6 +35,10 @@ private slots:
   void testRepeatedAndMalformedCallsStop();
   void testTextToolFallback();
   void testCallWrittenAsJson();
+  void testSeveralCallsWrittenAsJson();
+  void testMentionCopiedIntoPath();
+  void testAutoApprove();
+  void testAutoApproveHasLimits();
   void testCorrectionAndPause();
   void testHistoryIsTrimmed();
   void testRepairLoop();
@@ -592,21 +596,197 @@ void TestAiAgent::testCallWrittenAsJson() {
   QVERIFY(requests[1].body.contains("content here"));
   QVERIFY(requests[1].body.contains("\"tool_calls\""));
 
-  const QStringList names{"read_file"};
+  const QStringList names{"read_file", "propose_edit"};
   QString before;
-  const auto parse = [&](const QString &text) {
-    return AiConversation::parseStrayCall(text, names, &before);
+  const auto count = [&](const QString &text) {
+    return AiConversation::parseStrayCalls(text, names, &before).size();
   };
   const QString call = R"({"name": "read_file", "arguments": {"path": "b"}})";
-  QVERIFY(parse(call));
-  QVERIFY(parse("<tool_call>\n" + call + "\n</tool_call>"));
-  QVERIFY(parse("Now:\n```\n" + call + "\n```"));
+  QCOMPARE(count(call), 1);
+  QCOMPARE(count("<tool_call>\n" + call + "\n</tool_call>"), 1);
+  QCOMPARE(count("Now:\n```\n" + call + "\n```"), 1);
   QCOMPARE(before, QString("Now:"));
   // An example with an explanation, other JSON, and unknown tools.
-  QVERIFY(!parse("```json\n" + call + "\n```\nThis would read it."));
-  QVERIFY(!parse(R"({"name": "x", "arguments": {}})"));
-  QVERIFY(!parse(R"({"name": "read_file", "version": 1})"));
-  QVERIFY(!parse("Use {braces}"));
+  QCOMPARE(count("```json\n" + call + "\n```\nThis would read it."), 0);
+  QCOMPARE(count(call + "\nThis would read it."), 0);
+  QCOMPARE(count(R"({"name": "x", "arguments": {}})"), 0);
+  QCOMPARE(count(R"({"name": "read_file", "version": 1})"), 0);
+  QCOMPARE(count("Use {braces}"), 0);
+  QCOMPARE(count("[ ] open"), 0);
+  QCOMPARE(count({}), 0);
+
+  // Several in one answer, in all the ways they are written.
+  const QString edit = R"({"name": "propose_edit", "arguments": {"files": [
+    {"path": "b", "content": "} \"{\" ```\n"}]}})";
+  QCOMPARE(count(call + '\n' + edit), 2);
+  QCOMPARE(before, QString());
+  QCOMPARE(count('[' + call + ",\n" + edit + ']'), 2);
+  QCOMPARE(count("```json\n" + call + "\n" + edit + "\n```"), 2);
+  QCOMPARE(count("<tool_call>" + call + "</tool_call>\n<tool_call>" + edit +
+                 "</tool_call>"),
+           2);
+  QCOMPARE(count("First:\n```json\n" + call + "\n```\nThen:\n```json\n" + edit +
+                 "\n```"),
+           2);
+  QCOMPARE(before, QString("First:\n\nThen:"));
+  // Never only some of them.
+  const QString broken = edit.chopped(1);
+  QCOMPARE(count(call + '\n' + broken), 0);
+  QCOMPARE(count(broken + '\n' + call), 0);
+  QCOMPARE(count("```json\n" + broken + "\n```\n```json\n" + call + "\n```"),
+           0);
+  QCOMPARE(count(call + "\n{\"name\": \"x\", \"arguments\": {}}"), 0);
+}
+
+void TestAiAgent::testSeveralCallsWrittenAsJson() {
+  // Seen from Qwen2.5-Coder 7B: two calls below each other, without a block.
+  write("a.txt", "one\n");
+  const auto text = [](const QString &name, const QJsonObject &arguments) {
+    return QString::fromUtf8(
+        QJsonDocument(QJsonObject{{"name", name}, {"arguments", arguments}})
+            .toJson());
+  };
+  script({FakeAiServer::ollama(
+              {text("read_file", {{"path", "a.txt"}}) +
+               text("propose_edit",
+                    {{"files", QJsonArray{edit("a.txt", "one", "1")}}})}),
+          FakeAiServer::ollama({"Done."})});
+  approveEverything();
+  run("go", AiConversation::Mode::Agent);
+  QCOMPARE(m_approvals.size(), 1);
+  QCOMPARE(read("a.txt"), QByteArray("1\n"));
+  const auto messages =
+      m_server->requestsTo("/api/chat").last().json()["messages"].toArray();
+  int results = 0;
+  for (const QJsonValue &message : messages)
+    results += message["role"].toString() == "tool";
+  QCOMPARE(results, 2);
+}
+
+void TestAiAgent::testMentionCopiedIntoPath() {
+  write("src/a.txt", "one\n");
+  write("@real.txt", "kept\n");
+  write("real.txt", "other\n");
+  write(".env", "KEY=1\n");
+  script(
+      {FakeAiServer::ollama(
+           {}, {FakeAiServer::call("read_file", {{"path", "@real.txt"}}),
+                FakeAiServer::call("read_file", {{"path", "@.env"}}),
+                FakeAiServer::call(
+                    "propose_edit",
+                    {{"files", QJsonArray{edit("@src/a.txt", "one", "1")}}})}),
+       FakeAiServer::ollama({"Done."})});
+  approveEverything();
+  run("go", AiConversation::Mode::Agent);
+  QCOMPARE(read("src/a.txt"), QByteArray("1\n"));
+  QVERIFY(!QFile::exists(m_root + "/@src/a.txt"));
+  const QByteArray body = m_server->requestsTo("/api/chat").last().body;
+  // A file that really has this name wins, and the rules still apply.
+  QVERIFY(body.contains("kept"));
+  QVERIFY(!body.contains("KEY=1"));
+}
+
+void TestAiAgent::testAutoApprove() {
+#ifdef Q_OS_WIN
+  QSKIP("Needs a POSIX shell");
+#endif
+  using Auto = AiToolHost::AutoApprove;
+  write("a.txt", "one\n");
+  QCOMPARE(m_host->autoApprove(), Auto::Nothing);
+  approveEverything();
+  const auto both = [](const QString &from, const QString &to) {
+    return FakeAiServer::ollama(
+        {},
+        {FakeAiServer::call("propose_edit",
+                            {{"files", QJsonArray{edit("a.txt", from, to)}}}),
+         FakeAiServer::call("run_command",
+                            {{"command", "cat a.txt; echo " + to}})});
+  };
+  // Edits only: the command is still asked.
+  m_host->setAutoApprove(Auto::Edits);
+  script({both("one", "two"), FakeAiServer::ollama({"ok"})});
+  run("go", AiConversation::Mode::Agent);
+  QCOMPARE(read("a.txt"), QByteArray("two\n"));
+  QCOMPARE(m_approvals.size(), 1);
+  QCOMPARE(m_approvals[0].tool, QString("run_command"));
+  QCOMPARE(m_chat->checkpoints().size(), 1);
+  QVERIFY(m_host->activity()[0].status.contains("automatically"));
+  QVERIFY(!m_host->activity()[1].status.contains("automatically"));
+
+  m_host->setAutoApprove(Auto::EditsAndCommands);
+  script({both("two", "three"), FakeAiServer::ollama({"ok"})});
+  run("go", AiConversation::Mode::Agent);
+  QCOMPARE(read("a.txt"), QByteArray("three\n"));
+  QCOMPARE(m_approvals.size(), 1);
+  QCOMPARE(m_chat->checkpoints().size(), 2);
+  // The model is not told that somebody checks each step.
+  const QByteArray body = m_server->requestsTo("/api/chat").last().body;
+  QVERIFY(!body.contains("The user approves every change"));
+
+  m_host->setAutoApprove(Auto::Nothing);
+  script({both("three", "four"), FakeAiServer::ollama({"ok"})});
+  run("go", AiConversation::Mode::Agent);
+  QCOMPARE(m_approvals.size(), 3);
+}
+
+void TestAiAgent::testAutoApproveHasLimits() {
+  using Auto = AiToolHost::AutoApprove;
+  using P = AiSettings::Permission;
+  approveEverything();
+  m_host->setAutoApprove(Auto::EditsAndCommands);
+  const auto add = [this](const QString &name, bool sensitive, bool elevated,
+                          const QString &source) {
+    AiTool tool;
+    tool.name = name;
+    tool.sensitive = sensitive;
+    tool.source = source;
+    tool.prepare = [elevated](const QJsonObject &, AiApproval *approval,
+                              QString *) {
+      approval->elevated = elevated;
+      return true;
+    };
+    tool.run = [](AiToolRun *run) { run->finish(true, "ran"); };
+    QVERIFY(m_host->add(tool));
+  };
+  add("plain", false, false, "builtin");
+  add("shares_data", true, false, "builtin");
+  add("from_plugin", false, false, "someone");
+  QCOMPARE(invoke("plain", {}).text, QString("ran"));
+  QCOMPARE(m_approvals.size(), 0);
+  invoke("shares_data", {});
+  invoke("from_plugin", {});
+  QCOMPARE(m_approvals.size(), 2);
+
+  // Elevated calls are asked, and need their second confirmation.
+  add("drops_table", false, true, "builtin");
+  QSignalSpy asked(m_host, &AiToolHost::approvalRequested);
+  bool done = false;
+  m_host->invoke({"1", "drops_table", {}, false},
+                 [&](const AiToolOutcome &) { done = true; });
+  QTRY_COMPARE(asked.size(), 1);
+  QTest::qWait(30);
+  QVERIFY(!done);
+  m_host->refuse(m_approvals.last().id);
+  QVERIFY(done);
+
+  // What is off stays off, and the path rules apply as always.
+  m_host->setPermissions({{"run_command", P::Deny}});
+  QCOMPARE(invoke("run_command", {{"command", "echo x"}}).status,
+           AiToolOutcome::Status::Refused);
+  for (const char *path : {"../x.txt", ".git/hooks/pre-commit", ".env"}) {
+    const auto outcome = invoke(
+        "propose_edit",
+        {{"files", QJsonArray{QJsonObject{{"path", path}, {"content", "x"}}}}});
+    QVERIFY2(outcome.status == AiToolOutcome::Status::Failed, path);
+  }
+
+  // An edit that starts a test is more than an edit.
+  write("a.txt", "one\n");
+  m_approvals.clear();
+  m_host->setAutoApprove(Auto::Edits);
+  m_host->setEditsRunCode(true);
+  invoke("propose_edit", {{"files", QJsonArray{edit("a.txt", "one", "1")}}});
+  QCOMPARE(m_approvals.size(), 1);
 }
 
 void TestAiAgent::testTextToolFallback() {

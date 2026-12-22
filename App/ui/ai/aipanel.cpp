@@ -25,6 +25,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QStyle>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QToolButton>
@@ -103,7 +104,10 @@ AiPanel::AiPanel(AiService &service, AiWorkspace &workspace, Hooks hooks,
   m_toolServices->policy = [this]() { return policy(); };
   m_toolServices->checkpoints = &m_store;
   m_toolServices->tests = m_runner;
-  m_toolServices->applied = [this](const QString &id, const AiChangeSet &) {
+  m_toolServices->applied = [this](const QString &id,
+                                   const AiChangeSet &changes) {
+    if (m_host->wasAutoApproved())
+      m_unseenDiffs[id] = changes.diff();
     m_chat->noteApplied(id);
   };
   m_toolServices->planChanged = [this](const QJsonArray &steps) {
@@ -150,7 +154,12 @@ AiPanel::AiPanel(AiService &service, AiWorkspace &workspace, Hooks hooks,
   connect(m_extensions, &AiExtensions::providersChanged, this,
           [this]() { m_service.resetProviders(); });
   connect(&m_service, &AiService::settingsChanged, this, applySettings);
-  connect(&m_service, &AiService::statusChanged, this, &AiPanel::updateState);
+  connect(&m_service, &AiService::statusChanged, this, [this]() {
+    updateState();
+    // The models arrive while the list is open.
+    if (m_modelButton->menu()->isVisible())
+      fillModelMenu();
+  });
   applySettings();
   redrawAll();
 }
@@ -335,6 +344,8 @@ void AiPanel::buildUi() {
   m_addButton->setPopupMode(QToolButton::InstantPopup);
   m_previewButton = toolButton(QString(), "aiPreviewContext", this);
   m_previewButton->setToolTip(tr("Show exactly what is sent"));
+  m_autoButton = toolButton(QString(), "aiAutoApprove", this);
+  m_autoButton->setPopupMode(QToolButton::InstantPopup);
   m_stateLabel = new QLabel(this);
   m_stateLabel->setObjectName("aiState");
   m_stateLabel->setTextFormat(Qt::PlainText);
@@ -345,6 +356,7 @@ void AiPanel::buildUi() {
   m_sendButton->setObjectName("aiSend");
   bottom->addWidget(m_addButton);
   bottom->addWidget(m_previewButton);
+  bottom->addWidget(m_autoButton);
   bottom->addWidget(m_stateLabel, 1);
   bottom->addWidget(m_regenerateButton);
   bottom->addWidget(m_pauseButton);
@@ -439,8 +451,19 @@ void AiPanel::buildMenus() {
   connect(history, &QMenu::aboutToShow, this, &AiPanel::fillHistoryMenu);
   m_historyButton->setMenu(history);
   auto *models = new QMenu(m_modelButton);
-  connect(models, &QMenu::aboutToShow, this, &AiPanel::fillModelMenu);
+  connect(models, &QMenu::aboutToShow, this, [this]() {
+    // Models may have been installed since. Servers elsewhere are only
+    // contacted when the user connects to them.
+    for (const AiConnection &connection : m_service.settings().connections) {
+      const auto state = m_service.status(connection.id).state;
+      if (connection.isLoopback() && state != AiService::State::Checking &&
+          state != AiService::State::Disconnected)
+        m_service.check(connection.id);
+    }
+    fillModelMenu();
+  });
   m_modelButton->setMenu(models);
+  buildApprovalMenu();
 
   auto *more = new QMenu(m_moreButton);
   QAction *revert = more->addAction(tr("Revert Changes of This Chat…"), this,
@@ -472,6 +495,49 @@ void AiPanel::buildMenus() {
   m_moreButton->setMenu(more);
 }
 
+void AiPanel::buildApprovalMenu() {
+  using Auto = AiToolHost::AutoApprove;
+  auto *menu = new QMenu(m_autoButton);
+  menu->setToolTipsVisible(true);
+  const auto add = [this, menu](Auto what, const QString &name,
+                                const QString &tip) {
+    QAction *action = menu->addAction(name);
+    action->setCheckable(true);
+    action->setToolTip(tip);
+    connect(action, &QAction::triggered, this, [this, what]() {
+      if (what == Auto::EditsAndCommands && m_host->autoApprove() != what &&
+          ThemedMessageBox::question(
+              this, tr("Approve Automatically"),
+              tr("The agent will change files and run commands without asking "
+                 "you. Commands are not confined to the project and may not "
+                 "be possible to undo, and a text the model reads may try to "
+                 "mislead it.\n\nUse this only in a project you could restore. "
+                 "It ends when you open another project or close Lightpad."),
+              ThemedMessageBox::Yes | ThemedMessageBox::No,
+              ThemedMessageBox::No) != ThemedMessageBox::Yes)
+        return;
+      setAutoApprove(what);
+    });
+    connect(menu, &QMenu::aboutToShow, action, [this, action, what]() {
+      action->setChecked(m_host->autoApprove() == what);
+    });
+  };
+  add(Auto::Nothing, tr("Ask First"),
+      tr("Shows every change and command before it happens."));
+  add(Auto::Edits, tr("Approve Edits"),
+      tr("Changes files right away. Each change can be reverted. Asks before "
+         "it runs something."));
+  add(Auto::EditsAndCommands, tr("Approve Edits and Commands…"),
+      tr("Also runs tests and commands right away. Still asks for database "
+         "access and tools of extensions."));
+  m_autoButton->setMenu(menu);
+}
+
+void AiPanel::setAutoApprove(AiToolHost::AutoApprove what) {
+  m_host->setAutoApprove(what);
+  updateState();
+}
+
 // --- Appearance ------------------------------------------------------------
 
 void AiPanel::applyTheme(const Theme &theme) {
@@ -488,6 +554,8 @@ void AiPanel::applyTheme(const Theme &theme) {
           " border-radius: 4px; background: transparent; }"
           "QToolButton:hover { background: %4; }"
           "QToolButton:disabled { color: %3; }"
+          "QToolButton#aiAutoApprove[automatic=\"true\"] { color: %8;"
+          " font-weight: bold; }"
           "QToolButton::menu-indicator { image: none; }"
           "QTextBrowser#aiTranscript, QPlainTextEdit { background: %5;"
           " color: %2; border: 1px solid %6; border-radius: 4px; }"
@@ -496,7 +564,7 @@ void AiPanel::applyTheme(const Theme &theme) {
           .arg(colors.surfaceBase.name(), colors.textPrimary.name(),
                colors.textMuted.name(), colors.surfaceRaised.name(),
                colors.editorBg.name(), colors.borderDefault.name(),
-               colors.accentPrimary.name()));
+               colors.accentPrimary.name(), colors.statusWarning.name()));
   for (QPushButton *button : {m_bannerButton, m_reviewButton, m_refuseButton})
     button->setStyleSheet(UIStyleHelper::secondaryButtonStyle(theme));
   for (QPushButton *button : {m_approveButton, m_sendButton})
@@ -595,6 +663,10 @@ QString AiPanel::entryHtml(int index) const {
               ? QStringLiteral("~~~~~~\n%1\n~~~~~~").arg(entry.text.right(3000))
               : entry.text.left(3000),
           style, index, false);
+    if (const QString diff = m_unseenDiffs.value(entry.checkpointId);
+        !diff.isEmpty())
+      html += AiMarkdown::diffToHtml(diff, style, colors.statusSuccess,
+                                     colors.statusError);
     if (!entry.checkpointId.isEmpty())
       html += QStringLiteral("<p><small>%1</small></p>")
                   .arg(link(QStringLiteral("lightpad:revert?id=%1")
@@ -685,6 +757,19 @@ void AiPanel::updateState() {
                           : mode() == AiConversation::Mode::Agent;
   const bool hasText = !m_input->toPlainText().trimmed().isEmpty();
   m_modeCombo->setEnabled(!busy);
+  const auto automatic = m_host->autoApprove();
+  m_autoButton->setVisible(agent);
+  m_autoButton->setText(
+      automatic == AiToolHost::AutoApprove::Nothing ? tr("Asks first")
+      : automatic == AiToolHost::AutoApprove::Edits ? tr("Auto: edits")
+                                                    : tr("Auto: all"));
+  m_autoButton->setToolTip(tr("What the agent may do without asking"));
+  const bool highlight = automatic != AiToolHost::AutoApprove::Nothing;
+  if (m_autoButton->property("automatic").toBool() != highlight) {
+    m_autoButton->setProperty("automatic", highlight);
+    m_autoButton->style()->unpolish(m_autoButton);
+    m_autoButton->style()->polish(m_autoButton);
+  }
   const QString model = m_service.describeTask(task());
   m_modelButton->setText(m_modelButton->fontMetrics().elidedText(
       model, Qt::ElideRight, qMax(60, m_modelButton->width() - 16)));
@@ -1169,6 +1254,9 @@ void AiPanel::setProject(const QString &root) {
   m_chat->stop();
   saveChat();
   m_root = root;
+  // It was allowed for the other project.
+  setAutoApprove(AiToolHost::AutoApprove::Nothing);
+  m_unseenDiffs.clear();
   m_chat->clear();
   m_chatId = AiChatHistory::newId();
   m_attachments.clear();
@@ -1220,6 +1308,8 @@ void AiPanel::fillHistoryMenu() {
   clear->setEnabled(!chats.isEmpty());
 }
 
+void AiPanel::chooseModel() { m_modelButton->showMenu(); }
+
 void AiPanel::fillModelMenu() {
   QMenu *menu = m_modelButton->menu();
   menu->clear();
@@ -1236,6 +1326,14 @@ void AiPanel::fillModelMenu() {
       const AiSettings::TaskModel choice{connection.id, model.id};
       connect(action, &QAction::triggered, this, [this, choice]() {
         AiSettings settings = m_service.settings();
+        // One model for both modes stays one model.
+        const AiTask other =
+            task() == AiTask::Agent ? AiTask::Chat : AiTask::Agent;
+        const auto before = settings.tasks.value(task());
+        const auto also = settings.tasks.value(other);
+        if (!also.isSet() || (also.connectionId == before.connectionId &&
+                              also.model == before.model))
+          settings.tasks[other] = choice;
         settings.tasks[task()] = choice;
         m_service.setSettings(settings);
       });

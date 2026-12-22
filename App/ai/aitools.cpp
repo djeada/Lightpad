@@ -2,6 +2,7 @@
 
 #include "airedactor.h"
 
+#include <QDir>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QTimer>
@@ -170,12 +171,23 @@ bool AiToolHost::checkPaths(QJsonObject &arguments, const AiTool &tool,
   const auto access = tool.risk == AiRisk::ReadOnly
                           ? AiPathPolicy::Access::Read
                           : AiPathPolicy::Access::Write;
+  // People write "@src/a.cpp" to attach a file, and models copy it. Undone
+  // before the policy looks at the path, and only if no such file exists.
+  const auto withoutMention = [&policy](const QString &path) {
+    const QString plain = path.trimmed().mid(1);
+    const QDir root(policy.root());
+    return path.trimmed().startsWith('@') && !plain.isEmpty() &&
+                   !root.exists(path.trimmed()) && root.exists(plain)
+               ? plain
+               : path;
+  };
   // Anywhere in the arguments, not just at the top.
   std::function<bool(QJsonValue &, const QJsonObject &)> check =
       [&](QJsonValue &value, const QJsonObject &schema) {
         const QString format = schema["format"].toString();
         if (value.isString() && format == QLatin1String("workspace-path")) {
-          const auto target = policy.resolve(value.toString(), access);
+          const auto target =
+              policy.resolve(withoutMention(value.toString()), access);
           if (!target.ok()) {
             *error = target.message;
             return false;
@@ -183,7 +195,8 @@ bool AiToolHost::checkPaths(QJsonObject &arguments, const AiTool &tool,
           value = target.relative;
         } else if (value.isString() &&
                    format == QLatin1String("workspace-folder")) {
-          const auto target = policy.resolveFolder(value.toString());
+          const auto target =
+              policy.resolveFolder(withoutMention(value.toString()));
           if (!target.ok()) {
             *error = target.message;
             return false;
@@ -227,11 +240,27 @@ void AiToolHost::completeLater(AiToolOutcome::Status status,
   });
 }
 
+bool AiToolHost::approvesItself() const {
+  if (m_approval.elevated || m_tool.sensitive ||
+      m_tool.source != QLatin1String("builtin"))
+    return false;
+  switch (m_autoApprove) {
+  case AutoApprove::Nothing:
+    return false;
+  case AutoApprove::Edits:
+    return m_tool.risk == AiRisk::Write && !m_editsRunCode;
+  case AutoApprove::EditsAndCommands:
+    return true;
+  }
+  return false;
+}
+
 void AiToolHost::invoke(const AiToolCall &call, Callback done) {
   Q_ASSERT(!isBusy());
   ++m_generation;
   m_callback = std::move(done);
   m_waiting = false;
+  m_autoApproved = false;
   m_elapsed.start();
   m_tool = AiTool();
   m_tool.name = call.name.left(80);
@@ -273,7 +302,9 @@ void AiToolHost::invoke(const AiToolCall &call, Callback done) {
   if (m_tool.prepare && !m_tool.prepare(m_arguments, &m_approval, &error))
     return completeLater(AiToolOutcome::Status::Failed, error);
 
-  if (permission(m_tool) == AiSettings::Permission::Ask) {
+  const bool asks = permission(m_tool) == AiSettings::Permission::Ask;
+  m_autoApproved = asks && approvesItself();
+  if (asks && !m_autoApproved) {
     m_approval.id = ++m_nextId;
     m_waiting = true;
     const int generation = m_generation;
@@ -384,6 +415,8 @@ void AiToolHost::complete(AiToolOutcome::Status status, const QString &text,
           : m_approval.title);
   static const char *names[] = {"ok", "failed", "refused", "cancelled"};
   entry.status = QLatin1String(names[int(status)]);
+  if (m_autoApproved)
+    entry.status += QLatin1String(", approved automatically");
   entry.elapsedMs = m_elapsed.elapsed();
   m_activity.append(entry);
   if (m_activity.size() > 500)

@@ -81,12 +81,13 @@ public:
 
   // The call a model without tool support wrote in its answer.
   static std::optional<AiToolCall> parseTextCall(const QString &answer);
-  // Some models with tool support, such as Qwen2.5-Coder, still write the
-  // call as JSON text. It counts if it is nothing but a call of a tool in
-  // `names`; `before` gets the text in front of it.
-  static std::optional<AiToolCall> parseStrayCall(const QString &answer,
-                                                  const QStringList &names,
-                                                  QString *before);
+  // Some models with tool support, such as Qwen2.5-Coder, still write their
+  // calls as JSON text, sometimes several in one answer. They count if the
+  // answer ends with one and all of them can be read and name a tool in
+  // `names`; `before` gets the text around them.
+  static QList<AiToolCall> parseStrayCalls(const QString &answer,
+                                           const QStringList &names,
+                                           QString *before);
 
 signals:
   void stateChanged();
