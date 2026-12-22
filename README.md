@@ -1,44 +1,138 @@
+<div align="center">
+
 # Lightpad
 
-Lightpad is a Qt 6-based code editor with a modern UI, built-in language tooling, and an extensible plugin system. It targets fast editing, project-level workflows, and developer-friendly features like LSP, Git, and debugging.
+**A fast, native IDE for C++, Rust, Python and more, with an AI assistant that runs on your own computer.**
 
-![Lightpad](https://github.com/user-attachments/assets/5beddbc9-4d6e-4345-85c9-358e0e15db41)
+[![Build and test](https://github.com/djeada/Lightpad/actions/workflows/build-and-test.yml/badge.svg?branch=master)](https://github.com/djeada/Lightpad/actions/workflows/build-and-test.yml)
+[![Release](https://img.shields.io/github/v/release/djeada/Lightpad)](https://github.com/djeada/Lightpad/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C)
+![Qt 6](https://img.shields.io/badge/Qt-6-41CD52)
 
-## Highlights
-- Multi-language syntax highlighting with a plugin-based registry
-- Autocompletion with keyword, snippet, and LSP providers
-- LSP features: completion, hover, go-to definition, references, rename, quick fixes, parameter hints, inferred types, semantic colours and diagnostics
-- Debug Adapter Protocol (DAP) client with breakpoints, sessions, watches, and debug console
-- Git integration: status, diff gutter, staging, commits, branches, remotes, and stash
-- Git object explorer: packfile browsing, hash search across packs and loose
-  objects, object previews and dependency DAGs, and pack integrity checks
-- Command palette, file quick open, go to symbol/line
-- Resizable file explorer with background filename/content search, folder scopes,
-  glob filters, multi-file operations and external drag-and-drop imports
-- Search and replace across selections, open editors, or the project, with
-  regex, selective previews, atomic file writes and batch undo
-- Recovery drafts for unsaved and untitled documents, with preview and selective restoration
-- Multi-cursor editing and split editors (horizontal/vertical)
-- Problems panel, breadcrumbs, minimap, and integrated terminal
-- Run and Debug from one launch target: the current file (resolved automatically, with per-file arguments, environment and build flags) or saved launch.json configurations and compounds, created from 39 templates for Python, Node.js/TypeScript, C/C++, Rust, Go, Java, .NET, Dart/Flutter, OCaml and tools, with debuggers that can be added as plain JSON ([Run and Debug](docs/RUN_AND_DEBUG.md))
-- Format templates with per-project assignments
-- Project-aware Cargo, Go package, and npm runs, with Rust/Go checks and Node.js language tooling
-- FastAPI/Flask backend detection, shared Python environments, project database discovery, and pytest endpoint debugging
-- Database workbench: SQLite, SQL Server, PostgreSQL and MySQL/MariaDB (also inside Docker containers) with connection templates for local and cloud databases, pasted connection URLs, project `.env`/compose detection, multiple connections, schema browser, result grids, exports, column insights and schema-aware SQL completion
-- CSV and TSV table viewer with sorting, row filter, wrapped text and a row details pane
-- Local AI assistant: chat, inline edits, code suggestions and an agent that asks before it writes or runs anything, using models on your own computer ([AI assistant](docs/AI_ASSISTANT.md))
-- Image viewer and optional PDF viewer (Qt6Pdf)
+[Install](#install) · [Build](#build-from-source) · [AI assistant](docs/AI_ASSISTANT.md) · [User manual](docs/USER_MANUAL.md) · [Shortcuts](docs/KEYBOARD_SHORTCUTS.md)
 
-## Supported languages (built-in syntax plugins)
-Cpp, Python, JavaScript, TypeScript, Java, Rust, Go, HTML, CSS, JSON, YAML, Markdown, LaTeX, Shell, SQL, Make, CMake, Bazel, Meson, Ninja
+![Lightpad completes C++ with clangd, takes a suggestion from a local model, runs the program, stops at a conditional breakpoint, and applies a reviewed AI edit](docs/images/demo.gif)
+
+<sub>Recorded in Lightpad with clangd, GDB and <code>qwen2.5-coder:7b</code> on Ollama. Waiting times are shortened.</sub>
+
+</div>
+
+## Why Lightpad
+
+- **Native, not a browser.** C++ and Qt 6 Widgets. Only the lines you see are highlighted, so long files stay quick to open and scroll.
+- **Private AI.** Models run on your own computer and AI requests are offline-only by default. No account and no usage data.
+- **You stay in control.** AI edits appear as a diff first. The agent asks before it changes a file or runs anything.
+- **One button to run or debug.** Lightpad finds the build, the program and the debugger for the current file.
+
+## A closer look
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**Debugger**<br>
+Conditional breakpoints, values next to the code, call stack, watches and a console.
+
+<a href="docs/images/debugger.png"><img src="docs/images/debugger.png" alt="Lightpad stopped at a conditional breakpoint, showing the local variables"></a>
+
+</td>
+<td width="50%" valign="top">
+
+**AI agent**<br>
+Reads files, proposes edits and runs tests. Every change waits for your approval.
+
+<a href="docs/images/ai-agent.png"><img src="docs/images/ai-agent.png" alt="The agent proposing an edit as a diff with Refuse and Apply buttons"></a>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Database workbench**<br>
+SQLite, PostgreSQL, MySQL/MariaDB and SQL Server, with a schema browser and result grids.
+
+<a href="docs/images/database.png"><img src="docs/images/database.png" alt="An SQL query and its results in the database workbench"></a>
+
+</td>
+<td width="50%" valign="top">
+
+**Themes**<br>
+11 built-in themes, with precise colours for C++, Rust and LaTeX. Or make your own.
+
+<a href="docs/images/themes.png"><img src="docs/images/themes.png" alt="The same C++ code in six built-in themes"></a>
+
+</td>
+</tr>
+</table>
+
+## Features
+
+### Edit
+- Completion, hover, go to definition, references, rename, quick fixes, parameter hints, inferred types and diagnostics from [language servers](docs/LANGUAGE_SERVERS.md)
+- Multiple cursors, split editors, minimap, breadcrumbs, Vim mode and a command palette
+- [Search and replace](docs/SEARCH_REPLACE.md) across selections, open editors or the project, with regex, previews and batch undo
+- [Recovery drafts](docs/DOCUMENT_RECOVERY.md) for unsaved and untitled documents
+- Viewers for images, CSV and TSV tables, and optionally PDF
+
+### Run, debug and test
+- [Run and debug](docs/RUN_AND_DEBUG.md) the current file, or saved `launch.json` configurations and compounds
+- 39 templates for Python, Node.js/TypeScript, C/C++, Rust, Go, Java, .NET, Dart/Flutter, OCaml and tools
+- Any debugger that speaks the Debug Adapter Protocol, added as plain JSON
+- [Cargo, Go and npm projects](docs/RUST_GO_NODEJS.md), a [test explorer](docs/TEST_EXPLORER.md), and [FastAPI and Flask backends](docs/PYTHON_BACKENDS.md)
+- Integrated terminal and Problems panel
+
+### AI on your computer
+- Chat with file references, inline edits, suggestions while typing, and an agent
+- Works with Ollama, LM Studio, the llama.cpp server and other OpenAI-compatible servers
+- Explains failed tests and paused programs, and drafts SQL from your schema
+- [Privacy rules and permissions](docs/AI_ASSISTANT.md) you can read and change, and [plugins and MCP servers](docs/AI_EXTENSIONS.md)
+
+### Git and data
+- Status, diff gutter, staging, commits, branches, remotes and stash
+- [Git object explorer](docs/GIT_OBJECT_EXPLORER.md): packfiles, hash search, dependency graphs and integrity checks
+- [Database tools](docs/DATABASE_TOOLS.md), also for databases inside Docker containers, with exports, column insights and schema-aware completion
+
+### Languages
+Built-in highlighting for C++, Python, JavaScript, TypeScript, Java, Rust, Go, HTML, CSS, JSON, YAML, Markdown, LaTeX, Shell, SQL, Make, CMake, Bazel, Meson and Ninja. [Syntax plugins](docs/SYNTAX_PLUGINS.md) add more.
 
 ## Install
+
 Packages for Linux, macOS and Windows are on the
 [releases page](https://github.com/djeada/Lightpad/releases). See
 [docs/INSTALL.md](docs/INSTALL.md) for supported systems, checksums, updates and
 removal.
 
-## Build requirements
+> [!NOTE]
+> Release 0.1.3 is older than the AI assistant and other features shown here.
+> Until the next release, build from source to get them.
+
+### Turn on the AI assistant
+
+```bash
+ollama pull qwen2.5-coder:7b
+```
+
+Then choose **AI → Set Up Local AI… → Look for Local Servers** in Lightpad.
+
+## Build from source
+
+On Ubuntu or Debian:
+
+```bash
+git clone https://github.com/djeada/Lightpad.git
+cd Lightpad
+./scripts/install-deps.sh
+cmake -S . -B build -DBUILD_TESTS=ON
+cmake --build build
+./build/App/Lightpad
+```
+
+Run the tests with `ctest --test-dir build --output-on-failure`.
+
+<details>
+<summary><b>Requirements</b></summary>
+
 - C++17 compiler
 - CMake 3.16+
 - zlib development library (Debian/Ubuntu: `zlib1g-dev`)
@@ -48,26 +142,35 @@ removal.
   - Disable with `-DENABLE_PDF_SUPPORT=OFF`
 - Qt6WebEngineWidgets enables the browser-based Markdown preview when available.
 
-## Build on Linux (Ubuntu/Debian)
+</details>
+
+<details>
+<summary><b>macOS</b></summary>
+
 ```bash
+brew install qt cmake zlib sqlite
 git clone https://github.com/djeada/Lightpad.git
 cd Lightpad
-./scripts/install-deps.sh
-cmake -S . -B build -DBUILD_TESTS=ON
+cmake -S . -B build -DBUILD_TESTS=ON -DCMAKE_PREFIX_PATH="$(brew --prefix sqlite)"
 cmake --build build
+./build/App/Lightpad.app/Contents/MacOS/Lightpad
 ```
 
-Run it:
-```bash
-./build/App/Lightpad
-```
+</details>
 
-Run tests (optional):
-```bash
-ctest --test-dir build --output-on-failure
-```
+<details>
+<summary><b>Windows</b></summary>
 
-## Build with Makefile shortcuts
+1. Install Qt 6, CMake, and vcpkg.
+2. Install zlib and SQLite with `vcpkg install zlib:x64-windows-static-md sqlite3:x64-windows-static-md`.
+3. Configure CMake with your Qt prefix, `-DCMAKE_TOOLCHAIN_FILE=<vcpkg-root>/scripts/buildsystems/vcpkg.cmake`, and `-DVCPKG_TARGET_TRIPLET=x64-windows-static-md`, then build.
+4. The binary is produced in the build output directory.
+
+</details>
+
+<details>
+<summary><b>Makefile shortcuts</b></summary>
+
 ```bash
 make install
 make build
@@ -82,29 +185,11 @@ check C and C++ formatting in the application and unit tests without changing
 files. `make format` applies the same checks with clang-format and leaves
 bundled libraries and project templates alone.
 
-## Build on macOS
-```bash
-brew install qt cmake zlib sqlite
-git clone https://github.com/djeada/Lightpad.git
-cd Lightpad
-cmake -S . -B build -DBUILD_TESTS=ON -DCMAKE_PREFIX_PATH="$(brew --prefix sqlite)"
-cmake --build build
-./build/App/Lightpad.app/Contents/MacOS/Lightpad
-```
+</details>
 
-## Build on Windows
-1. Install Qt 6, CMake, and vcpkg.
-2. Install zlib and SQLite with `vcpkg install zlib:x64-windows-static-md sqlite3:x64-windows-static-md`.
-3. Configure CMake with your Qt prefix, `-DCMAKE_TOOLCHAIN_FILE=<vcpkg-root>/scripts/buildsystems/vcpkg.cmake`, and `-DVCPKG_TARGET_TRIPLET=x64-windows-static-md`, then build.
-4. The binary is produced in the build output directory.
+<details>
+<summary><b>Settings, project files and logs</b></summary>
 
-## Diagnostics
-For plugin and startup diagnostics, run:
-```bash
-LIGHTPAD_LOG_LEVEL=debug ./build/App/Lightpad
-```
-
-## Project configuration
 Lightpad stores project-specific settings in a `.lightpad/` directory at the project root:
 - `run_config.json` for per-file run settings (template, arguments, environment, ...)
 - `format_config.json` for formatter assignments
@@ -122,29 +207,29 @@ Plugins are discovered from:
 - User: `AppDataLocation/plugins`
 - Linux system: `/usr/lib/lightpad/plugins`, `/usr/local/lib/lightpad/plugins`
 
+For plugin and startup diagnostics, run:
+```bash
+LIGHTPAD_LOG_LEVEL=debug ./build/App/Lightpad
+```
+
+</details>
+
 ## Documentation
-- User manual: docs/USER_MANUAL.md
-- Installing, updating and removing: [docs/INSTALL.md](docs/INSTALL.md)
-- AI assistant, privacy and permissions: [docs/AI_ASSISTANT.md](docs/AI_ASSISTANT.md)
-- AI providers, tools and MCP servers: [docs/AI_EXTENSIONS.md](docs/AI_EXTENSIONS.md)
-- Release check of the AI features: [docs/AI_RELEASE_CHECKLIST.md](docs/AI_RELEASE_CHECKLIST.md)
-- Keyboard shortcuts: docs/KEYBOARD_SHORTCUTS.md
-- File explorer and project search: docs/FILE_EXPLORER.md
-- Search and replace across editors and project files: [docs/SEARCH_REPLACE.md](docs/SEARCH_REPLACE.md)
-- Unsaved documents and recovery: [docs/DOCUMENT_RECOVERY.md](docs/DOCUMENT_RECOVERY.md)
-- Git objects, packfiles and DAGs: [docs/GIT_OBJECT_EXPLORER.md](docs/GIT_OBJECT_EXPLORER.md)
-- Go to Definition: docs/GO_TO_DEFINITION.md
-- Plugin development: docs/PLUGIN_DEVELOPMENT.md
-- Syntax plugins: docs/SYNTAX_PLUGINS.md
-- Rust, Go, and Node.js workflows: [docs/RUST_GO_NODEJS.md](docs/RUST_GO_NODEJS.md)
-- Database tools: docs/DATABASE_TOOLS.md
-- Python backend workflows and gap audit: [docs/PYTHON_BACKENDS.md](docs/PYTHON_BACKENDS.md)
+
+| | |
+|---|---|
+| **Start** | [User manual](docs/USER_MANUAL.md) · [Install](docs/INSTALL.md) · [Keyboard shortcuts](docs/KEYBOARD_SHORTCUTS.md) |
+| **Edit** | [Language servers](docs/LANGUAGE_SERVERS.md) · [Go to definition](docs/GO_TO_DEFINITION.md) · [Search and replace](docs/SEARCH_REPLACE.md) · [File explorer](docs/FILE_EXPLORER.md) · [Recovery](docs/DOCUMENT_RECOVERY.md) |
+| **Run** | [Run and debug](docs/RUN_AND_DEBUG.md) · [Test explorer](docs/TEST_EXPLORER.md) · [Rust, Go and Node.js](docs/RUST_GO_NODEJS.md) · [Python backends](docs/PYTHON_BACKENDS.md) |
+| **AI** | [Assistant, privacy and permissions](docs/AI_ASSISTANT.md) · [Providers, tools and MCP](docs/AI_EXTENSIONS.md) · [Release check](docs/AI_RELEASE_CHECKLIST.md) |
+| **Data** | [Databases](docs/DATABASE_TOOLS.md) · [Git objects](docs/GIT_OBJECT_EXPLORER.md) |
+| **Extend** | [Plugin development](docs/PLUGIN_DEVELOPMENT.md) · [Syntax plugins](docs/SYNTAX_PLUGINS.md) |
 
 ## Contributing
-See CONTRIBUTING.md for the workflow and guidelines.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and guidelines.
 
 ## License
-GPL-3.0. See LICENSE for details.
+GPL-3.0. See [LICENSE](LICENSE) for details.
 
 ## Third-Party Licenses
 This application uses the Qt framework, which is available under LGPLv3.
