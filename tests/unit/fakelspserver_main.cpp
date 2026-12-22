@@ -1,6 +1,7 @@
 #include <QByteArray>
 #include <QDir>
 #include <QFile>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -11,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -24,6 +26,23 @@ QString g_typeDefinitionUri;
 bool g_declarationEnabled = false;
 QString g_documentContent;
 QString g_contentScheme;
+// Also answers the requests of a full server and takes incremental changes.
+bool g_full = false;
+// Like a server that is still loading, the first inlay hints are refused.
+bool g_loaded = false;
+QHash<QString, QString> g_texts;
+
+int offsetOf(const QString &text, const QJsonObject &position) {
+  int offset = 0;
+  for (int line = position["line"].toInt(); line > 0; --line)
+    offset = int(text.indexOf('\n', offset)) + 1;
+  return offset + position["character"].toInt();
+}
+
+QJsonObject rangeOf(int line, int start, int end) {
+  return {{"start", QJsonObject{{"line", line}, {"character", start}}},
+          {"end", QJsonObject{{"line", line}, {"character", end}}}};
+}
 
 void logLine(const QString &line) {
   if (g_logPath.isEmpty()) {
@@ -178,6 +197,11 @@ int main(int argc, char **argv) {
       g_documentContent = QString::fromLocal8Bit(argv[++i]);
     } else if (arg == "--content-scheme" && i + 1 < argc) {
       g_contentScheme = QString::fromLocal8Bit(argv[++i]);
+    } else if (arg == "--full") {
+      g_full = true;
+    } else if (arg == "--fail" && i + 1 < argc) {
+      std::fprintf(stderr, "%s\n", argv[++i]);
+      return 1;
     }
   }
 
@@ -248,6 +272,28 @@ int main(int argc, char **argv) {
             {"textDocumentContent",
              QJsonObject{{"schemes", QJsonArray{g_contentScheme}}}}};
       }
+      if (g_full) {
+        for (int type : {1, 3})
+          writeMessage(
+              {{"jsonrpc", "2.0"},
+               {"method", "window/showMessage"},
+               {"params", QJsonObject{{"type", type},
+                                      {"message", QString("m%1").arg(type)}}}});
+        capabilities["textDocumentSync"] = 2;
+        capabilities["referencesProvider"] = true;
+        capabilities["documentHighlightProvider"] = true;
+        capabilities["inlayHintProvider"] = true;
+        capabilities["codeActionProvider"] =
+            QJsonObject{{"resolveProvider", true}};
+        capabilities["signatureHelpProvider"] =
+            QJsonObject{{"triggerCharacters", QJsonArray{"(", ","}}};
+        capabilities["semanticTokensProvider"] = QJsonObject{
+            {"full", true},
+            {"legend",
+             QJsonObject{{"tokenTypes", QJsonArray{"property", "variable"}},
+                         {"tokenModifiers",
+                          QJsonArray{"readonly", "deprecated", "static"}}}}};
+      }
       respond(id, QJsonObject{{"capabilities", capabilities}});
     } else if (method == "workspace/didChangeConfiguration") {
       if (g_traceContext) {
@@ -266,14 +312,31 @@ int main(int argc, char **argv) {
     } else if (method == "textDocument/didOpen") {
       const QJsonObject doc = params["textDocument"].toObject();
       logLine("languageId " + doc["languageId"].toString());
+      g_texts[doc["uri"].toString()] = doc["text"].toString();
       handleDocument(method, doc["uri"].toString(), doc["version"].toInt(),
                      doc["text"].toString());
     } else if (method == "textDocument/didChange") {
       const QJsonObject doc = params["textDocument"].toObject();
       const QJsonArray changes = params["contentChanges"].toArray();
-      const QString text = changes.isEmpty()
-                               ? QString()
-                               : changes.last().toObject()["text"].toString();
+      QString text = changes.isEmpty()
+                         ? QString()
+                         : changes.last().toObject()["text"].toString();
+      if (g_full) {
+        QString &known = g_texts[doc["uri"].toString()];
+        for (const QJsonValue &value : changes) {
+          const QJsonObject change = value.toObject();
+          const QJsonObject range = change["range"].toObject();
+          if (range.isEmpty()) {
+            known = change["text"].toString();
+            continue;
+          }
+          const int start = offsetOf(known, range["start"].toObject());
+          const int end = offsetOf(known, range["end"].toObject());
+          known.replace(start, end - start, change["text"].toString());
+          logLine("incremental");
+        }
+        text = known;
+      }
       handleDocument(method, doc["uri"].toString(), doc["version"].toInt(),
                      text);
     } else if (method == "textDocument/didClose" ||
@@ -319,6 +382,78 @@ int main(int argc, char **argv) {
         respond(id,
                 QJsonObject{{"contents", QJsonObject{{"kind", "markdown"},
                                                      {"value", g_hoverText}}}});
+      }
+    } else if (g_full && method == "textDocument/semanticTokens/full") {
+      // On the first line: a property, and a static constant after it.
+      respond(id, QJsonObject{{"data", QJsonArray{0, 5, 5, 0, 0, 0, 7, 5, 1, 5,
+                                                  1, 0, 5, 9, 0}}});
+    } else if (g_full && method == "textDocument/documentHighlight") {
+      respond(id, QJsonArray{QJsonObject{{"range", rangeOf(0, 5, 10)}},
+                             QJsonObject{{"range", rangeOf(1, 0, 5)}}});
+    } else if (g_full && method == "textDocument/inlayHint" &&
+               !std::exchange(g_loaded, true)) {
+      writeMessage(
+          {{"jsonrpc", "2.0"},
+           {"id", id},
+           {"error", QJsonObject{{"code", -32801}, {"message", "changed"}}}});
+    } else if (g_full && method == "textDocument/inlayHint") {
+      respond(id,
+              QJsonArray{
+                  QJsonObject{
+                      {"position", QJsonObject{{"line", 1}, {"character", 5}}},
+                      {"kind", 1},
+                      {"label", QJsonArray{QJsonObject{{"value", ": "}},
+                                           QJsonObject{{"value", "int"}}}}},
+                  QJsonObject{
+                      {"position", QJsonObject{{"line", 1}, {"character", 2}}},
+                      {"kind", 2},
+                      {"label", "name:"}}});
+    } else if (g_full && method == "textDocument/signatureHelp") {
+      respond(id,
+              QJsonObject{
+                  {"activeSignature", 0},
+                  {"activeParameter", 1},
+                  {"signatures",
+                   QJsonArray{QJsonObject{
+                       {"label", "call(int a, int b) -> int"},
+                       {"parameters",
+                        QJsonArray{QJsonObject{{"label", QJsonArray{5, 10}}},
+                                   QJsonObject{
+                                       {"label", QJsonArray{12, 17}},
+                                       {"documentation", "The second."}}}}}}}});
+    } else if (g_full && method == "textDocument/references") {
+      const QString uri = params["textDocument"].toObject()["uri"].toString();
+      respond(id, QJsonArray{locationFor(uri, 1), locationFor(uri, 0)});
+    } else if (g_full && method == "textDocument/codeAction") {
+      logLine(
+          "codeAction " +
+          QString::number(
+              params["context"].toObject()["diagnostics"].toArray().size()));
+      respond(id, QJsonArray{QJsonObject{{"title", "Rewrite"},
+                                         {"kind", "refactor"},
+                                         {"data", 1}},
+                             QJsonObject{{"title", "Run"},
+                                         {"command", "server.run"},
+                                         {"arguments", QJsonArray{}}},
+                             QJsonObject{{"title", "Fix"},
+                                         {"kind", "quickfix"},
+                                         {"isPreferred", true},
+                                         {"edit", QJsonObject{}}}});
+    } else if (g_full && (method == "codeAction/resolve" ||
+                          method == "workspace/executeCommand")) {
+      const QString uri = g_texts.keys().value(0);
+      const QJsonObject edit{
+          {"changes",
+           QJsonObject{{uri, QJsonArray{QJsonObject{{"range", rangeOf(0, 0, 4)},
+                                                    {"newText", "made"}}}}}}};
+      if (method == "codeAction/resolve") {
+        QJsonObject action = params;
+        action["edit"] = edit;
+        respond(id, action);
+      } else {
+        sendServerRequest(90, "workspace/applyEdit",
+                          QJsonObject{{"edit", edit}});
+        respond(id, QJsonValue::Null);
       }
     } else if (!id.isUndefined()) {
       respond(id, QJsonValue::Null);

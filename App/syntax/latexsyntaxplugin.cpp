@@ -1,5 +1,4 @@
 #include "latexsyntaxplugin.h"
-#include <QRegularExpression>
 
 QStringList LatexSyntaxPlugin::getSectioningCommands() {
   return {"part",          "chapter",   "section",     "subsection",
@@ -94,112 +93,6 @@ QStringList LatexSyntaxPlugin::getPackageCommands() {
           "theoremstyle",
           "pagestyle",
           "thispagestyle"};
-}
-
-QVector<SyntaxRule> LatexSyntaxPlugin::syntaxRules() const {
-  QVector<SyntaxRule> rules;
-
-  for (const QString &cmd : getSectioningCommands()) {
-    SyntaxRule rule;
-    rule.pattern = QRegularExpression("\\\\(" + cmd + "\\*?)\\b");
-    rule.name = "keyword_0";
-    rules.append(rule);
-  }
-
-  for (const QString &cmd : getPackageCommands()) {
-    SyntaxRule rule;
-    rule.pattern = QRegularExpression("\\\\(" + cmd + ")\\b");
-    rule.name = "keyword_1";
-    rules.append(rule);
-  }
-
-  SyntaxRule beginEndRule;
-  beginEndRule.pattern = QRegularExpression("\\\\(begin|end)\\{[^}]*\\}");
-  beginEndRule.name = "keyword_0";
-  rules.append(beginEndRule);
-
-  for (const QString &cmd : getTextFormattingCommands()) {
-    SyntaxRule rule;
-    rule.pattern = QRegularExpression("\\\\(" + cmd + ")\\b");
-    rule.name = "keyword_2";
-    rules.append(rule);
-  }
-
-  for (const QString &cmd : getReferenceCommands()) {
-    SyntaxRule rule;
-    rule.pattern = QRegularExpression("\\\\(" + cmd + ")\\b");
-    rule.name = "function";
-    rules.append(rule);
-  }
-
-  SyntaxRule generalCommandRule;
-  generalCommandRule.pattern = QRegularExpression("\\\\[A-Za-z@]+");
-  generalCommandRule.name = "keyword_1";
-  rules.append(generalCommandRule);
-
-  SyntaxRule inlineMathRule;
-  inlineMathRule.pattern =
-      QRegularExpression("(?<!\\$)\\$(?!\\$)[^$\\n]+\\$(?!\\$)");
-  inlineMathRule.name = "number";
-  rules.append(inlineMathRule);
-
-  SyntaxRule displayMathRule;
-  displayMathRule.pattern = QRegularExpression("\\$\\$[^$]+\\$\\$");
-  displayMathRule.name = "number";
-  rules.append(displayMathRule);
-
-  SyntaxRule mathDelimiterRule;
-  mathDelimiterRule.pattern = QRegularExpression("\\\\[\\(\\)\\[\\]]");
-  mathDelimiterRule.name = "number";
-  rules.append(mathDelimiterRule);
-
-  SyntaxRule braceRule;
-  braceRule.pattern = QRegularExpression("[{}]");
-  braceRule.name = "keyword_2";
-  rules.append(braceRule);
-
-  SyntaxRule numberRule;
-  numberRule.pattern = QRegularExpression("\\b\\d+\\.?\\d*\\b");
-  numberRule.name = "number";
-  rules.append(numberRule);
-
-  SyntaxRule stringRule;
-  stringRule.pattern = QRegularExpression("\"[^\"]*\"");
-  stringRule.name = "string";
-  rules.append(stringRule);
-
-  SyntaxRule bibEntryRule;
-  bibEntryRule.pattern = QRegularExpression("@[A-Za-z]+\\{[^,}]*");
-  bibEntryRule.name = "class";
-  rules.append(bibEntryRule);
-
-  SyntaxRule commentRule;
-  commentRule.pattern = QRegularExpression("(?<!\\\\)%[^\n]*");
-  commentRule.name = "comment";
-  rules.append(commentRule);
-
-  return rules;
-}
-
-QVector<MultiLineBlock> LatexSyntaxPlugin::multiLineBlocks() const {
-  QVector<MultiLineBlock> blocks;
-
-  MultiLineBlock verbatimBlock;
-  verbatimBlock.startPattern = QRegularExpression("\\\\begin\\{verbatim\\}");
-  verbatimBlock.endPattern = QRegularExpression("\\\\end\\{verbatim\\}");
-  blocks.append(verbatimBlock);
-
-  MultiLineBlock lstBlock;
-  lstBlock.startPattern = QRegularExpression("\\\\begin\\{lstlisting\\}");
-  lstBlock.endPattern = QRegularExpression("\\\\end\\{lstlisting\\}");
-  blocks.append(lstBlock);
-
-  MultiLineBlock commentBlock;
-  commentBlock.startPattern = QRegularExpression("\\\\begin\\{comment\\}");
-  commentBlock.endPattern = QRegularExpression("\\\\end\\{comment\\}");
-  blocks.append(commentBlock);
-
-  return blocks;
 }
 
 QStringList LatexSyntaxPlugin::keywords() const {

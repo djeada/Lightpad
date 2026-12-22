@@ -11,6 +11,9 @@ Lightpad's plugin system allows you to extend the editor with:
 
 Plugins are Qt plugins that implement specific interfaces.
 
+Model servers and tools for the AI assistant use a separate interface; see
+[AI_EXTENSIONS.md](AI_EXTENSIONS.md).
+
 ## Plugin Types
 
 ### Base Plugin (IPlugin)

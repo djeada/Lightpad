@@ -72,6 +72,7 @@ lightpad_test(MainWindowTests test_mainwindow TIMEOUT 300)
 
 # Language support
 lightpad_test(LatexSyntaxPluginTests test_latexsyntaxplugin)
+lightpad_test(LineTokenizerTests test_linetokenizer)
 lightpad_test(DockerfileSyntaxPluginTests test_dockerfilesyntaxplugin)
 lightpad_test(PluginBasedSyntaxHighlighterTests test_pluginbasedsyntaxhighlighter)
 lightpad_test(CompletionInsertionTests test_completioninsertion)
@@ -82,6 +83,7 @@ lightpad_test(CompletionEngineTests test_completionengine)
 lightpad_test(LspClientTests test_lspclient)
 lightpad_test(DiagnosticsManagerTests test_diagnosticsmanager)
 lightpad_test(LanguageFeatureManagerTests test_languagefeaturemanager)
+lightpad_test(EditorIntelligenceTests test_editorintelligence TIMEOUT 120)
 lightpad_test(SymbolNavigationTests test_symbolnavigation)
 lightpad_test(ProblemsPanelTests test_problemspanel)
 lightpad_test(DiagnosticsRegressionTests test_diagnosticsregression)
@@ -160,14 +162,31 @@ lightpad_test(GitBlameWidgetTests test_gitblamewidget)
 lightpad_test(GitSandboxTests test_gitsandbox)
 lightpad_test(GitUiConsistencyTests test_gituiconsistency)
 
+# AI assistant
+lightpad_test(AiProviderTests test_aiprovider)
+lightpad_test(AiEditTests test_aiedit)
+lightpad_test(AiAgentTests test_aiagent)
+lightpad_test(AiFeatureTests test_aifeatures)
+lightpad_test(AiGhostTextTests test_aighosttext)
+lightpad_test(AiMainWindowTests test_aimainwindow TIMEOUT 300)
+# The sample extension is built as documented, so that a change to the
+# extension interface cannot break it unnoticed.
+add_subdirectory(../examples/ai-extension ai-extension)
+add_dependencies(test_aifeatures sampleaiextension)
+target_compile_definitions(test_aifeatures PRIVATE
+    SAMPLE_AI_EXTENSION="$<TARGET_FILE:sampleaiextension>"
+    SAMPLE_MCP_SERVER="${CMAKE_CURRENT_SOURCE_DIR}/../examples/ai-mcp-server/server.py")
+
 # Helper processes the tests talk to
 add_executable(fakedap_adapter unit/fakedapadapter_main.cpp)
 target_link_libraries(fakedap_adapter PRIVATE Qt6::Core Qt6::Network)
 add_dependencies(test_dap fakedap_adapter)
+add_dependencies(test_aifeatures fakedap_adapter)
 
 add_executable(fakelsp_server unit/fakelspserver_main.cpp)
 target_link_libraries(fakelsp_server PRIVATE Qt6::Core)
-foreach(target test_languagefeaturemanager test_symbolnavigation test_lspregression)
+foreach(target test_languagefeaturemanager test_symbolnavigation test_lspregression
+        test_editorintelligence)
     add_dependencies(${target} fakelsp_server)
     target_compile_definitions(${target} PRIVATE
         FAKE_LSP_SERVER_PATH="$<TARGET_FILE:fakelsp_server>")
@@ -187,6 +206,19 @@ if(Python3_Interpreter_FOUND AND NOT WIN32)
         SKIP_RETURN_CODE 2
         LABELS "integration"
         TIMEOUT 60
+    )
+    # What the release workflow runs on every package.
+    add_test(
+        NAME PackageSmoke
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/package_smoke_test.py $<TARGET_FILE:Lightpad>
+    )
+    set(home "${CMAKE_CURRENT_BINARY_DIR}/home/package_smoke")
+    file(MAKE_DIRECTORY "${home}")
+    set_tests_properties(PackageSmoke PROPERTIES
+        SKIP_RETURN_CODE 2
+        LABELS "integration"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DISPLAY=;HOME=${home};XDG_CONFIG_HOME=${home}/config;XDG_DATA_HOME=${home}/data;XDG_CACHE_HOME=${home}/cache"
+        TIMEOUT 180
     )
     add_test(
         NAME DebugConfigurationRestartSmoke

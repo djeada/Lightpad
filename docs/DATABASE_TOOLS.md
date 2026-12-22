@@ -365,3 +365,7 @@ ctest -R DatabaseLive --output-on-failure
 ```
 
 (Lightpad looks for `sqlcmd` in `/opt/mssql-tools18/bin` and `/opt/mssql-tools/bin` inside the container; the 2025 image ships it.)
+
+## AI assistant
+
+For SQL drafts and questions about a schema, see "Databases" in [AI_ASSISTANT.md](AI_ASSISTANT.md).

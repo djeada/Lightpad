@@ -266,6 +266,8 @@ void MainWindow::ensureDatabasePanel() {
         w->applyTheme(theme);
         w->setContentFont(font);
       });
+  connect(databasePanel, &DatabasePanel::askAiRequested, this,
+          &MainWindow::attachResultToAiChat);
   connect(databasePanel, &DatabasePanel::openInEditorRequested, this,
           &MainWindow::openSqlInEditor);
   connect(

@@ -729,6 +729,8 @@ Preferences::Preferences(MainWindow *parent)
 
 Preferences::~Preferences() = default;
 
+void Preferences::showAiPage() { m_navigation->setCurrentRow(m_aiPage); }
+
 void Preferences::updateFontPreview() {
   const auto &c = ThemeEngine::instance().activeTheme().colors;
   const QFont font = m_mainWindow->getFont();
@@ -983,6 +985,14 @@ void Preferences::buildUi() {
   mainLayout->addLayout(colorGrid);
 
   mainLayout->addStretch();
+
+  mainLayout =
+      addPage(tr("AI"),
+              tr("Models that run on your own computer, and what they may see "
+                 "and do."));
+  mainLayout->addWidget(m_mainWindow->createAiSettingsPage(this));
+  m_navigation = navigation;
+  m_aiPage = navigation->count() - 1;
 
   navigation->setCurrentRow(0);
 

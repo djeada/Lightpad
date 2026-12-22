@@ -51,6 +51,10 @@ class DatabasePanel;
 class SymbolNavigationService;
 class DiagnosticsManager;
 class LanguageFeatureManager;
+class EditorIntelligence;
+class ReferencesDialog;
+struct LspLocation;
+struct LspWorkspaceEdit;
 class LspCompletionProvider;
 class NotificationManager;
 class MarkdownPreviewPanel;
@@ -58,6 +62,15 @@ class LatexPreviewPanel;
 struct TestConfiguration;
 struct PythonBackendProject;
 struct DefinitionTarget;
+class AiDebugCollector;
+class AiGhostText;
+class AiPanel;
+class AiPathPolicy;
+class AiWorkspace;
+struct AiDebugSnapshot;
+struct AiTestTarget;
+struct DbResultSet;
+struct TestResult;
 #ifdef HAVE_PDF_SUPPORT
 class PdfViewer;
 #endif
@@ -129,6 +142,15 @@ public:
   LightpadTabWidget *currentTabWidget() const;
   void goToDefinitionAtCursor();
   void renameSymbolAtCursor();
+  // Changes files as a language server asked for; returns how many changes.
+  int applyWorkspaceEdit(const LspWorkspaceEdit &edit);
+  // What the language server can do at the cursor, for menus.
+  QList<QAction *> codeActions() const { return m_codeActions; }
+  // `proposal` is reviewed as it is; without one a model is asked.
+  void editWithAi(const QString &proposal = QString(), bool symbol = false);
+  void explainSelectionWithAi();
+  void addSelectionToAiChat();
+  QWidget *createAiSettingsPage(QWidget *parent);
   void runFileByPath(const QString &filePath);
   void debugFileByPath(const QString &filePath);
   bool requestLspHover(TextArea *area, int line, int column,
@@ -255,6 +277,8 @@ private:
 
   friend class AutoSaveManager;
   friend class TestMainWindow;
+  friend class AiEditorWorkspace;
+  friend class SmokeTest;
   friend class FindReplacePanel;
   Ui::MainWindow *ui;
   Popup *popupTabWidth = nullptr;
@@ -335,6 +359,15 @@ private:
   QLabel *m_testStatusLabel = nullptr;
   DatabasePanel *databasePanel = nullptr;
   QDockWidget *databaseDock = nullptr;
+  std::shared_ptr<AiWorkspace> m_aiWorkspace;
+  AiPanel *aiPanel = nullptr;
+  QDockWidget *aiDock = nullptr;
+  QMenu *m_aiMenu = nullptr;
+  QAction *m_aiToggleAction = nullptr;
+  QAction *m_aiExplainStopAction = nullptr;
+  QToolButton *m_aiStatusButton = nullptr;
+  AiDebugCollector *m_aiDebugCollector = nullptr;
+  std::shared_ptr<AiDebugSnapshot> m_aiDebugSnapshot;
   QToolButton *m_databaseStatusButton = nullptr;
   QMenu *m_databaseMenu = nullptr;
   QMenu *m_databaseConnectionsMenu = nullptr;
@@ -365,7 +398,14 @@ private:
   QString m_lspStatusState;
   QMap<QString, int> m_documentVersions;
   QMap<QString, QTimer *> m_diagnosticsChangeTimers;
-  QMap<QString, QString> m_pendingDiagnosticsTexts;
+  // Editors with changes that the language server has not seen. Their text is
+  // read when it is sent, not on every key.
+  QMap<QString, QPointer<TextArea>> m_pendingDiagnosticsEditors;
+  EditorIntelligence *m_editorIntelligence = nullptr;
+  ReferencesDialog *m_referencesDialog = nullptr;
+  QList<QAction *> m_codeActions;
+  void setupEditorIntelligence();
+  void showLocations(const QString &title, const QList<LspLocation> &locations);
   QMetaObject::Connection m_breakpointsSetConnection;
   QMetaObject::Connection m_breakpointChangedConnection;
   QMetaObject::Connection m_runInTerminalConnection;
@@ -460,8 +500,7 @@ private:
   void openLanguageServerStatusDialog();
   void retryLanguageServerForCurrentFile(const QString &languageId);
   void notifyDiagnosticsFileOpened(const QString &filePath);
-  void notifyDiagnosticsFileChanged(const QString &filePath,
-                                    const QString &text);
+  void notifyDiagnosticsFileChanged(const QString &filePath, TextArea *editor);
   void notifyDiagnosticsFileSaved(const QString &filePath,
                                   TextArea *editor = nullptr);
   void notifyDiagnosticsFileClosed(const QString &filePath);
@@ -508,6 +547,24 @@ private:
   void ensureDebugPanel();
   void ensureTestPanel();
   void revealTestDock();
+
+  void setupAiMenu();
+  void ensureAiPanel();
+  void showAiPanel();
+  void updateAiStatusChip();
+  void setupLocalAi();
+  void showAiPreferences();
+  void suggestWithAi();
+  AiGhostText *ghostTextFor(TextArea *editor);
+  AiPathPolicy aiPolicy() const;
+  bool mayUseWithAi(const QString &path, QString *why = nullptr) const;
+  void updateAiDebugState();
+  void explainStopWithAi();
+  void askAboutStop(const AiDebugSnapshot &snapshot);
+  void repairTestWithAi(const AiTestTarget &target, const TestResult &failure);
+  void attachResultToAiChat(const DbResultSet &rows);
+  // One undo step; keeps the caret and the scroll position.
+  static void replaceEditorText(TextArea *editor, const QString &text);
 
   void setupDatabaseMenu();
   void updateInspectionFonts();

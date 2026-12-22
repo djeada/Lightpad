@@ -117,6 +117,13 @@ void SettingsManager::initializeDefaults() {
   goServer["enabled"] = true;
   languageServersDefaults["go"] = goServer;
 
+  QJsonObject latexServer;
+  latexServer["command"] = "texlab";
+  latexServer["arguments"] = QJsonArray();
+  latexServer["environment"] = QJsonArray();
+  latexServer["enabled"] = true;
+  languageServersDefaults["latex"] = latexServer;
+
   QJsonObject typescriptServer;
   typescriptServer["command"] = "typescript-language-server";
   typescriptServer["arguments"] = QJsonArray({"--stdio"});

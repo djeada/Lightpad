@@ -1,6 +1,6 @@
 # Language Server Setup Guide
 
-Lightpad provides built-in support for language servers across **C/C++, Python, Rust, Go, JavaScript/TypeScript, Java, and Dockerfile**. Language servers power IDE features including diagnostics, code completion, hover information, go-to-definition, find references, rename, formatting, and code actions.
+Lightpad provides built-in support for language servers across **C/C++, Python, Rust, Go, JavaScript/TypeScript, Java, LaTeX, and Dockerfile**. Language servers power IDE features including diagnostics, code completion, hover information, go-to-definition, find references, rename, formatting, and code actions.
 
 ## Supported Languages
 
@@ -13,6 +13,7 @@ Lightpad provides built-in support for language servers across **C/C++, Python, 
 | JavaScript / Node.js | typescript-language-server | `typescript-language-server` | `--stdio` |
 | TypeScript | typescript-language-server | `typescript-language-server` | `--stdio` |
 | Java | Eclipse JDT LS | `jdtls` | _(workspace data directory added automatically)_ |
+| LaTeX | texlab | `texlab` | _(none)_ |
 | Dockerfile | Docker language server | `docker-langserver` | `--stdio` |
 
 ## Installation
@@ -87,6 +88,11 @@ rustup component add rust-analyzer
 # Download from https://github.com/rust-lang/rust-analyzer/releases
 ```
 
+rustup puts a `rust-analyzer` command in `~/.cargo/bin` even when the component
+is not installed. Lightpad shows the command above when that is the case. The
+Rust toolchain must also have a default (`rustup default stable`), or
+rust-analyzer cannot load the project; it says so in the status bar.
+
 Lightpad detects Rust projects via `Cargo.toml`.
 
 ### Go — gopls
@@ -117,6 +123,12 @@ JavaScript module extensions `.mjs`/`.cjs` and TypeScript module extensions
 
 See [Rust, Go, and Node.js workflows](RUST_GO_NODEJS.md) for project runs,
 formatting, and tests.
+
+### LaTeX — texlab
+
+Optional. Adds completion of labels and citations, references and rename to the
+built-in LaTeX support. Install it from your package manager or from
+https://github.com/latex-lsp/texlab/releases.
 
 ## Configuration
 
@@ -240,6 +252,9 @@ When a language server starts, Lightpad negotiates capabilities with it. The fol
 - **Formatting** — Format the current document
 - **Code Actions** — Quick fixes and refactoring suggestions
 - **Semantic Tokens** — Enhanced syntax highlighting from the server
+- **Document Highlight** — Marks all uses of the name at the cursor
+- **Inlay Hints** — Inferred types at the end of a line
+- **Incremental Sync** — Only the changed text is sent while you type
 
 If a server does not support a particular capability, Lightpad will gracefully skip that feature rather than showing errors.
 

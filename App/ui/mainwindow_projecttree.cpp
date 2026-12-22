@@ -1,3 +1,4 @@
+#include "ai/aipanel.h"
 #include "mainwindow_internal.h"
 
 void MainWindow::setProjectRootPath(const QString &path) {
@@ -21,6 +22,8 @@ void MainWindow::setProjectRootPath(const QString &path) {
   if (databasePanel) {
     databasePanel->setWorkspaceFolder(normalizedPath);
   }
+  if (aiPanel)
+    aiPanel->setProject(normalizedPath);
 
   if (previousRoot != normalizedPath) {
     m_treeExpandedPaths.clear();

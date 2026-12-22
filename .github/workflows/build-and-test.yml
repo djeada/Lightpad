@@ -53,6 +53,13 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+      # Only the loopback interface exists here, so an AI feature that needed
+      # another host would fail.
+      - name: Test the AI features without a network
+        run: |
+          sudo unshare --net sh -c "ip link set lo up && \
+            exec sudo -u $USER ctest --test-dir $PWD/build -R '^(Ai|PackageSmoke)' --output-on-failure"
+
       - name: Generate coverage report
         run: |
           # Protocol helpers can be killed while writing profiles. They contain

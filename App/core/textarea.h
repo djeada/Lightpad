@@ -17,6 +17,7 @@
 
 class MainWindow;
 class QSyntaxHighlighter;
+struct SemanticToken;
 class QMimeData;
 class CompletionEngine;
 class CompletionWidget;
@@ -68,6 +69,7 @@ public:
   void setLanguage(const QString &languageId);
   QString language() const;
   void triggerCompletion();
+  bool isCompletionPopupVisible() const;
 
   int lineNumberAreaWidth();
   int fontSize();
@@ -75,6 +77,7 @@ public:
   bool changesUnsaved();
 
   QString getDocumentUri() const;
+  QString resolveFilePath() const;
   void setDocumentUriOverride(const QString &uri) {
     m_documentUriOverride = uri;
   }
@@ -168,6 +171,21 @@ public:
   void clearDiagnostics();
   const QList<LspDiagnostic> &diagnostics() const { return m_diagnostics; }
 
+  // Changes with the text. QTextDocument::revision() also changes with
+  // colours, which say nothing about whether an answer is still valid.
+  int textVersion() const { return m_textVersion; }
+
+  void setSemanticTokens(const QVector<SemanticToken> &tokens);
+  // Marks the uses of the name at the cursor.
+  void setOccurrences(const QList<LspRange> &ranges);
+  // Text to show after lines. It follows them when lines are added above.
+  void setInlayHints(const QMap<int, QString> &hints);
+  QStringList inlayHints() const;
+
+signals:
+  // Tokens from a language server have to be set again.
+  void highlighterReplaced();
+
 protected:
   void resizeEvent(QResizeEvent *event) override;
   void focusOutEvent(QFocusEvent *event) override;
@@ -245,6 +263,9 @@ private:
   QRegularExpression m_searchPattern;
 
   QList<LspDiagnostic> m_diagnostics;
+  QList<LspRange> m_occurrences;
+  int m_textVersion = 0;
+  QVector<QPair<QTextCursor, QString>> m_inlayHints;
 
   void setupTextArea();
   void setTabWidgetIcon(QIcon icon);
@@ -264,7 +285,6 @@ private:
   void updateHighlighterViewport();
   void scheduleHighlighterViewportRefresh();
   void updateLineNumberAreaLayout();
-  QString resolveFilePath() const;
   void invalidateCompletionRequest();
   int effectiveTabWidth() const;
   bool shouldExpandTabsToSpaces() const;

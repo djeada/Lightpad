@@ -64,6 +64,7 @@ class TestPluginBasedSyntaxHighlighter : public QObject {
   Q_OBJECT
 
 private slots:
+  void testFaintColoursAreLifted();
   void testMemberAccess_data();
   void testMemberAccess();
   void testCppExpressionsAndExplicitTypeContexts();
@@ -605,6 +606,7 @@ void TestPluginBasedSyntaxHighlighter::testTypeIndexTracksEditsAndViewport() {
   Theme theme;
   CppSyntaxPlugin plugin;
   QTextDocument document;
+  document.documentLayout(); // Without one, Qt does not report changes.
   PluginBasedSyntaxHighlighter highlighter(&plugin, theme, "", &document);
   document.setPlainText("record();\n" + QString(150, '\n') +
                         "struct record {};\n");
@@ -774,6 +776,23 @@ void TestPluginBasedSyntaxHighlighter::testImportedJavaAndTypeScriptTypes() {
   QCOMPARE(formatAt(document, 1, 20).foreground().color(), theme.typeFormat);
   QCOMPARE(formatAt(document, 2, 23).foreground().color(), theme.typeFormat);
   QCOMPARE(formatAt(document, 3, 17).foreground().color(), theme.typeFormat);
+}
+
+void TestPluginBasedSyntaxHighlighter::testFaintColoursAreLifted() {
+  Theme theme;
+  theme.backgroundColor = QColor("#2e3440");
+  theme.foregroundColor = QColor("#d8dee9");
+  theme.functionFormat = QColor("#88c0d0");
+  theme.singleLineCommentFormat = QColor("#3b4252");
+  const auto color = [&theme](SyntaxTokenKind kind) {
+    return PluginBasedSyntaxHighlighter::formatForToken(kind, theme)
+        .foreground()
+        .color();
+  };
+  QCOMPARE(color(SyntaxTokenKind::Function), theme.functionFormat);
+  const QColor comment = color(SyntaxTokenKind::Comment);
+  QVERIFY(comment.lightness() > theme.singleLineCommentFormat.lightness());
+  QVERIFY(comment.lightness() < theme.foregroundColor.lightness());
 }
 
 QTEST_MAIN(TestPluginBasedSyntaxHighlighter)

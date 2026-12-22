@@ -73,6 +73,8 @@ signals:
   void serverError(const QString &languageId, const QString &message);
 
   void serverUnavailable(const QString &languageId, const QString &message);
+  // The server is running, and has something to say.
+  void serverMessage(const QString &languageId, const QString &message);
   void serverHealthChanged(const QString &languageId,
                            ServerHealthStatus status);
 

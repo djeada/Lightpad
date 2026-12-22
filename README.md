@@ -7,7 +7,7 @@ Lightpad is a Qt 6-based code editor with a modern UI, built-in language tooling
 ## Highlights
 - Multi-language syntax highlighting with a plugin-based registry
 - Autocompletion with keyword, snippet, and LSP providers
-- LSP features: completion, hover, go-to definition, references, rename, and diagnostics
+- LSP features: completion, hover, go-to definition, references, rename, quick fixes, parameter hints, inferred types, semantic colours and diagnostics
 - Debug Adapter Protocol (DAP) client with breakpoints, sessions, watches, and debug console
 - Git integration: status, diff gutter, staging, commits, branches, remotes, and stash
 - Git object explorer: packfile browsing, hash search across packs and loose
@@ -26,10 +26,17 @@ Lightpad is a Qt 6-based code editor with a modern UI, built-in language tooling
 - FastAPI/Flask backend detection, shared Python environments, project database discovery, and pytest endpoint debugging
 - Database workbench: SQLite, SQL Server, PostgreSQL and MySQL/MariaDB (also inside Docker containers) with connection templates for local and cloud databases, pasted connection URLs, project `.env`/compose detection, multiple connections, schema browser, result grids, exports, column insights and schema-aware SQL completion
 - CSV and TSV table viewer with sorting, row filter, wrapped text and a row details pane
+- Local AI assistant: chat, inline edits, code suggestions and an agent that asks before it writes or runs anything, using models on your own computer ([AI assistant](docs/AI_ASSISTANT.md))
 - Image viewer and optional PDF viewer (Qt6Pdf)
 
 ## Supported languages (built-in syntax plugins)
 Cpp, Python, JavaScript, TypeScript, Java, Rust, Go, HTML, CSS, JSON, YAML, Markdown, LaTeX, Shell, SQL, Make, CMake, Bazel, Meson, Ninja
+
+## Install
+Packages for Linux, macOS and Windows are on the
+[releases page](https://github.com/djeada/Lightpad/releases). See
+[docs/INSTALL.md](docs/INSTALL.md) for supported systems, checksums, updates and
+removal.
 
 ## Build requirements
 - C++17 compiler
@@ -106,9 +113,9 @@ Lightpad stores project-specific settings in a `.lightpad/` directory at the pro
 - `debug/launch.json` for saved run and debug configurations (VS Code format), plus `debug/breakpoints.json` and `debug/watches.json`
 
 User settings are stored in:
-- Linux: `~/.config/lightpad/settings.json` (fallback: `~/.config/lightpad/`)
-- Windows: `%LOCALAPPDATA%/Lightpad/settings.json`
-- macOS: `~/Library/Application Support/Lightpad/settings.json`
+- Linux: `~/.config/Lightpad/Lightpad/settings.json`
+- Windows: `%LOCALAPPDATA%/Lightpad/Lightpad/settings.json`
+- macOS: `~/Library/Preferences/Lightpad/Lightpad/settings.json`
 
 Plugins are discovered from:
 - App dir: `<app>/plugins`
@@ -117,6 +124,10 @@ Plugins are discovered from:
 
 ## Documentation
 - User manual: docs/USER_MANUAL.md
+- Installing, updating and removing: [docs/INSTALL.md](docs/INSTALL.md)
+- AI assistant, privacy and permissions: [docs/AI_ASSISTANT.md](docs/AI_ASSISTANT.md)
+- AI providers, tools and MCP servers: [docs/AI_EXTENSIONS.md](docs/AI_EXTENSIONS.md)
+- Release check of the AI features: [docs/AI_RELEASE_CHECKLIST.md](docs/AI_RELEASE_CHECKLIST.md)
 - Keyboard shortcuts: docs/KEYBOARD_SHORTCUTS.md
 - File explorer and project search: docs/FILE_EXPLORER.md
 - Search and replace across editors and project files: [docs/SEARCH_REPLACE.md](docs/SEARCH_REPLACE.md)

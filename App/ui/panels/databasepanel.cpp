@@ -1,4 +1,5 @@
 #include "databasepanel.h"
+#include "../../ai/aidatabase.h"
 #include "../paneltypography.h"
 #include "../tabnavigation.h"
 
@@ -1901,6 +1902,27 @@ void DatabasePanel::clearResults() {
   updateTabTitles();
 }
 
+bool DatabasePanel::confirmDraft(DbConnection *conn, const QString &script,
+                                 const QStringList &statements) {
+  if (!AiDatabase::isDraft(script))
+    return true;
+  QString why;
+  const DbEngine engine = conn->profile().engine;
+  const bool changes = std::any_of(
+      statements.begin(), statements.end(), [&](const QString &statement) {
+        return !AiDatabase::isReadOnly(statement, engine, &why);
+      });
+  // Asked even when the connection itself does not confirm anything.
+  return !changes ||
+         ThemedMessageBox::question(
+             this, tr("Run on \"%1\"?").arg(conn->profile().name),
+             tr("The AI assistant wrote this script, and it may change "
+                "data.\n\n%1\n\nRun it on \"%2\"?")
+                 .arg(why, conn->profile().name),
+             ThemedMessageBox::Yes | ThemedMessageBox::No,
+             ThemedMessageBox::No) == ThemedMessageBox::Yes;
+}
+
 bool DatabasePanel::confirmStatements(DbConnection *conn,
                                       const QStringList &statements) {
   if (!conn->profile().confirmDestructive) {
@@ -2008,6 +2030,8 @@ void DatabasePanel::addResultTab(const DbResultSet &rs, const Run &run,
   view->applyTheme(m_theme);
   view->setResult(rs, run.engine, run.tableName, elapsedMs);
   connect(view, &DbResultView::statusMessage, this, &DatabasePanel::setStatus);
+  connect(view, &DbResultView::askAiRequested, this,
+          &DatabasePanel::askAiRequested);
   connect(view, &DbResultView::insightsRequested, this, [this, view]() {
     m_insights->setResult(view->result(),
                           m_resultTabs->tabText(m_resultTabs->indexOf(view)));
@@ -2306,6 +2330,8 @@ void DatabasePanel::runFromEditor(const QString &script, int caretOffset,
       statements << st.text;
     }
   }
+  if (!explain && !confirmDraft(c, script, statements))
+    return;
   if (explain) {
     if (statements.isEmpty()) {
       return;

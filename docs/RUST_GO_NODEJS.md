@@ -65,6 +65,13 @@ For example, a saved `.lightpad/run_config.json` can select a Rust binary:
 }
 ```
 
+**Debug** on a file of a Cargo package builds and starts the program that the
+file belongs to: its own binary or example, otherwise the package's
+`default-run` or first binary. The run arguments above apply here too, except
+that `--release` is ignored. With GDB, strings, vectors and maps are shown as
+such, using the printers of your Rust toolchain. CodeLLDB is preferred when it is
+installed.
+
 Project-based run templates declare `projectMarkers` and use `${projectRoot}`
 in their `workingDirectory`. The marker search falls back to the file directory
 when no project is found. `${workspaceFolder}` remains the open workspace,

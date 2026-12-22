@@ -12,6 +12,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Shown by "Lightpad --version". Releases pass the tag.
+set(LIGHTPAD_VERSION "${PROJECT_VERSION}-dev" CACHE STRING "Version to show")
+
 # Option to build tests
 option(BUILD_TESTS "Build the test suite" ON)
 

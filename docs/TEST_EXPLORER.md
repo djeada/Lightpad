@@ -168,3 +168,7 @@ The test explorer is built from four layers:
 4. **Run Manager & UI** (`testrunmanager.h`, `testpanel.h`) — `TestRunManager` orchestrates process execution and parser wiring; `TestPanel` provides the Qt widget with a toolbar, tree view, detail pane, and status bar.
 
 When the user changes the selected configuration in the dropdown, `TestPanel` uses `TestDiscoveryAdapterFactory::createForConfiguration()` to create the matching discovery adapter automatically, so the **Discover** button always works with the right tool.
+
+## AI assistant
+
+To have a failing test repaired, see "Failing tests" in [AI_ASSISTANT.md](AI_ASSISTANT.md).
