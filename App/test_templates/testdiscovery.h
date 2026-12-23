@@ -52,6 +52,11 @@ protected:
   virtual QList<DiscoveredTest> parse(const QString &output,
                                       const QString &workDir) const = 0;
   virtual bool accepts(int exitCode) const { return exitCode == 0; }
+  // Whether the output of a failed command still lists tests.
+  virtual bool isUsable(const QString &output) const {
+    Q_UNUSED(output)
+    return false;
+  }
   // Reads the reason for a failure from the tool's output.
   virtual QString failureText(const QString &output,
                               const QString &errors) const;
@@ -156,9 +161,17 @@ public:
   void discover(const QString &workDir) override;
 
   static QList<DiscoveredTest> parseListOutput(const QString &output);
+  // The output of "go test -json -list", which names each test's package.
+  static QList<DiscoveredTest> parseJsonListOutput(const QString &output);
 
 protected:
   QString toolName() const override { return "go test"; }
+  // One package that does not build must not hide the others.
+  bool isUsable(const QString &output) const override {
+    return !parse(output, {}).isEmpty();
+  }
+  QString failureText(const QString &output,
+                      const QString &errors) const override;
   QList<DiscoveredTest> parse(const QString &output,
                               const QString &workDir) const override;
 };

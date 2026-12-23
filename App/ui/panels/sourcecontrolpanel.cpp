@@ -108,6 +108,15 @@ SourceControlPanel::SourceControlPanel(QWidget *parent)
   m_refreshTimer->setSingleShot(true);
   m_refreshTimer->setInterval(0);
   connect(m_refreshTimer, &QTimer::timeout, this, &SourceControlPanel::refresh);
+  m_messageTimer = new QTimer(this);
+  m_messageTimer->setSingleShot(true);
+  connect(m_messageTimer, &QTimer::timeout, this, [this]() {
+    m_statusLabel->setStyleSheet(
+        statusLineStyle(m_theme, UIStyleHelper::Tone::Neutral));
+    m_statusLabel->setToolTip(QString());
+    if (m_git && m_git->isValidRepository())
+      updateCounts();
+  });
   setupUI();
 }
 
@@ -134,6 +143,11 @@ void SourceControlPanel::setupUI() {
   sandboxAction->setObjectName(QStringLiteral("whatIfSandboxAction"));
   connect(sandboxAction, &QAction::triggered, this,
           &SourceControlPanel::openWhatIfSandbox);
+  auto *bisectAction =
+      workspaceMenu->addAction(tr("Find the commit that broke it…"));
+  bisectAction->setObjectName(QStringLiteral("bisectAction"));
+  connect(bisectAction, &QAction::triggered, this,
+          [this]() { openBisect(QString(), QString()); });
   auto *mirrorAction = workspaceMenu->addAction(tr("Command history…"));
   connect(mirrorAction, &QAction::triggered, this,
           &SourceControlPanel::openCommandMirror);
@@ -144,7 +158,8 @@ void SourceControlPanel::setupUI() {
   workspaceTools->setObjectName(QStringLiteral("sourceControlWorkspaceMenu"));
   workspaceTools->setText(tr("Tools"));
   workspaceTools->setAccessibleName(tr("Repository workspaces"));
-  workspaceTools->setToolTip(tr("Simulation, command history and recovery"));
+  workspaceTools->setToolTip(
+      tr("Simulation, bisect, command history and recovery"));
   workspaceTools->setMenu(workspaceMenu);
   workspaceTools->setPopupMode(QToolButton::InstantPopup);
   headerLayout->addWidget(workspaceTools);
@@ -630,6 +645,7 @@ void SourceControlPanel::setupRepoUI() {
   historyHeaderLayout->setContentsMargins(8, 6, 8, 6);
 
   m_historyToggleButton = new QPushButton("▶", m_historyHeader);
+  m_historyToggleButton->setObjectName("historyToggle");
   m_historyToggleButton->setFixedSize(16, 16);
   historyHeaderLayout->addWidget(m_historyToggleButton);
 
@@ -942,7 +958,7 @@ void SourceControlPanel::updateBranchSelector() {
   QList<GitBranchInfo> branches = m_git->getBranches();
 
   m_branchSelector->clear();
-  int currentIndex = 0;
+  int currentIndex = -1;
 
   for (int i = 0; i < branches.size(); ++i) {
     const GitBranchInfo &branch = branches[i];
@@ -969,6 +985,8 @@ void SourceControlPanel::updateBranchSelector() {
     }
   }
 
+  m_branchSelector->setPlaceholderText(
+      currentBranch == QLatin1String("HEAD") ? tr("Detached HEAD") : QString());
   m_branchSelector->setCurrentIndex(currentIndex);
   m_branchLabel->setText(tr("Branch"));
 
@@ -1335,7 +1353,7 @@ void SourceControlPanel::onItemContextMenu(const QPoint &pos) {
 
   QAction *canvasAction = menu.addAction(tr("Open in Staging Canvas"));
   connect(canvasAction, &QAction::triggered,
-          [this, filePath]() { openStagingCanvas(filePath); });
+          [this, relativePath]() { openStagingCanvas(relativePath); });
 
   QAction *copyPathAction = menu.addAction(tr("Copy Path"));
   copyPathAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_C));
@@ -1426,11 +1444,22 @@ void SourceControlPanel::onHistoryContextMenu(const QPoint &pos) {
   QAction *fixupAction =
       menu.addAction(tr("Create Fixup for This Commit (staged changes)"));
 
+  menu.addSeparator();
+  QAction *timeTravelAction = menu.addAction(tr("Open This Revision…"));
+  timeTravelAction->setObjectName(QStringLiteral("timeTravelAction"));
+  QAction *bisectAction =
+      menu.addAction(tr("It Still Worked Here: Find What Broke It…"));
+  bisectAction->setObjectName(QStringLiteral("bisectFromCommitAction"));
+
   QAction *selected = menu.exec(m_historyTree->mapToGlobal(pos));
   if (!selected)
     return;
 
-  if (selected == viewDiffAction) {
+  if (selected == timeTravelAction) {
+    openTimeTravel(commitHash);
+  } else if (selected == bisectAction) {
+    openBisect(commitHash, QString());
+  } else if (selected == viewDiffAction) {
     emit commitDiffRequested(commitHash, shortHash);
   } else if (selected == copyHashAction) {
     if (multiSelect) {
@@ -1666,7 +1695,8 @@ void SourceControlPanel::updateCounts() {
   if (m_changesLabel) {
     m_changesLabel->setText(tr("Changes (%1)").arg(m_changesCount));
   }
-  if (m_statusLabel) {
+  // A refresh follows most operations. Leave their outcome up for a while.
+  if (m_statusLabel && !m_messageTimer->isActive()) {
     if (m_stagedCount == 0 && m_changesCount == 0) {
       m_statusLabel->setText(tr("Working tree clean - No changes to commit"));
       m_statusLabel->setToolTip(
@@ -2043,8 +2073,12 @@ void SourceControlPanel::openRebaseTimeline() {
   RebaseTimelineDialog dialog(m_git, m_theme, this);
   connect(&dialog, &RebaseTimelineDialog::repositoryChanged, this,
           &SourceControlPanel::scheduleRefresh);
+  // The conflict panel is behind this window.
   connect(&dialog, &RebaseTimelineDialog::resolveConflictsRequested, this,
-          &SourceControlPanel::onResolveConflictsClicked);
+          [this, &dialog]() {
+            dialog.accept();
+            onResolveConflictsClicked();
+          });
   dialog.exec();
   refresh();
 }
@@ -2086,6 +2120,11 @@ void SourceControlPanel::updateStateMap() {
   m_stateMap->setState(m_git->repositoryState());
 }
 
+bool SourceControlPanel::showsRepository() const {
+  const QWidget *page = m_stackedWidget->currentWidget();
+  return page && page->isAncestorOf(m_repoWidget);
+}
+
 void SourceControlPanel::onStateMapLayerActivated(
     RepositoryStateMapWidget::Layer layer) {
   if (!m_git || !m_git->isValidRepository() || !m_stateMap) {
@@ -2096,7 +2135,7 @@ void SourceControlPanel::onStateMapLayerActivated(
   const GitRepositoryState state = m_stateMap->state();
 
   const auto focusTree = [this](QTreeWidget *tree) {
-    if (!tree || m_stackedWidget->currentWidget() != m_repoWidget) {
+    if (!tree || !showsRepository()) {
       return;
     }
     tree->setFocus();
@@ -2137,7 +2176,7 @@ void SourceControlPanel::onStateMapLayerActivated(
   }
 
   case Layer::Branch:
-    if (m_branchSelector && m_stackedWidget->currentWidget() == m_repoWidget) {
+    if (m_branchSelector && showsRepository()) {
       m_branchSelector->setFocus();
       m_branchSelector->showPopup();
     }
@@ -2185,7 +2224,9 @@ void SourceControlPanel::onBranchSelectorChanged(int index) {
       updateBranchSelector();
       return;
     }
-    m_git->checkoutBranch(branchName);
+    if (!m_git->checkoutBranch(branchName)) {
+      updateBranchSelector();
+    }
   }
 }
 
@@ -2239,30 +2280,24 @@ void SourceControlPanel::onDeleteBranchClicked() {
 }
 
 void SourceControlPanel::onOperationCompleted(const QString &message) {
-  m_statusLabel->setText("✓ " + message);
-  m_statusLabel->setStyleSheet(
-      statusLineStyle(m_theme, UIStyleHelper::Tone::Success));
-  m_statusLabel->setToolTip(tr("Success: %1").arg(message));
-
-  QTimer::singleShot(3000, this, [this]() {
-    m_statusLabel->setStyleSheet(
-        statusLineStyle(m_theme, UIStyleHelper::Tone::Neutral));
-    m_statusLabel->setToolTip(QString());
-  });
+  showStatusMessage(QStringLiteral("✓ ") + message, message,
+                    UIStyleHelper::Tone::Success, 3000);
 }
 
 void SourceControlPanel::onErrorOccurred(const QString &error) {
-  m_statusLabel->setText("⚠️ " + error);
-  m_statusLabel->setStyleSheet(
-      statusLineStyle(m_theme, UIStyleHelper::Tone::Error));
-  m_statusLabel->setToolTip(
-      tr("Error: %1\n(This message will auto-clear in 5 seconds)").arg(error));
+  // The label has one line; the reason git gave is on the next ones.
+  showStatusMessage(QStringLiteral("⚠️ ") + error.simplified(), error,
+                    UIStyleHelper::Tone::Error, 10000);
+}
 
-  QTimer::singleShot(5000, this, [this]() {
-    m_statusLabel->setStyleSheet(
-        statusLineStyle(m_theme, UIStyleHelper::Tone::Neutral));
-    m_statusLabel->setToolTip(QString());
-  });
+void SourceControlPanel::showStatusMessage(const QString &text,
+                                           const QString &toolTip,
+                                           UIStyleHelper::Tone tone,
+                                           int duration) {
+  m_statusLabel->setText(text);
+  m_statusLabel->setStyleSheet(statusLineStyle(m_theme, tone));
+  m_statusLabel->setToolTip(toolTip);
+  m_messageTimer->start(duration);
 }
 
 QString SourceControlPanel::statusIcon(GitFileStatus status) const {

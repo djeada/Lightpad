@@ -4,6 +4,7 @@
 #include "../../git/gitintegration.h"
 #include "../../git/gittimetravel.h"
 #include "../../settings/theme.h"
+#include "../uistylehelper.h"
 #include "../widgets/repositorystatemapwidget.h"
 #include <QCheckBox>
 #include <QComboBox>
@@ -105,6 +106,9 @@ private:
   void addEmptyStateItem(QTreeWidget *tree, const QString &text);
   void recolorItems();
   void updateCounts();
+  bool showsRepository() const;
+  void showStatusMessage(const QString &text, const QString &toolTip,
+                         UIStyleHelper::Tone tone, int duration);
   void updateHeaderTitle();
   void updateStateMap();
   void openStagingCanvas(const QString &filePath);
@@ -206,6 +210,7 @@ private:
   int m_stagedCount = 0;
   int m_changesCount = 0;
   QTimer *m_refreshTimer;
+  QTimer *m_messageTimer = nullptr;
 };
 
 #endif

@@ -45,6 +45,9 @@ When you first launch Lightpad:
 1. A new empty file opens automatically
 2. Use `Ctrl+O` to open existing files
 3. Use `Ctrl+N` to create new files
+4. The Source Control panel is open on the right; `Ctrl+Shift+G` hides it
+
+Lightpad opens again with the panels, tabs and panel sizes you left.
 
 ## Basic Usage
 
@@ -63,7 +66,8 @@ without losing them.
 
 ### Opening Files
 
-- **Menu:** File → Open (or `Ctrl+O`)
+- **Menu:** File → Open File (or `Ctrl+O`)
+- **Recent files:** File → Open Recent, or `Ctrl+E` to search them
 - **Drag and drop:** Drag files from file manager onto Lightpad
 - **Command line:** `lightpad filename.txt`
 
@@ -106,6 +110,7 @@ the launch.
 - Each file opens in a new tab
 - Click tabs to switch between files
 - Middle-click or `Ctrl+W` to close a tab
+- `Ctrl+K`, `Ctrl+T` reopens the tab closed last, at the same line
 - Drag tabs to reorder them
 
 ## Features
@@ -292,6 +297,12 @@ Lightpad automatically detects the programming language based on file extension:
 The Source Control panel shows recent commits for the current repository. Right-click a commit in the history list to:
 - **Checkout Commit** to view files at that revision (detached HEAD)
 - **Create Branch** to start a new branch from that commit
+- **Open This Revision…** to look at it, check it out in a second folder, or
+  start a branch there, with a note on what each choice does to your files
+- **It Still Worked Here: Find What Broke It…** to search the commits after it
+  with `git bisect`. Mark each step good or bad, or give a test command and let
+  Git search by itself. **Tools → Find the commit that broke it…** opens the same
+  search, also to go on with one that is running.
 
 ### Merging Branches
 
@@ -340,6 +351,34 @@ my mind**, and `Alt+Down` / `Alt+Up` walk between disagreements. **Save and mark
 fixed** only becomes available once nothing is left undecided; until then the
 file stays unmerged as far as Git is concerned, so partial work is never
 mistaken for a finished file.
+
+### Markdown Preview
+
+**View → Preview Markdown** (`Ctrl+Shift+V`) shows the current Markdown
+file as you type: nested and numbered lists, task lists, tables with aligned
+columns, quotes, fenced and indented code, images and links. **Sync Scroll** in
+its toolbar keeps the preview at the same place as the editor. Raw HTML is shown
+as text, and scripts never run.
+
+### LaTeX
+
+**View → LaTeX Build** opens a panel that builds the document and lists errors
+in the Problems panel, each at the file and line it belongs to. When the open
+file is a chapter, Lightpad builds the document that includes it. If it picks the
+wrong one, name the right one at the top of the chapter:
+
+```latex
+% !TEX root = ../thesis.tex
+```
+
+Changed LaTeX files of the document are saved before a build. **Open PDF** shows
+the result in a tab.
+
+### Image, PDF and Table Viewers
+
+Images, PDF files and CSV tables reload when another program writes them, so a
+plot or a LaTeX document in a tab stays up to date. A PDF keeps its page, and a
+table keeps the selected cell, the scroll position and the column widths.
 
 ### Git Objects and Packfiles
 

@@ -1,6 +1,7 @@
 #include "sqlstatementsplitter.h"
 
 #include <QRegularExpression>
+#include <QSet>
 
 namespace {
 
@@ -75,6 +76,72 @@ bool hasExecutableContent(const QString &text) {
   return !SqlStatementSplitter::stripComments(text).trimmed().isEmpty();
 }
 
+QVector<SqlStatement> splitStatements(const QString &script, DbEngine engine,
+                                      bool keepBatches);
+
+// What a statement holds that the server takes as several.
+QVector<SqlStatement> statementsInside(const QString &statement,
+                                       DbEngine engine) {
+  static const QRegularExpression definition(
+      QStringLiteral("^\\s*(CREATE|ALTER)\\b"),
+      QRegularExpression::CaseInsensitiveOption);
+  if ((engine != DbEngine::SqlServer && engine != DbEngine::MySql) ||
+      definition.match(statement).hasMatch())
+    return {};
+  const auto parts = splitStatements(statement, engine, false);
+  return parts.size() > 1 ? parts : QVector<SqlStatement>();
+}
+
+// Variables end with the batch, so statements that share some run as one.
+// `batch` holds everything between two GO lines.
+QVector<SqlStatement> joinBatch(const QVector<SqlStatement> &batch,
+                                const QString &script) {
+  static const QRegularExpression declares(
+      QStringLiteral("\\bDECLARE\\s+@"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression module(
+      QStringLiteral("^\\s*(?:CREATE(?:\\s+OR\\s+ALTER)?|ALTER)\\s+"
+                     "(?:(PROC|PROCEDURE|TRIGGER)|FUNCTION|VIEW)\\b"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression block(
+      QStringLiteral("\\bBEGIN\\b"), QRegularExpression::CaseInsensitiveOption);
+
+  QVector<SqlStatement> result;
+  qsizetype runStart = 0; // index into batch
+  bool runDeclares = false;
+  const auto endRun = [&](qsizetype end) {
+    if (runDeclares && end - runStart > 1) {
+      SqlStatement whole = batch.at(runStart);
+      whole.end = batch.at(end - 1).end;
+      whole.text = script.mid(whole.start, whole.end - whole.start).trimmed();
+      result.append(whole);
+    } else {
+      result += batch.mid(runStart, end - runStart);
+    }
+    runStart = end;
+    runDeclares = false;
+  };
+  for (qsizetype i = 0; i < batch.size(); ++i) {
+    const QString text = SqlStatementSplitter::stripComments(batch.at(i).text);
+    const auto definition = module.match(text);
+    if (definition.hasMatch()) {
+      endRun(i);
+      runDeclares = declares.match(text).hasMatch();
+      // A body without BEGIN and END goes on to the end of the batch.
+      if (runDeclares && definition.hasCaptured(1) &&
+          !block.match(text).hasMatch()) {
+        endRun(batch.size());
+        return result;
+      }
+      endRun(i + 1);
+    } else {
+      runDeclares = runDeclares || declares.match(text).hasMatch();
+    }
+  }
+  endRun(batch.size());
+  return result;
+}
+
 } // namespace
 
 QString SqlStatementSplitter::stripComments(const QString &sql) {
@@ -121,8 +188,106 @@ QString SqlStatementSplitter::stripComments(const QString &sql) {
   return out;
 }
 
+QString SqlStatementSplitter::unfinishedPart(const QString &statement,
+                                             DbEngine engine) {
+  const QString text = statement.trimmed();
+  if (engine == DbEngine::PostgreSql && text.startsWith('\\')) {
+    return {}; // a psql command
+  }
+  const int n = text.size();
+  int parentheses = 0;
+  int i = 0;
+  while (i < n) {
+    const QChar c = text[i];
+    const QChar next = i + 1 < n ? text[i + 1] : QChar();
+    if ((c == '-' && next == '-') || (c == '#' && engine == DbEngine::MySql)) {
+      const int eol = text.indexOf('\n', i);
+      i = eol < 0 ? n : eol;
+      continue;
+    }
+    if (c == '/' && next == '*') {
+      const bool nested =
+          engine == DbEngine::PostgreSql || engine == DbEngine::SqlServer;
+      int depth = 1;
+      i += 2;
+      while (i < n && depth > 0) {
+        const QStringView two = QStringView(text).mid(i, 2);
+        if (two == QLatin1String("*/")) {
+          --depth;
+          i += 2;
+        } else if (nested && two == QLatin1String("/*")) {
+          ++depth;
+          i += 2;
+        } else {
+          ++i;
+        }
+      }
+      if (depth > 0) {
+        return QStringLiteral("a comment (/*)");
+      }
+      continue;
+    }
+    if (c == '\'' || c == '"' || (c == '`' && engine == DbEngine::MySql) ||
+        (c == '[' && engine == DbEngine::SqlServer)) {
+      const QChar close = c == '[' ? QChar(']') : c;
+      const bool escapeString = engine == DbEngine::PostgreSql && c == '\'' &&
+                                i > 0 && text[i - 1].toUpper() == 'E' &&
+                                (i == 1 || !isIdentChar(text[i - 2]));
+      const bool backslash =
+          escapeString || (engine == DbEngine::MySql && c != '`');
+      bool closed = false;
+      for (++i; i < n && !closed; ++i) {
+        if (backslash && text[i] == '\\') {
+          ++i;
+        } else if (text[i] == close) {
+          if (i + 1 < n && text[i + 1] == close) {
+            ++i;
+          } else {
+            closed = true;
+          }
+        }
+      }
+      if (!closed) {
+        return QStringLiteral("a quote (%1)").arg(c);
+      }
+      continue;
+    }
+    if (c == '$' && engine == DbEngine::PostgreSql &&
+        (i == 0 || !isIdentChar(text[i - 1]))) {
+      const int length = dollarTagLength(text, i);
+      if (length > 0) {
+        const QString tag = text.mid(i, length);
+        const int close = text.indexOf(tag, i + length);
+        if (close < 0) {
+          return QStringLiteral("a quote (%1)").arg(tag);
+        }
+        i = close + length;
+        continue;
+      }
+    }
+    if (c == '(') {
+      ++parentheses;
+    } else if (c == ')' && parentheses > 0) {
+      --parentheses;
+    }
+    ++i;
+  }
+  // The other clients send it, and the server says what is wrong.
+  if (parentheses > 0 && engine == DbEngine::PostgreSql) {
+    return QStringLiteral("a parenthesis");
+  }
+  return {};
+}
+
 QVector<SqlStatement> SqlStatementSplitter::split(const QString &script,
                                                   DbEngine engine) {
+  return splitStatements(script, engine, true);
+}
+
+namespace {
+
+QVector<SqlStatement> splitStatements(const QString &script, DbEngine engine,
+                                      bool keepBatches) {
   QVector<SqlStatement> result;
   const int n = script.size();
 
@@ -133,6 +298,18 @@ QVector<SqlStatement> SqlStatementSplitter::split(const QString &script,
   QString firstWords;
   int line = 0;
   int stmtLine = 0;
+  int batchStart = 0; // index into result
+  QString delimiter = QStringLiteral(";");
+
+  auto finishBatch = [&]() {
+    if (keepBatches && engine == DbEngine::SqlServer &&
+        result.size() - batchStart > 1) {
+      const auto batch = joinBatch(result.mid(batchStart), script);
+      result.resize(batchStart);
+      result += batch;
+    }
+    batchStart = result.size();
+  };
 
   auto flush = [&](int endExclusive, int terminatorEnd) {
     if (stmtStart < 0) {
@@ -176,8 +353,22 @@ QVector<SqlStatement> SqlStatementSplitter::split(const QString &script,
       int repeat = 1;
       if (lineIsGo(lineText, &repeat)) {
         flush(i, i);
+        finishBatch();
         i = eol;
         atLineStart = false;
+        continue;
+      }
+    }
+    if (atLineStart && engine == DbEngine::MySql) {
+      // A command of the mysql client, which never reaches the server.
+      static const QRegularExpression command(
+          QStringLiteral("\\G[ \\t]*DELIMITER[ \\t]+(\\S+)[^\\n]*"),
+          QRegularExpression::CaseInsensitiveOption);
+      const auto m = command.match(script, i);
+      if (m.hasMatch()) {
+        flush(i, i);
+        delimiter = m.captured(1);
+        i = m.capturedEnd();
         continue;
       }
     }
@@ -278,16 +469,19 @@ QVector<SqlStatement> SqlStatementSplitter::split(const QString &script,
       }
     }
 
-    if (c == ';') {
-      if (depth <= 0) {
-        flush(i, i + 1);
+    if (QStringView(script).mid(i, delimiter.size()) == delimiter) {
+      if (depth <= 0 || delimiter != QLatin1String(";")) {
+        flush(i, i + delimiter.size());
       }
-      ++i;
+      i += delimiter.size();
       continue;
     }
 
     if (isIdentStart(c)) {
-      const QString word = wordAt(script, i);
+      QString word = wordAt(script, i);
+      // A delimiter such as $$ can follow a word directly.
+      if (const auto at = word.indexOf(delimiter); at > 0)
+        word.truncate(at);
       const QString upper = word.toUpper();
       if (wordIndex < 6) {
         firstWords += upper + QLatin1Char(' ');
@@ -295,6 +489,14 @@ QVector<SqlStatement> SqlStatementSplitter::split(const QString &script,
       ++wordIndex;
       if (engine == DbEngine::Sqlite && wordIndex <= 6 &&
           firstWords.contains(QLatin1String("TRIGGER"))) {
+        trackBlocks = true;
+      }
+      if (engine == DbEngine::MySql && wordIndex <= 6 &&
+          firstWords.startsWith(QLatin1String("CREATE ")) &&
+          (upper == QLatin1String("PROCEDURE") ||
+           upper == QLatin1String("FUNCTION") ||
+           upper == QLatin1String("TRIGGER") ||
+           upper == QLatin1String("EVENT"))) {
         trackBlocks = true;
       }
       if (trackBlocks) {
@@ -313,8 +515,19 @@ QVector<SqlStatement> SqlStatementSplitter::split(const QString &script,
         } else if (upper == QLatin1String("CASE")) {
           ++depth;
         } else if (upper == QLatin1String("END") && depth > 0) {
-
-          --depth;
+          // END IF and the like close what was not counted.
+          static const QSet<QString> uncounted = {"IF", "LOOP", "WHILE",
+                                                  "REPEAT"};
+          const QString next = nextWord(script, i + word.size()).toUpper();
+          if (engine != DbEngine::MySql || !uncounted.contains(next)) {
+            --depth;
+          }
+          if (engine == DbEngine::MySql && next == QLatin1String("CASE")) {
+            // The CASE of END CASE opens nothing.
+            i = script.indexOf(next, i + word.size(), Qt::CaseInsensitive) +
+                next.size();
+            continue;
+          }
         }
       }
       i += qMax<int>(1, word.size());
@@ -324,8 +537,11 @@ QVector<SqlStatement> SqlStatementSplitter::split(const QString &script,
     ++i;
   }
   flush(n, n);
+  finishBatch();
   return result;
 }
+
+} // namespace
 
 SqlStatement SqlStatementSplitter::statementAt(const QString &script,
                                                int offset, DbEngine engine) {
@@ -348,14 +564,56 @@ SqlStatement SqlStatementSplitter::statementAt(const QString &script,
 }
 
 static QString withoutStrings(QString sql) {
-  static const QRegularExpression strings(QStringLiteral("'(?:[^']|'')*'"));
+  // Repeating a group for every character fails on a long string.
+  static const QRegularExpression strings(
+      QStringLiteral("'[^']*(?:''[^']*)*'"));
   return sql.replace(strings, QStringLiteral("''"));
 }
 
+static SqlStatementKind classifyFirst(const QString &clean);
+
 SqlStatementKind SqlStatementSplitter::classify(const QString &statement,
                                                 DbEngine engine) {
-  Q_UNUSED(engine)
   const QString clean = stripComments(statement).trimmed();
+  const SqlStatementKind kind = classifyFirst(clean);
+  const auto parts = statementsInside(clean, engine);
+  for (const SqlStatement &part : parts) {
+    const SqlStatementKind inner = classify(part.text, engine);
+    if (!isReadOnly(inner))
+      return inner;
+  }
+  if (engine == DbEngine::SqlServer) {
+    // Its statements need no semicolon between them, and these words are
+    // reserved, so any of them outside quotes does what it says.
+    static const QRegularExpression names(
+        QStringLiteral("\\[[^\\]]*\\]|\"[^\"]*\""));
+    static const QRegularExpression writes(
+        QStringLiteral("(?<![\\w@#$.])(?:(INSERT|UPDATE|DELETE|"
+                       "MERGE(?!\\s+(?:JOIN|UNION)\\b))|(EXEC|EXECUTE)|"
+                       "TRUNCATE|DROP|ALTER|CREATE|GRANT|REVOKE|DENY)"
+                       "(?![\\w@#$])"),
+        QRegularExpression::CaseInsensitiveOption);
+    const bool declaration =
+        clean.startsWith(QLatin1String("DECLARE"), Qt::CaseInsensitive);
+    if (declaration || isReadOnly(kind)) {
+      const auto match =
+          writes.match(withoutStrings(clean).replace(names, " "));
+      if (match.hasCaptured(1))
+        return SqlStatementKind::Dml;
+      if (match.hasCaptured(2))
+        return SqlStatementKind::Call;
+      if (match.hasMatch())
+        return SqlStatementKind::Ddl;
+      if (declaration)
+        return SqlStatementKind::Session;
+    }
+  }
+  return !parts.isEmpty() && kind == SqlStatementKind::Select
+             ? SqlStatementKind::Session
+             : kind;
+}
+
+static SqlStatementKind classifyFirst(const QString &clean) {
   if (clean.isEmpty()) {
     return SqlStatementKind::Empty;
   }
@@ -452,6 +710,11 @@ bool SqlStatementSplitter::isReadOnly(SqlStatementKind kind) {
 QString SqlStatementSplitter::destructiveWarning(const QString &statement,
                                                  DbEngine engine) {
   const QString clean = stripComments(statement).trimmed();
+  for (const SqlStatement &part : statementsInside(clean, engine)) {
+    const QString warning = destructiveWarning(part.text, engine);
+    if (!warning.isEmpty())
+      return warning;
+  }
   const QString first = wordAt(clean, 0).toUpper();
   if (first == QLatin1String("DROP")) {
     return QStringLiteral("DROP permanently removes an object and its data.");
@@ -469,7 +732,6 @@ QString SqlStatementSplitter::destructiveWarning(const QString &statement,
           .arg(first);
     }
   }
-  Q_UNUSED(engine)
   return {};
 }
 

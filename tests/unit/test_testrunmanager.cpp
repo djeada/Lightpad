@@ -1,3 +1,4 @@
+#include "test_templates/testscope.h"
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -35,6 +36,7 @@ private slots:
   void testRunReplacesStaleResults();
   void testFailedToStartFinishesRun();
   void testFailedTestFilterPerFramework();
+  void testScopesRunsToAPath();
   void testStderrIsEmittedOnce();
   void testShellTemplateQuotesTestName();
   void testRealPytestReportingAndExactRerun();
@@ -596,6 +598,71 @@ void TestTestRunManager::testRealPytestReportingAndExactRerun() {
   QVERIFY(arguments.contains("test_endpoints.py::test_endpoint[author role]"));
   QVERIFY(arguments.contains("test_endpoints.py::test_fixture_error"));
   QVERIFY(!arguments.contains("-k"));
+}
+
+void TestTestRunManager::testScopesRunsToAPath() {
+  QTemporaryDir dir;
+  const QString root = QFileInfo(dir.path()).canonicalFilePath();
+  const auto write = [&](const QString &name, const QByteArray &text) {
+    QDir().mkpath(QFileInfo(root + "/" + name).path());
+    QFile file(root + "/" + name);
+    if (file.open(QIODevice::WriteOnly))
+      file.write(text);
+  };
+  write("Cargo.toml", "");
+  write("src/net/tcp.rs", "");
+  write("src/lib.rs", "");
+  write("tests/api.rs", "");
+  write("tools/Cargo.toml", "");
+  write("tools/src/main.rs", "");
+  write("pkg/a_test.go", "func TestMain(m *testing.M) {}\n"
+                         "func TestA(t *testing.T) {}\n"
+                         "func helper() {}\nfunc ExampleB() {}\n");
+  const auto scoped = [&](const TestConfiguration &config,
+                          const QString &name) {
+    return TestScope::forPath(config, root, root + "/" + name).args;
+  };
+
+  TestConfiguration go;
+  go.command = "go";
+  go.outputFormat = "go_json";
+  go.args = {"test", "-v", "-json", "./..."};
+  QCOMPARE(scoped(go, "pkg"),
+           (QStringList{"test", "-v", "-json", root + "/pkg/..."}));
+  QCOMPARE(scoped(go, "pkg/a_test.go"),
+           (QStringList{"test", "-v", "-json", "-run", "^(TestA|ExampleB)$",
+                        root + "/pkg"}));
+  QCOMPARE(TestScope::forPath(go, root, root).args, go.args);
+
+  TestConfiguration cargo;
+  cargo.command = "cargo";
+  cargo.outputFormat = "cargo";
+  cargo.args = {"test", "--", "--color=never"};
+  QCOMPARE(scoped(cargo, "src/net"),
+           (QStringList{"test", "net::", "--", "--color=never"}));
+  QCOMPARE(scoped(cargo, "src/net/tcp.rs"),
+           (QStringList{"test", "net::tcp::", "--", "--color=never"}));
+  QCOMPARE(scoped(cargo, "src/lib.rs"), cargo.args);
+  QCOMPARE(scoped(cargo, "tests/api.rs"),
+           (QStringList{"test", "--test", "api", "--", "--color=never"}));
+  QCOMPARE(scoped(cargo, "tools"),
+           (QStringList{"test", "--manifest-path", root + "/tools/Cargo.toml",
+                        "--", "--color=never"}));
+
+  TestConfiguration pytest;
+  pytest.outputFormat = "pytest";
+  pytest.args = {"-m", "pytest"};
+  QCOMPARE(scoped(pytest, "tests"),
+           (QStringList{"-m", "pytest", root + "/tests"}));
+
+  const auto selected = [&](const QList<TestScope::GoTest> &tests) {
+    return TestScope::forGoTests(go, tests).args.mid(3);
+  };
+  QCOMPARE(selected({{"ex/a", "TestA"}, {"ex/b", "TestB/x"}}),
+           (QStringList{"-run", "^(TestA|TestB)$", "ex/a", "ex/b"}));
+  QCOMPARE(selected({{"ex/a", "TestA/x"}}),
+           (QStringList{"-run", "^TestA$/^x$", "ex/a"}));
+  QCOMPARE(selected({{"ex/a", "(build)"}}), QStringList{"ex/a"});
 }
 
 QTEST_MAIN(TestTestRunManager)

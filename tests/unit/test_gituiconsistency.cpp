@@ -44,6 +44,7 @@
 #include <QGraphicsView>
 #include <QGroupBox>
 #include <QHeaderView>
+#include <QMenu>
 #include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
@@ -53,6 +54,8 @@
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QThreadPool>
+#include <QTimer>
+#include <QTreeWidget>
 #include <QtTest>
 #include <memory>
 
@@ -75,6 +78,8 @@ Theme lightTheme() {
 class TestGitUiConsistency : public QObject {
   Q_OBJECT
 private slots:
+  void historyMenuOpensRevisionTools_data();
+  void historyMenuOpensRevisionTools();
   void initTestCase();
   void surfaces_data();
   void surfaces();
@@ -637,6 +642,55 @@ void TestGitUiConsistency::actionWrappingPreservesInteraction() {
   QCOMPARE(dialog.findChildren<QWidget *>("gitActionGroup").size(), 1);
   for (auto *button : buttons)
     QVERIFY(button->parentWidget()->rect().contains(button->geometry()));
+}
+
+void TestGitUiConsistency::historyMenuOpensRevisionTools_data() {
+  QTest::addColumn<QString>("action");
+  QTest::addColumn<QString>("dialog");
+  QTest::newRow("time travel") << "timeTravelAction" << "TimeTravelDialog";
+  QTest::newRow("bisect") << "bisectFromCommitAction" << "BisectDialog";
+}
+
+void TestGitUiConsistency::historyMenuOpensRevisionTools() {
+  QFETCH(QString, action);
+  QFETCH(QString, dialog);
+  SourceControlPanel panel;
+  panel.setGitIntegration(&m_git);
+  panel.resize(500, 900);
+  panel.show();
+  auto *toggle = panel.findChild<QPushButton *>("historyToggle");
+  QVERIFY(toggle);
+  toggle->click();
+  QTreeWidget *history = nullptr;
+  QTRY_VERIFY([&]() {
+    for (auto *tree : panel.findChildren<QTreeWidget *>()) {
+      const auto *item = tree->topLevelItem(1);
+      if (item && item->data(0, Qt::UserRole).toString().size() == 40)
+        history = tree;
+    }
+    return history != nullptr;
+  }());
+
+  QString opened;
+  QTimer watch;
+  connect(&watch, &QTimer::timeout, &panel, [&]() {
+    if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+      for (QAction *entry : menu->actions())
+        if (entry->objectName() == action)
+          menu->setActiveAction(entry);
+      QTest::keyClick(menu,
+                      menu->activeAction() ? Qt::Key_Return : Qt::Key_Escape);
+    } else if (auto *modal =
+                   qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+      opened = modal->metaObject()->className();
+      modal->reject();
+    }
+  });
+  watch.start(50);
+  const QRect row = history->visualItemRect(history->topLevelItem(1));
+  QVERIFY(QMetaObject::invokeMethod(&panel, "onHistoryContextMenu",
+                                    Q_ARG(QPoint, row.center())));
+  QCOMPARE(opened, dialog);
 }
 
 QTEST_MAIN(TestGitUiConsistency)

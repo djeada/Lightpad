@@ -10,6 +10,7 @@ class TestCodeFolding : public QObject {
   Q_OBJECT
 
 private slots:
+  void testUnfoldingOpensTheOuterFoldFirst();
   void init();
   void cleanup();
 
@@ -308,6 +309,23 @@ void TestCodeFolding::testReplacingTextDropsStaleFolds() {
 
   QVERIFY(m_manager->foldedBlocks().isEmpty());
   QVERIFY(!m_manager->isFolded(0));
+}
+
+void TestCodeFolding::testUnfoldingOpensTheOuterFoldFirst() {
+  m_document->setPlainText("int main() {\n  if (1) {\n    a();\n  }\n}\n");
+  const auto shown = [this]() {
+    QString lines;
+    for (QTextBlock b = m_document->begin(); b.isValid(); b = b.next())
+      lines += b.isVisible() ? '+' : '-';
+    return lines;
+  };
+  m_manager->foldAll();
+  QCOMPARE(shown(), QString("+----+"));
+  QVERIFY(m_manager->unfoldBlock(2));
+  QCOMPARE(shown(), QString("++--++"));
+  QVERIFY(m_manager->isFolded(1));
+  QVERIFY(m_manager->unfoldBlock(2));
+  QCOMPARE(shown(), QString("++++++"));
 }
 
 QTEST_MAIN(TestCodeFolding)

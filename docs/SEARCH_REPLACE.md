@@ -1,7 +1,7 @@
 # Search and replace
 
-Use **Edit → Find in file** or **Edit → Replace in file** for the current editor,
-and the corresponding **in project** commands for the workspace. The panel keeps
+Use **Search → Find in File** or **Search → Replace in File** for the current
+editor, and the corresponding **in Project** commands for the workspace. The panel keeps
 searching as you type without opening files or moving the editor cursor.
 
 ## Choose what to search

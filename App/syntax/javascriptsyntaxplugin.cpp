@@ -67,7 +67,8 @@ QVector<SyntaxRule> JavaScriptSyntaxPlugin::syntaxRules() const {
   rules.append(regexRule);
 
   SyntaxRule templateRule;
-  templateRule.pattern = QRegularExpression("`(?:\\\\.|[^`\\\\])*`");
+  templateRule.pattern =
+      QRegularExpression("`[^`\\\\]*+(?:\\\\.[^`\\\\]*+)*+`");
   templateRule.name = "interpolated_string";
   rules.append(templateRule);
 
@@ -79,12 +80,14 @@ QVector<SyntaxRule> JavaScriptSyntaxPlugin::syntaxRules() const {
   rules.append(escapeRule);
 
   SyntaxRule stringRule;
-  stringRule.pattern = QRegularExpression("\"(?:\\\\.|[^\"\\\\])*\"");
+  stringRule.pattern =
+      QRegularExpression("\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"");
   stringRule.name = "string";
   rules.append(stringRule);
 
   SyntaxRule singleQuoteRule;
-  singleQuoteRule.pattern = QRegularExpression("'(?:\\\\.|[^'\\\\])*'");
+  singleQuoteRule.pattern =
+      QRegularExpression("'[^'\\\\]*+(?:\\\\.[^'\\\\]*+)*+'");
   singleQuoteRule.name = "string";
   rules.append(singleQuoteRule);
 

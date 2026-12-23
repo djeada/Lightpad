@@ -6,17 +6,19 @@ namespace TextTransforms {
 
 QString sortLinesAscending(const QString &text) {
   QStringList lines = text.split('\n');
-  std::sort(lines.begin(), lines.end(), [](const QString &a, const QString &b) {
-    return a.compare(b, Qt::CaseInsensitive) < 0;
-  });
+  std::stable_sort(lines.begin(), lines.end(),
+                   [](const QString &a, const QString &b) {
+                     return a.compare(b, Qt::CaseInsensitive) < 0;
+                   });
   return lines.join('\n');
 }
 
 QString sortLinesDescending(const QString &text) {
   QStringList lines = text.split('\n');
-  std::sort(lines.begin(), lines.end(), [](const QString &a, const QString &b) {
-    return a.compare(b, Qt::CaseInsensitive) > 0;
-  });
+  std::stable_sort(lines.begin(), lines.end(),
+                   [](const QString &a, const QString &b) {
+                     return a.compare(b, Qt::CaseInsensitive) > 0;
+                   });
   return lines.join('\n');
 }
 

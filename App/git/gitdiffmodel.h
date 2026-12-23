@@ -65,7 +65,10 @@ GitDiffFile parseUnifiedDiff(const QString &diffText);
 
 QList<GitDiffFile> parseUnifiedDiffFiles(const QString &diffText);
 
-QString buildHunkPatch(const GitDiffFile &file, const QList<int> &hunkIndices);
+// Pass reverse as it will be passed to GitIntegration::applyPatch(): it decides
+// which side of the patch has to match the file.
+QString buildHunkPatch(const GitDiffFile &file, const QList<int> &hunkIndices,
+                       bool reverse = false);
 
 QString buildLinePatch(const GitDiffFile &file, int hunkIndex,
                        const QSet<int> &selectedLineIndices, bool reverse);

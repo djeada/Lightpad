@@ -7,6 +7,7 @@
 #include <QString>
 #include <QWidget>
 
+class QFile;
 class QCheckBox;
 class QComboBox;
 class QLabel;
@@ -63,7 +64,8 @@ protected:
 private:
   void setupUi();
   void applyStyle();
-  void reload();
+  void reload(bool keepPlace = false);
+  void readText(QFile &file, qint64 maxBytes);
   void fitColumns();
   // Widths measured before the first show used the wrong font.
   bool m_refitOnShow = true;

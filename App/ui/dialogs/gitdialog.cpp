@@ -1,5 +1,7 @@
 #include "gitdialog.h"
+#include "../../git/gitintegration.h"
 #include "../uimetrics.h"
+#include "../uistylehelper.h"
 #include <QBoxLayout>
 #include <QShowEvent>
 
@@ -35,6 +37,33 @@ void GitDialog::useGitHeading(QLabel *heading, QLabel *description) {
     description->setWordWrap(true);
     description->setMinimumWidth(0);
   }
+}
+
+void GitDialog::showGitErrors(GitIntegration *git) {
+  if (!git)
+    return;
+  connect(git, &GitIntegration::errorOccurred, this, &GitDialog::setGitError);
+  connect(git, &GitIntegration::operationCompleted, this,
+          [this]() { setGitError(QString()); });
+}
+
+void GitDialog::setGitError(const QString &error) {
+  auto *outer = qobject_cast<QVBoxLayout *>(layout());
+  if (!outer || (!m_gitError && error.isEmpty()))
+    return;
+  if (!m_gitError) {
+    m_gitError = new QLabel(this);
+    m_gitError->setObjectName(QStringLiteral("gitDialogError"));
+    m_gitError->setTextFormat(Qt::PlainText);
+    m_gitError->setWordWrap(true);
+    m_gitError->setMinimumWidth(0);
+    m_gitError->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    outer->insertWidget(qMax(0, outer->count() - 1), m_gitError);
+  }
+  m_gitError->setStyleSheet(
+      UIStyleHelper::toneLabelStyle(m_theme, UIStyleHelper::Tone::Error));
+  m_gitError->setText(error);
+  m_gitError->setVisible(!error.isEmpty());
 }
 
 void GitDialog::prepareLayout() {

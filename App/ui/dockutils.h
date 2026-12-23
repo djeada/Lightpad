@@ -5,6 +5,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMainWindow>
+#include <QTabBar>
 #include <QToolButton>
 #include <QtGlobal>
 
@@ -26,6 +27,30 @@ inline QDockWidget::DockWidgetFeatures toolPanelFeatures() {
 inline QMainWindow::DockOptions mainWindowDockOptions() {
   return QMainWindow::AllowTabbedDocks | QMainWindow::AllowNestedDocks |
          QMainWindow::AnimatedDocks | QMainWindow::GroupedDragging;
+}
+
+// Unlike isVisible(), false for a panel behind another tab of its dock area.
+inline bool isInFront(const QDockWidget *dock) {
+  return dock && dock->isVisible() && !dock->visibleRegion().isEmpty();
+}
+
+// The size of a panel for QMainWindow::resizeDocks(), which counts the tab bar
+// below the panel too.
+inline int areaSize(const QMainWindow *window, const QDockWidget *dock,
+                    Qt::Orientation orientation) {
+  if (orientation == Qt::Horizontal)
+    return dock->width();
+  const QRect panel = dock->geometry();
+  const auto bars =
+      window->findChildren<QTabBar *>(QString(), Qt::FindDirectChildrenOnly);
+  for (const QTabBar *bar : bars) {
+    const QRect tabs = bar->geometry();
+    if (bar->isVisible() && tabs.left() <= panel.right() &&
+        tabs.right() >= panel.left() && tabs.top() > panel.top() &&
+        qAbs(tabs.top() - panel.bottom()) <= 2)
+      return tabs.bottom() - panel.top() + 1;
+  }
+  return panel.height();
 }
 
 inline void configureToolPanelDock(QDockWidget *dock) {

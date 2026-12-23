@@ -18,6 +18,7 @@ struct MultiLineBlock {
   QRegularExpression endPattern;
   QTextCharFormat format;
   QString name = "comment";
+  bool firstLineOnly = false; // only at the top of the document
 };
 
 class ISyntaxPlugin : public IPlugin {

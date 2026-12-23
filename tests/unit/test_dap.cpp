@@ -80,6 +80,8 @@ private slots:
   void testBreakpointManagerSingleton();
   void testAddBreakpoint();
   void testRemoveBreakpoint();
+  void testBreakpointsFollowEdits();
+  void testBreakpointsFollowRenamedFiles();
   void testToggleBreakpoint();
   void testBreakpointCondition();
   void testBreakpointLogpoint();
@@ -5739,6 +5741,68 @@ void TestDap::testLargeInspectionFontSurvivesThemesAndDetaching() {
   QCOMPARE(output->font().pointSizeF(), 18.0);
   QCOMPARE(inspectorTitle->font().pointSizeF(), 18.0);
   detach->trigger();
+}
+
+void TestDap::testBreakpointsFollowEdits() {
+  cleanupBreakpoints();
+  BreakpointManager &bm = BreakpointManager::instance();
+  const QString path = "/test/moving.cpp";
+  const auto lines = [&]() {
+    QList<int> result;
+    for (const Breakpoint &bp : bm.breakpointsForFile(path))
+      result << bp.line;
+    std::sort(result.begin(), result.end());
+    return result;
+  };
+  const auto place = [&](const QList<int> &at) {
+    cleanupBreakpoints();
+    for (int line : at) {
+      Breakpoint bp;
+      bp.filePath = path;
+      bp.line = line;
+      bm.addBreakpoint(bp);
+    }
+  };
+  QSignalSpy moved(&bm, &BreakpointManager::breakpointsMoved);
+
+  // Enter at the start of line 5 pushes it down; at its end it stays.
+  place({3, 5, 9});
+  bm.shiftLines(path, 5, true, 5, 1);
+  QCOMPARE(lines(), (QList<int>{3, 6, 10}));
+  place({3, 5, 9});
+  bm.shiftLines(path, 5, false, 5, 1);
+  QCOMPARE(lines(), (QList<int>{3, 5, 10}));
+  // Lines 4 to 7 are deleted, up to the start of line 8.
+  place({3, 5, 6, 8, 9});
+  bm.shiftLines(path, 4, true, 8, -4);
+  QCOMPARE(lines(), (QList<int>{3, 4, 5}));
+  QCOMPARE(moved.count(), 3);
+  bm.shiftLines("/test/other.cpp", 1, true, 1, 3);
+  QCOMPARE(moved.count(), 3);
+  cleanupBreakpoints();
+}
+
+void TestDap::testBreakpointsFollowRenamedFiles() {
+  cleanupBreakpoints();
+  QTemporaryDir dir;
+  QVERIFY(QDir(dir.path()).mkpath("old"));
+  QFile file(dir.filePath("old/a.cpp"));
+  QVERIFY(file.open(QIODevice::WriteOnly));
+  file.close();
+  BreakpointManager &bm = BreakpointManager::instance();
+  Breakpoint bp;
+  bp.filePath = file.fileName();
+  bp.line = 7;
+  bm.addBreakpoint(bp);
+  bp.filePath = dir.filePath("older.cpp");
+  bm.addBreakpoint(bp);
+
+  QVERIFY(QDir(dir.path()).rename("old", "new"));
+  bm.retargetPaths(dir.filePath("old"), dir.filePath("new"));
+  QVERIFY(bm.hasBreakpoint(dir.filePath("new/a.cpp"), 7));
+  QVERIFY(!bm.hasBreakpoint(dir.filePath("old/a.cpp"), 7));
+  QVERIFY(bm.hasBreakpoint(dir.filePath("older.cpp"), 7));
+  cleanupBreakpoints();
 }
 
 QTEST_MAIN(TestDap)

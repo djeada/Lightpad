@@ -97,6 +97,8 @@ LspCompletionProvider::convertItem(const LspCompletionItem &lspItem) const {
         CompletionItem::EditRange{range.start.line, range.start.character,
                                   range.end.line, range.end.character};
   }
+  item.sortText = lspItem.sortText;
+  item.filterText = lspItem.filterText;
   item.detail = lspItem.detail;
   item.documentation = lspItem.documentation;
   item.kind = convertKind(lspItem.kind);

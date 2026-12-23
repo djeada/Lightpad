@@ -24,6 +24,7 @@ class TestGitRebasePlan : public QObject {
   Q_OBJECT
 
 private slots:
+  void testSquashRunThatEndsInAFixup();
   void init();
   void cleanup();
 
@@ -48,6 +49,7 @@ private slots:
   void testRebaseRewordsAgainstARealRepository();
   void testRebaseDropsAgainstARealRepository();
   void testRebaseReordersAgainstARealRepository();
+  void testSquashMessageIsAskedForAtTheEndOfTheRun();
 
 private:
   QTemporaryDir m_tempDir;
@@ -361,6 +363,28 @@ void TestGitRebasePlan::testRebaseReordersAgainstARealRepository() {
   QCOMPARE(log.at(0), QString("second"));
   QCOMPARE(log.at(1), QString("third"));
   QCOMPARE(log.at(2), QString("first"));
+}
+
+void TestGitRebasePlan::testSquashMessageIsAskedForAtTheEndOfTheRun() {
+  GitRebasePlan plan;
+  plan.setEntries({entryFor("aaa1111", "first"),
+                   entryFor("bbb2222", "second", GitRebaseAction::Squash),
+                   entryFor("ccc3333", "third", GitRebaseAction::Fixup),
+                   entryFor("ddd4444", "fourth", GitRebaseAction::Fixup),
+                   entryFor("eee5555", "fifth")});
+  plan.setMessage(1, "Combined");
+  QCOMPARE(plan.pendingMessages(),
+           GitRebaseMessages({{"ddd4444", "Combined"}}));
+}
+
+void TestGitRebasePlan::testSquashRunThatEndsInAFixup() {
+  makeCommits({"first", "second", "third"});
+  GitRebasePlan plan = planFromLog(3);
+  plan.setAction(1, GitRebaseAction::Squash);
+  plan.setAction(2, GitRebaseAction::Fixup);
+  plan.setMessage(1, "Combined");
+  QVERIFY(m_git->startInteractiveRebase("HEAD~3", plan));
+  QCOMPARE(gitOut({"log", "-1", "--format=%B"}).trimmed(), QString("Combined"));
 }
 
 QTEST_MAIN(TestGitRebasePlan)

@@ -179,7 +179,9 @@ QVector<QStringList> CliParsing::parseCsv(const QString &text) {
       if (c == '\r' && i + 1 < n && text[i + 1] == '\n') {
         ++i;
       }
-      if (fieldStarted || !field.isEmpty() || !record.isEmpty()) {
+      // With one column, an empty line is an empty value.
+      if (fieldStarted || !field.isEmpty() || !record.isEmpty() ||
+          (!records.isEmpty() && records.first().size() == 1)) {
         record << field;
         records.append(record);
       }
@@ -429,7 +431,7 @@ public:
       }
     }
     if (!lines.isEmpty() && res.ok) {
-      const QString csv = lines.join('\n');
+      const QString csv = lines.join('\n') + '\n';
       DbResultSet rs = CliParsing::buildResultSet(CliParsing::parseCsv(csv),
                                                   kPgNull, maxRows);
       if (!rs.columns.isEmpty()) {
@@ -500,7 +502,14 @@ public:
   QByteArray frame(const QString &statement, SqlStatementKind kind,
                    const QString &marker) const override {
     // On its own line, or a trailing "-- comment" would swallow it.
-    QString out = statement.trimmed() + QStringLiteral("\n;\n");
+    QString out = statement.trimmed();
+    if (out.contains(';')) {
+      // The client would cut the body of a procedure at its semicolons.
+      out = QStringLiteral("DELIMITER $$LP$$\n%1\n$$LP$$\nDELIMITER ;\n")
+                .arg(out);
+    } else {
+      out += QStringLiteral("\n;\n");
+    }
     if (kind == SqlStatementKind::Dml || kind == SqlStatementKind::Ddl) {
       out += QStringLiteral("SELECT ROW_COUNT() AS lp_rows;\n");
     }
@@ -560,7 +569,7 @@ public:
       }
     }
     if (!lines.isEmpty() && res.ok) {
-      const QString text = lines.join('\n');
+      const QString text = lines.join('\n') + '\n';
       DbResultSet rs = CliParsing::buildResultSet(
           CliParsing::parseBatchTsv(text), QStringLiteral("NULL"), maxRows);
       if (!rs.columns.isEmpty()) {
@@ -663,6 +672,24 @@ public:
     static const QRegularExpression dashLine(QStringLiteral("^-+(\\x1f-+)*$"));
     static const QRegularExpression affected(
         QStringLiteral("^\\((\\d+) rows? affected\\)$"));
+    // A blank line ends a grid only if nothing but a count, another grid or
+    // the end follows. Otherwise it belongs to a value.
+    int blankEnd = -1;
+    const auto endsGrid = [&](int at) {
+      if (!lines[at].isEmpty()) {
+        return false;
+      }
+      if (blankEnd <= at) {
+        blankEnd = at;
+        while (blankEnd < lines.size() && lines[blankEnd].isEmpty()) {
+          ++blankEnd;
+        }
+      }
+      return blankEnd >= lines.size() ||
+             affected.match(lines[blankEnd]).hasMatch() ||
+             (blankEnd + 1 < lines.size() &&
+              dashLine.match(lines[blankEnd + 1]).hasMatch());
+    };
     int idx = 0;
     while (idx < lines.size()) {
       const QString &line = lines[idx];
@@ -684,17 +711,27 @@ public:
         records.append(headerFields);
         const int cols = headerFields.size();
         idx += 2;
-        while (idx < lines.size() && !lines[idx].isEmpty()) {
+        while (idx < lines.size() && !endsGrid(idx)) {
           QString row = lines[idx];
           ++idx;
 
-          while (idx < lines.size() && !lines[idx].isEmpty() &&
+          while (idx < lines.size() && !endsGrid(idx) &&
                  (row.count(kUnitSep) < cols - 1 ||
                   (cols > 1 && lines[idx].count(kUnitSep) < cols - 1))) {
             row += QLatin1Char('\n') + lines[idx];
             ++idx;
           }
           records.append(row.split(kUnitSep));
+        }
+        if (cols == 1 && idx < lines.size() && blankEnd < lines.size()) {
+          // Empty strings at the end look like the blank line before the count.
+          const auto count = affected.match(lines[blankEnd]);
+          const qlonglong rows = count.captured(1).toLongLong();
+          while (count.hasMatch() && records.size() - 1 < rows &&
+                 idx < blankEnd - 1) {
+            records.append(QStringList{QString()});
+            ++idx;
+          }
         }
         DbResultSet rs = CliParsing::buildResultSet(
             records, QStringLiteral("NULL"), maxRows);

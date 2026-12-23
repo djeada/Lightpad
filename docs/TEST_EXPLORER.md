@@ -29,7 +29,7 @@ The panel docks at the bottom of the window by default and can also be placed on
 2. Click the **Discover** button (magnifying-glass icon) to list the tests found in the workspace.
 3. The tree view populates with suites and individual test cases.
 
-The adapter runs the framework-specific list command in the background (for example `pytest --collect-only -q`, `ctest --show-only=json-v1`, `go test -list .* ./...`, or `cargo test -- --list`) and parses the output into a structured tree.
+The adapter runs the framework-specific list command in the background (for example `pytest --collect-only -q`, `ctest --show-only=json-v1`, `go test -json -list` over all packages, or `cargo test -- --list`) and parses the output into a structured tree.
 
 For C projects, select **CTest (C)**. CMake projects should have a configured
 `build/` directory before discovery; Run All also configures and builds it.
@@ -70,7 +70,8 @@ When you trigger a test run from the file tree context menu or from a keyboard s
 
 1. Look up configurations that match the file extension.
 2. Switch the configuration dropdown to that framework.
-3. Run the tests scoped to the file.
+3. Run the tests scoped to the file or folder: its Go package, Cargo crate or
+   test target, pytest path, or Jest path.
 
 ## Filtering Results
 

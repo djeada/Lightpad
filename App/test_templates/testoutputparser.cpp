@@ -163,40 +163,13 @@ void JsonTestParser::parseLine(const QString &line) {
   }
 
   QJsonObject obj = doc.object();
-  if (!obj.contains("testResults"))
-    emit outputLine(line, false);
-
   if (obj.contains("Action")) {
-    QString action = obj["Action"].toString();
-    QString testName = obj["Test"].toString();
-    QString pkg = obj["Package"].toString();
-
-    if (testName.isEmpty())
-      return;
-
-    if (action == "run") {
-      TestResult result;
-      result.id = pkg + "/" + testName;
-      result.name = testName;
-      result.suite = pkg;
-      result.status = TestStatus::Running;
-      emit testStarted(result);
-    } else if (action == "pass" || action == "fail" || action == "skip") {
-      TestResult result;
-      result.id = pkg + "/" + testName;
-      result.name = testName;
-      result.suite = pkg;
-      result.status = (action == "pass")   ? TestStatus::Passed
-                      : (action == "fail") ? TestStatus::Failed
-                      : (action == "skip") ? TestStatus::Skipped
-                                           : TestStatus::Errored;
-      double elapsed = obj["Elapsed"].toDouble();
-      if (elapsed > 0)
-        result.durationMs = static_cast<int>(elapsed * 1000);
-      emit testFinished(result);
-    }
+    parseGoEvent(obj);
     return;
   }
+
+  if (!obj.contains("testResults"))
+    emit outputLine(line, false);
 
   if (obj.contains("testResults")) {
     QJsonArray results = obj["testResults"].toArray();
@@ -269,6 +242,82 @@ void JsonTestParser::parseLine(const QString &line) {
       }
     }
   }
+}
+
+void JsonTestParser::parseGoEvent(const QJsonObject &event) {
+  constexpr qsizetype kMaxOutput = 256 * 1024;
+  const QString action = event["Action"].toString();
+  const QString package = event["Package"].toString();
+  const QString test = event["Test"].toString();
+  const QString id = test.isEmpty() ? package : package + "/" + test;
+
+  if (action == "output" || action == "build-output") {
+    QString text = event["Output"].toString();
+    // The import path of a build is "pkg [pkg.test]".
+    QString &kept =
+        m_goOutput[action == "output"
+                       ? id
+                       : event["ImportPath"].toString().section(' ', 0, 0)];
+    if (kept.size() < kMaxOutput)
+      kept += text;
+    if (text.endsWith('\n'))
+      text.chop(1);
+    emit outputLine(text, false);
+    return;
+  }
+
+  TestResult result;
+  result.id = id;
+  result.name = test;
+  result.suite = package;
+  if (action == "run") {
+    result.status = TestStatus::Running;
+    emit testStarted(result);
+    return;
+  }
+  if (action != "pass" && action != "fail" && action != "skip")
+    return;
+
+  static const QRegularExpression framing(
+      R"(^(=== \w+\s|\s*--- (PASS|FAIL|SKIP): |# |FAIL$|exit status ))");
+  QStringList lines;
+  QString summary;
+  for (const QString &line : m_goOutput.take(id).split('\n')) {
+    if (framing.match(line).hasMatch())
+      continue;
+    lines << line;
+    if (summary.isEmpty())
+      summary = line.trimmed();
+  }
+  const QString output = lines.join('\n').trimmed();
+
+  if (test.isEmpty()) {
+    // The package itself: it did not build, or it stopped outside a test.
+    if (action != "fail" || m_goFailedPackages.contains(package))
+      return;
+    result.name = event.contains("FailedBuild") ||
+                          output.contains("[build failed]") ||
+                          output.contains("[setup failed]")
+                      ? tr("(build)")
+                      : tr("(package)");
+    result.id = package + "/" + result.name;
+    result.status = TestStatus::Errored;
+  } else {
+    result.status = action == "pass"   ? TestStatus::Passed
+                    : action == "fail" ? TestStatus::Failed
+                                       : TestStatus::Skipped;
+  }
+  const double elapsed = event["Elapsed"].toDouble();
+  if (elapsed > 0)
+    result.durationMs = static_cast<int>(elapsed * 1000);
+  result.stdoutOutput = output;
+  if (action != "pass")
+    result.message = summary;
+  if (action == "fail") {
+    result.stackTrace = output;
+    m_goFailedPackages.insert(package);
+  }
+  emit testFinished(result);
 }
 
 PytestParser::PytestParser(QObject *parent) : ITestOutputParser(parent) {}

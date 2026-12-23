@@ -5,7 +5,8 @@ QVector<SyntaxRule> JsonSyntaxPlugin::syntaxRules() const {
   QVector<SyntaxRule> rules;
 
   SyntaxRule keyRule;
-  keyRule.pattern = QRegularExpression("\"[^\"]*\"(?=\\s*:)");
+  keyRule.pattern =
+      QRegularExpression("\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"(?=\\s*:)");
   keyRule.name = "keyword_0";
   rules.append(keyRule);
 
@@ -25,7 +26,8 @@ QVector<SyntaxRule> JsonSyntaxPlugin::syntaxRules() const {
   rules.append(numberRule);
 
   SyntaxRule stringRule;
-  stringRule.pattern = QRegularExpression("\"[^\"]*\"");
+  stringRule.pattern =
+      QRegularExpression("\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"");
   stringRule.name = "string";
   rules.append(stringRule);
 

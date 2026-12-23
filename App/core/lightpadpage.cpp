@@ -2,6 +2,7 @@
 #include "../filetree/explorersearchwidget.h"
 #include "../git/gitintegration.h"
 #include "../run_templates/runtemplatemanager.h"
+#include "../settings/settingsmanager.h"
 #include "../theme/colorcontrast.h"
 #include "../theme/themeengine.h"
 #include "../ui/mainwindow.h"
@@ -132,6 +133,8 @@ LightpadPage::LightpadPage(QWidget *parent, QWidget *viewer) : QWidget(parent) {
     textArea = new TextArea(content);
     minimap = new Minimap(content);
     minimap->setSourceEditor(textArea);
+    minimap->setMinimapVisible(
+        SettingsManager::instance().getValue("showMinimap", true).toBool());
     editorLayout->addWidget(textArea, 1);
     editorLayout->addWidget(minimap);
   }
@@ -231,30 +234,25 @@ LightpadPage::LightpadPage(QWidget *parent, QWidget *viewer) : QWidget(parent) {
   connect(view->fileOperationsController(),
           &FileDirTreeController::actionCompleted, treeSearch,
           &ExplorerSearchWidget::refresh);
-  connect(
-      treeSearch, &ExplorerSearchWidget::navigateRequested, this,
-      [this](const QString &path, int line, int column, int length) {
-        if (!mainWindow)
-          return;
-        mainWindow->openFileAndAddToNewTab(path);
-        TextArea *area = mainWindow->getCurrentTextArea();
-        if (area && line > 0) {
-          const QTextBlock block =
-              area->document()->findBlockByNumber(line - 1);
-          if (block.isValid()) {
-            QTextCursor cursor(block);
-            cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor,
-                                qMin(qMax(0, column - 1), block.length() - 1));
-            cursor.movePosition(
-                QTextCursor::Right, QTextCursor::KeepAnchor,
-                qMin(length, block.length() - 1 - cursor.positionInBlock()));
-            area->setTextCursor(cursor);
-            area->centerCursor();
-          }
-        }
-        if (area)
-          area->setFocus();
-      });
+  connect(treeSearch, &ExplorerSearchWidget::navigateRequested, this,
+          [this](const QString &path, int line, int column, int length) {
+            if (!mainWindow)
+              return;
+            if (line <= 0) {
+              mainWindow->openFileAndAddToNewTab(path);
+              if (TextArea *area = mainWindow->getCurrentTextArea())
+                area->setFocus();
+            } else if (TextArea *area = mainWindow->goToLocation(path, line - 1,
+                                                                 column - 1)) {
+              QTextCursor cursor = area->textCursor();
+              const QTextBlock block = cursor.block();
+              cursor.setPosition(qMin(cursor.position() + length,
+                                      block.position() + block.length() - 1),
+                                 QTextCursor::KeepAnchor);
+              area->setTextCursor(cursor);
+              area->setFocus();
+            }
+          });
 }
 
 QTreeView *LightpadPage::getTreeView() { return treeView; }
@@ -291,7 +289,8 @@ void LightpadPage::refreshTreeVisibility() {
       break;
     }
   }
-  treeContainer->setVisible(m_treeWanted && hosting);
+  treeContainer->setVisible(m_treeWanted && hosting &&
+                            (!mainWindow || mainWindow->isExplorerVisible()));
 }
 
 void LightpadPage::setMinimapVisible(bool flag) {

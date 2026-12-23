@@ -160,9 +160,11 @@ Table parse(const QString &textIn, QChar delimiter, bool hasHeader) {
 }
 
 QVector<Column> inferColumns(const Table &table) {
-  static const QRegularExpression intRe(QStringLiteral("^[-+]?\\d+$"));
+  static const QRegularExpression intRe(QStringLiteral("^-?\\d+$"));
   static const QRegularExpression realRe(
-      QStringLiteral("^[-+]?(\\d+\\.\\d*|\\.\\d+|\\d+)([eE][-+]?\\d+)?$"));
+      QStringLiteral("^-?(\\d+\\.\\d*|\\.\\d+|\\d+)([eE][-+]?\\d+)?$"));
+  // A floating-point column would change digits past these, as in long IDs.
+  constexpr int ExactRealDigits = 15;
   static const QRegularExpression boolRe(
       QStringLiteral("^(true|false)$"),
       QRegularExpression::CaseInsensitiveOption);
@@ -193,6 +195,7 @@ QVector<Column> inferColumns(const Table &table) {
       }
       if (allReal &&
           (!realRe.match(v).hasMatch() ||
+           (v.size() > ExactRealDigits && intRe.match(v).hasMatch()) ||
            (v.size() > 1 && v.startsWith('0') && !v.startsWith("0.")))) {
         allReal = false;
       }

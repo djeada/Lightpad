@@ -69,6 +69,7 @@ CommitCraftingDialog::CommitCraftingDialog(GitIntegration *git,
       m_refreshButton(nullptr), m_closeButton(nullptr), m_updating(false) {
   setWindowTitle(tr("Commit Crafting Workspace"));
   setGitDescription(tr("Organize working changes into focused commits."));
+  showGitErrors(git);
   setMinimumSize(900, 620);
   resize(1080, 740);
 

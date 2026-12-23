@@ -32,6 +32,7 @@ StashShelfDialog::StashShelfDialog(GitIntegration *git, const Theme &theme,
       m_newStashButton(nullptr), m_closeButton(nullptr) {
   setWindowTitle(tr("Stash shelf"));
   setGitDescription(tr("Inspect, compare and restore saved work."));
+  showGitErrors(git);
   setMinimumSize(880, 600);
   resize(1000, 680);
 
@@ -352,6 +353,26 @@ void StashShelfDialog::onRestoreSelectedFiles() {
     ThemedMessageBox::information(
         this, tr("Nothing selected"),
         tr("Select the files you want out of this stash first."));
+    return;
+  }
+
+  QStringList edited;
+  for (const QString &path : paths) {
+    const GitFileInfo status = m_git->getFileStatus(path);
+    if (status.indexStatus != GitFileStatus::Clean ||
+        status.workTreeStatus != GitFileStatus::Clean) {
+      edited << path.toHtmlEscaped();
+    }
+  }
+  if (!edited.isEmpty() &&
+      ThemedMessageBox::question(
+          this, tr("Overwrite your changes?"),
+          tr("These files have changes that are not committed:<br><br>"
+             "<code>%1</code><br><br>Taking them out of the stash replaces "
+             "those changes, and Git has no copy of them. Continue?")
+              .arg(edited.join(QStringLiteral("<br>"))),
+          ThemedMessageBox::Yes | ThemedMessageBox::No,
+          ThemedMessageBox::No) != ThemedMessageBox::Yes) {
     return;
   }
 

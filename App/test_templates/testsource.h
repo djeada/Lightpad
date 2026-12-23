@@ -128,6 +128,40 @@ inline bool rustDefinition(const QString &workspace,
   return true;
 }
 
+// A test is named "import/path/TestName", or ".../TestName/subtest".
+inline bool goDefinition(const QString &workspace, const QString &id,
+                         QString *path, int *line) {
+  static const QRegularExpression parts(
+      R"(^(.+?)/((?:Test|Example|Fuzz)\w*)(?:/.*)?$)");
+  static const QRegularExpression moduleLine(
+      R"(^module\s+"?([^\s"]+))", QRegularExpression::MultilineOption);
+  const auto match = parts.match(id);
+  if (!match.hasMatch())
+    return false;
+  const QRegularExpression function(
+      QStringLiteral(R"(^func\s+%1\s*\()").arg(match.captured(2)),
+      QRegularExpression::MultilineOption);
+  const QString package = match.captured(1) + "/";
+  for (const QString &moduleFile : sourceFiles(workspace, {"go.mod"})) {
+    const auto module = moduleLine.match(sourceCode(moduleFile));
+    if (!module.hasMatch() || !package.startsWith(module.captured(1) + "/"))
+      continue;
+    const QDir directory(QFileInfo(moduleFile).absolutePath() + "/" +
+                         package.mid(module.capturedLength(1) + 1));
+    for (const auto &entry :
+         directory.entryInfoList({"*_test.go"}, QDir::Files)) {
+      const QString code = sourceCode(entry.absoluteFilePath());
+      const auto found = function.match(code);
+      if (!found.hasMatch())
+        continue;
+      *path = entry.absoluteFilePath();
+      *line = code.left(found.capturedStart()).count('\n') + 1;
+      return true;
+    }
+  }
+  return false;
+}
+
 // Fallback for runners without definition metadata. Never executes the source.
 inline int pythonDefinitionLine(const QString &path, QString qualifiedName) {
   qualifiedName = qualifiedName.section('[', 0, 0);

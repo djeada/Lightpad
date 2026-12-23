@@ -16,7 +16,14 @@ public:
 
   void removeFile(const QString &filePath);
 
+  // Follows a renamed file or folder without changing the order.
+  void retargetPaths(const QString &oldPath, const QString &newPath);
+
   QStringList recentFiles() const;
+
+  void addProject(const QString &folderPath);
+
+  QStringList recentProjects() const;
 
   void clearAll();
 
@@ -35,8 +42,10 @@ private:
   void save();
 
   QStringList m_recentFiles;
+  QStringList m_recentProjects;
   int m_maxFiles;
   static const int DEFAULT_MAX_FILES = 20;
+  static const int MAX_PROJECTS = 10;
 };
 
 #endif

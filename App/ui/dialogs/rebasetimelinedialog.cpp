@@ -15,6 +15,7 @@
 #include <QSpinBox>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace {
 
@@ -41,6 +42,7 @@ RebaseTimelineDialog::RebaseTimelineDialog(GitIntegration *git,
   setWindowTitle(tr("Rebase timeline"));
   setGitDescription(
       tr("Reorder, combine and edit commits with a preview of the result."));
+  showGitErrors(git);
   setMinimumSize(880, 620);
   resize(1020, 720);
 
@@ -235,12 +237,22 @@ void RebaseTimelineDialog::onRangeChanged() {
     return;
   }
 
+  // "The last N commits" along the branch itself. A merge brings in more than
+  // that, and a rebase would flatten it.
   const int count = m_countSpin->value();
   m_onto = QStringLiteral("HEAD~%1").arg(count);
+  QString range = m_onto + QStringLiteral("..HEAD");
+  if (m_git->getCommitDetails(m_onto).hash.isEmpty()) {
+    m_onto = QStringLiteral("--root");
+    range = QStringLiteral("HEAD");
+  }
 
   QList<GitCommitInfo> commits =
-      m_git->getCommitLogPage(QStringLiteral("HEAD"), 0, count);
+      m_git->getCommitLogPage(range, 0, m_countSpin->maximum() + 1);
   std::reverse(commits.begin(), commits.end());
+  m_rangeHasMerges = std::any_of(
+      commits.cbegin(), commits.cend(),
+      [](const GitCommitInfo &commit) { return commit.parents.size() > 1; });
 
   const GitSyncState sync = m_git->syncState();
   QSet<QString> publishedHashes;
@@ -265,7 +277,9 @@ void RebaseTimelineDialog::onRangeChanged() {
   }
 
   m_plan.setEntries(entries);
-  m_ontoLabel->setText(tr("onto %1").arg(m_onto));
+  m_ontoLabel->setText(m_onto == QLatin1String("--root")
+                           ? tr("from the first commit")
+                           : tr("onto %1").arg(m_onto));
   rebuildTimeline();
 }
 
@@ -336,7 +350,11 @@ void RebaseTimelineDialog::rebuildPreview() {
   }
 
   m_problemList->clear();
-  const QStringList problems = m_plan.validationProblems();
+  QStringList problems = m_plan.validationProblems();
+  if (m_rangeHasMerges) {
+    problems << tr("This range contains a merge commit, which a rebase would "
+                   "flatten. Choose fewer commits.");
+  }
   for (const QString &problem : problems) {
     QListWidgetItem *item =
         new QListWidgetItem(QStringLiteral("⚠ ") + problem, m_problemList);
@@ -404,12 +422,20 @@ void RebaseTimelineDialog::onStartRebase() {
     return;
   }
 
-  m_git->startInteractiveRebase(m_onto, m_plan);
+  QList<GitRebaseEntry> entries = m_plan.entries();
+  if (!GitUi::askRebaseMessages(this, *m_git, entries)) {
+    return;
+  }
+  GitRebasePlan plan;
+  plan.setEntries(entries);
+  const bool finished = m_git->startInteractiveRebase(m_onto, plan);
   m_rebaseRunning = m_git->isRebaseInProgress();
   updateProgressUi();
   emit repositoryChanged();
 
-  if (!m_rebaseRunning) {
+  // Git can refuse to start, for example because of uncommitted changes. The
+  // reason is shown in the dialog.
+  if (finished && !m_rebaseRunning) {
     accept();
   }
 }

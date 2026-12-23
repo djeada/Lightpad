@@ -3,6 +3,7 @@
 #include "build/cmakeproject.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -59,12 +60,15 @@ class TestCMakeProject : public QObject {
   Q_OBJECT
 
 private slots:
+  void testVariablesThatNameThemselves();
   void testDetection();
   void testFindProjectRoot();
   void testParseTargets();
   void testExecutablePathMapping();
   void testBinaryDirResolution();
   void testTargetForSource();
+  void testVariablesAndOutputDirectories();
+  void testFindBuiltExecutable();
   void testConfigureCommandRequestsDebugInfo();
   void testRealConfigureAndBuild();
 
@@ -231,6 +235,84 @@ void TestCMakeProject::testRealConfigureAndBuild() {
   writeFile(root + "/src/core.cpp", "int broken() { return ; }\n");
   QVERIFY(!project.build(binaryDir, 2, &output, &error));
   QVERIFY(!error.trimmed().isEmpty());
+}
+
+void TestCMakeProject::testVariablesAndOutputDirectories() {
+  const QString root = m_dir.path() + "/vars";
+  QVERIFY(QDir().mkpath(root + "/apps/deep"));
+  writeFile(root + "/CMakeLists.txt",
+            "project(Shop CXX)\n"
+            "set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)\n"
+            "set(SOURCES main.cpp)\n"
+            "list(APPEND SOURCES \"${CMAKE_CURRENT_SOURCE_DIR}/cart.cpp\")\n"
+            "add_executable(${PROJECT_NAME} ${SOURCES})\n"
+            "if(WIN32)\nset(EXTRA a.cpp)\nelse()\nset(EXTRA b.cpp)\nendif()\n"
+            "ADD_EXECUTABLE(tool ${EXTRA})\n"
+            "set_target_properties(tool PROPERTIES OUTPUT_NAME shop-tool\n"
+            "  RUNTIME_OUTPUT_DIRECTORY tools)\n"
+            "add_subdirectory(apps)\n");
+  writeFile(root + "/apps/CMakeLists.txt", "add_subdirectory(deep)\n");
+  writeFile(root + "/apps/deep/CMakeLists.txt",
+            "add_executable(${PROJECT_NAME}-deep x.cpp)\n");
+
+  const auto targets = CMakeProject().parseExecutableTargets(root);
+  QCOMPARE(targets.size(), 3);
+  QCOMPARE(targets[0].name, QString("Shop"));
+  QCOMPARE(targets[1].name, QString("tool"));
+  QCOMPARE(targets[2].name, QString("Shop-deep"));
+  QCOMPARE(CMakeProject::targetForSource(targets, root, root + "/cart.cpp"),
+           QString("Shop"));
+  QCOMPARE(
+      CMakeProject::targetForSource(targets, root, root + "/apps/deep/x.cpp"),
+      QString("Shop-deep"));
+  // Which branch counts is not known here.
+  QVERIFY(CMakeProject::hasUnresolvedSources({targets[1]}));
+  QVERIFY(!CMakeProject::hasUnresolvedSources({targets[0]}));
+#ifndef Q_OS_WIN
+  QCOMPARE(CMakeProject::executablePathFor(targets[0], "/x/build"),
+           QString("/x/build/bin/Shop"));
+  QCOMPARE(CMakeProject::executablePathFor(targets[1], "/x/build"),
+           QString("/x/build/tools/shop-tool"));
+#endif
+}
+
+void TestCMakeProject::testFindBuiltExecutable() {
+#ifndef Q_OS_WIN
+  const QString build = m_dir.path() + "/found";
+  const auto program = [&](const QString &path) {
+    QVERIFY(QDir().mkpath(QFileInfo(build + path).path()));
+    writeFile(build + path, "x");
+    QFile::setPermissions(build + path, QFile::ReadOwner | QFile::ExeOwner);
+  };
+  program("/CMakeFiles/app");
+  QVERIFY(CMakeProject::findBuiltExecutable("app", build).isEmpty());
+  program("/out/Debug/app");
+  QCOMPARE(CMakeProject::findBuiltExecutable("app", build),
+           build + "/out/Debug/app");
+  program("/out/Release/app");
+  QVERIFY(CMakeProject::findBuiltExecutable("app", build).isEmpty());
+#endif
+}
+
+void TestCMakeProject::testVariablesThatNameThemselves() {
+  const QString root = m_dir.path() + "/flags";
+  QVERIFY(QDir().mkpath(root));
+  QString text = "project(Flags CXX)\n";
+  for (int i = 0; i < 40; ++i)
+    text +=
+        QString("set(CMAKE_CXX_FLAGS \"${CMAKE_CXX_FLAGS} -f%1\")\n").arg(i);
+  for (int i = 1; i < 60; ++i)
+    text += QString("set(D%1 \"${D%2} ${D%2} ${D%2}\")\n").arg(i).arg(i - 1);
+  text += "set(SRCS ${SRCS} a.cpp)\nset(SRCS ${SRCS} b.cpp)\n"
+          "add_executable(app ${SRCS})\n";
+  writeFile(root + "/CMakeLists.txt", text);
+  QElapsedTimer timer;
+  timer.start();
+  const auto targets = CMakeProject().parseExecutableTargets(root);
+  QVERIFY2(timer.elapsed() < 5000,
+           qPrintable(QString::number(timer.elapsed())));
+  QCOMPARE(targets.size(), 1);
+  QCOMPARE(targets[0].sources, (QStringList{"a.cpp", "b.cpp"}));
 }
 
 QTEST_MAIN(TestCMakeProject)

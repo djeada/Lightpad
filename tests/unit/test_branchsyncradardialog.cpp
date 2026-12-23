@@ -1,6 +1,7 @@
 #include "git/gitintegration.h"
 #include "settings/theme.h"
 #include "ui/dialogs/branchsyncradardialog.h"
+#include "ui/dialogs/themedmessagebox.h"
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
@@ -10,6 +11,7 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QtTest/QtTest>
 
@@ -17,6 +19,7 @@ class TestBranchSyncRadarDialog : public QObject {
   Q_OBJECT
 
 private slots:
+  void testPushAsksWhenTheUpstreamHasAnotherName();
   void init();
   void cleanup();
 
@@ -251,6 +254,40 @@ void TestBranchSyncRadarDialog::testFetchDoesNotIntegrate() {
   QFile file(m_repoPath + "/f.txt");
   QVERIFY(file.open(QIODevice::ReadOnly));
   QCOMPARE(QString::fromUtf8(file.readAll()), QString("one\n"));
+}
+
+void TestBranchSyncRadarDialog::testPushAsksWhenTheUpstreamHasAnotherName() {
+  QVERIFY(git({"checkout", "-q", "-b", "feature", "--track", "origin/main"}));
+  writeFile("f.txt", "two\n");
+  QVERIFY(git({"commit", "-am", "work"}));
+  const auto tip = [this](const QString &branch) {
+    QProcess process;
+    process.setWorkingDirectory(m_remotePath);
+    process.start("git", {"log", "-1", "--format=%s", branch});
+    process.waitForFinished();
+    return QString::fromUtf8(process.readAllStandardOutput()).trimmed();
+  };
+  const auto answer = [](int button) {
+    QTimer::singleShot(0, qApp, [button]() {
+      auto *box =
+          qobject_cast<ThemedMessageBox *>(QApplication::activeModalWidget());
+      QVERIFY(box && box->button(button));
+      box->button(button)->click();
+    });
+  };
+  BranchSyncRadarDialog dialog(m_git, Theme());
+  auto *push = dialog.findChild<QPushButton *>("radarPushButton");
+
+  answer(ThemedMessageBox::Cancel);
+  push->click();
+  QCOMPARE(tip("main"), QString("base"));
+  QVERIFY(tip("feature").isEmpty());
+
+  answer(ThemedMessageBox::Yes);
+  push->click();
+  QCOMPARE(tip("main"), QString("base"));
+  QCOMPARE(tip("feature"), QString("work"));
+  QCOMPARE(dialog.syncState().upstream, QString("origin/feature"));
 }
 
 QTEST_MAIN(TestBranchSyncRadarDialog)

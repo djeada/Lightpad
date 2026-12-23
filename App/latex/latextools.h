@@ -52,6 +52,9 @@ public:
 
   static QString detectMainFile(const QString &dirPath);
 
+  // The document to build for a file: itself, or the one that includes it.
+  static QString mainFileFor(const QString &filePath);
+
   static QList<LatexLogEntry> parseLatexLog(const QString &logContent);
 
   static QList<LspDiagnostic> lint(const QString &text,

@@ -5,6 +5,7 @@ class TestGitConflictResolution : public QObject {
   Q_OBJECT
 
 private slots:
+  void testOnlyExactMarkersCount();
   void testCleanTextHasNoConflicts();
   void testParsesASingleConflict();
   void testUntouchedResolverRoundTrips();
@@ -374,6 +375,23 @@ void TestGitConflictResolution::testLabelsAreExposed() {
   QCOMPARE(resolver.oursLabel(), QStringLiteral("HEAD"));
   QCOMPARE(resolver.theirsLabel(), QStringLiteral("feature/login"));
   QCOMPARE(countConflictMarkers(twoWayConflict()), 1);
+}
+
+void TestGitConflictResolution::testOnlyExactMarkersCount() {
+  ConflictFileResolver resolver;
+  // A heading's underline, and a conflict inside the shared original.
+  QVERIFY(resolver.load("<<<<<<< HEAD\nTitle\n==========\nmine\n"
+                        "||||||| base\n<<<<<<<<< a\nx\n=========\ny\n"
+                        ">>>>>>>>> b\n=======\nTitle\n==========\ntheirs\n"
+                        ">>>>>>> other\n"));
+  QVERIFY(!resolver.isAmbiguous());
+  resolver.resolveAll(ConflictChoice::Theirs);
+  QCOMPARE(resolver.text(), QString("Title\n==========\ntheirs\n"));
+
+  // A line of exactly seven could end either side.
+  resolver.load("<<<<<<< HEAD\nTitle\n=======\nmine\n=======\nTheirs\n"
+                ">>>>>>> other\n");
+  QVERIFY(resolver.isAmbiguous());
 }
 
 QTEST_MAIN(TestGitConflictResolution)

@@ -77,7 +77,7 @@ void ProcessDiscoveryAdapter::onProcessFinished(int exitCode,
   if ((failed || output.trimmed().isEmpty()) && retry(workDir)) {
     return;
   }
-  if (failed) {
+  if (failed && !isUsable(output)) {
     const QString reason = failureText(output, errors);
     emit discoveryError(
         reason.isEmpty()
@@ -348,13 +348,44 @@ PytestDiscoveryAdapter::parseCollectOutput(const QString &output) {
 
 void GoTestDiscoveryAdapter::discover(const QString &workDir) {
   if (prepare(workDir)) {
-    run("go", {"test", "-list", ".*", "./..."});
+    // Benchmarks are left out: a test run does not include them.
+    run("go", {"test", "-json", "-list", "^(Test|Example|Fuzz)", "./..."});
   }
 }
 
 QList<DiscoveredTest> GoTestDiscoveryAdapter::parse(const QString &output,
                                                     const QString &) const {
-  return parseListOutput(output);
+  return output.trimmed().startsWith('{') ? parseJsonListOutput(output)
+                                          : parseListOutput(output);
+}
+
+QString GoTestDiscoveryAdapter::failureText(const QString &output,
+                                            const QString &errors) const {
+  QString text = errors;
+  for (const QString &line : output.split('\n'))
+    text += QJsonDocument::fromJson(line.toUtf8())
+                .object()
+                .value("Output")
+                .toString();
+  return text.trimmed();
+}
+
+QList<DiscoveredTest>
+GoTestDiscoveryAdapter::parseJsonListOutput(const QString &output) {
+  static const QRegularExpression name(R"(^(Test|Example|Fuzz)\w*$)");
+  QList<DiscoveredTest> results;
+  for (const QString &line : output.split('\n')) {
+    const QJsonObject event = QJsonDocument::fromJson(line.toUtf8()).object();
+    const QString text = event["Output"].toString().trimmed();
+    if (event["Action"].toString() != "output" || !name.match(text).hasMatch())
+      continue;
+    DiscoveredTest test;
+    test.name = text;
+    test.suite = event["Package"].toString();
+    test.id = test.suite + "/" + text; // as reported by a run
+    results.append(test);
+  }
+  return results;
 }
 
 QList<DiscoveredTest>

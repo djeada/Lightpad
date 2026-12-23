@@ -7,8 +7,8 @@
 
 struct NavigationLocation {
   QString filePath;
-  int line;
-  int column;
+  int line = 0;
+  int column = 0;
 
   bool operator==(const NavigationLocation &other) const {
     return filePath == other.filePath && line == other.line &&
@@ -22,13 +22,16 @@ class NavigationHistory : public QObject {
   Q_OBJECT
 
 public:
+  // Positions closer than this many lines count as the same place.
+  static constexpr int kSignificantLines = 5;
+
   explicit NavigationHistory(QObject *parent = nullptr);
   ~NavigationHistory();
 
   void recordLocation(const NavigationLocation &location);
 
   void recordLocationIfSignificant(const NavigationLocation &location,
-                                   int lineThreshold = 5);
+                                   int lineThreshold = kSignificantLines);
 
   NavigationLocation goBack();
 

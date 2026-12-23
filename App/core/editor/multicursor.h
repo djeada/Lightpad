@@ -1,12 +1,14 @@
 #ifndef MULTICURSOR_H
 #define MULTICURSOR_H
 
-#include <QColor>
+#include <QBrush>
 #include <QList>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QTextEdit>
 #include <functional>
 
+class QKeyEvent;
 class QPlainTextEdit;
 class QTextDocument;
 
@@ -34,7 +36,19 @@ public:
 
   void applyToAllCursors(const std::function<void(QTextCursor &)> &operation);
 
-  void updateExtraSelections(const QColor &highlightColor);
+  // Moves every caret for the arrow, word, Home and End keys, with or without
+  // Shift. False if the event is not one of them.
+  bool handleMoveKey(QKeyEvent *event);
+
+  // The selected texts from top to bottom, one per line.
+  QString selectedText() const;
+
+  // Gives each caret its own line of the text if their numbers match, and all
+  // of the text otherwise.
+  void insertText(const QString &text);
+
+  QList<QTextEdit::ExtraSelection>
+  extraSelections(const QBrush &background, const QBrush &foreground) const;
 
   QString lastSelectedWord() const { return m_lastSelectedWord; }
 
@@ -42,6 +56,7 @@ public:
 
 private:
   void mergeOverlappingCursors();
+  QList<QTextCursor> sortedCursors() const;
 
   QPlainTextEdit *m_editor;
   QList<QTextCursor> m_extraCursors;

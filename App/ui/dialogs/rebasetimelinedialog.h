@@ -55,6 +55,8 @@ private:
   void updateProgressUi();
   int currentRow() const;
 
+  bool m_rangeHasMerges = false;
+
   GitIntegration *m_git;
   GitRebasePlan m_plan;
   QString m_onto;

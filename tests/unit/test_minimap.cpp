@@ -1,11 +1,14 @@
 #include "ui/panels/minimap.h"
 #include <QPlainTextEdit>
+#include <QScrollBar>
+#include <QSet>
 #include <QtTest/QtTest>
 
 class TestMinimap : public QObject {
   Q_OBJECT
 
 private slots:
+  void testEndOfALongFileIsDrawn();
   void initTestCase();
   void cleanupTestCase();
   void testInitialization();
@@ -101,6 +104,29 @@ void TestMinimap::testLineNumberFromClick() {
   minimap.updateContent();
 
   QCOMPARE(minimap.sourceEditor(), &editor);
+}
+
+void TestMinimap::testEndOfALongFileIsDrawn() {
+  QPlainTextEdit editor;
+  QString text;
+  for (int i = 0; i < 20000; ++i)
+    text += "some words to draw here\n";
+  editor.setPlainText(text);
+  editor.resize(500, 400);
+  editor.show();
+  Minimap minimap;
+  minimap.setSourceEditor(&editor);
+  minimap.resize(100, 300);
+  minimap.show();
+  editor.verticalScrollBar()->setValue(editor.verticalScrollBar()->maximum());
+  QCoreApplication::processEvents();
+
+  const QImage image = minimap.grab().toImage();
+  QSet<QRgb> colors;
+  for (int y = 0; y < image.height() / 2; ++y)
+    for (int x = 0; x < image.width(); ++x)
+      colors.insert(image.pixel(x, y));
+  QVERIFY2(colors.size() > 1, "the minimap is blank");
 }
 
 QTEST_MAIN(TestMinimap)

@@ -1,6 +1,8 @@
 #include "ui/viewers/imageviewer.h"
 #include <QApplication>
 #include <QImage>
+#include <QLabel>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTest>
 
@@ -8,6 +10,7 @@ class TestImageViewer : public QObject {
   Q_OBJECT
 
 private slots:
+  void testShowsTheChangedFile();
   void initTestCase();
   void testSupportedFormats();
   void testLoadValidImage();
@@ -76,6 +79,37 @@ void TestImageViewer::testZoomFunctions() {
   viewer.actualSize();
 
   QVERIFY(true);
+}
+
+void TestImageViewer::testShowsTheChangedFile() {
+  QTemporaryDir dir;
+  const QString path = dir.filePath("plot.png");
+  const auto draw = [&path](int size) {
+    QImage image(size, size, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    return image.save(path);
+  };
+  QVERIFY(draw(20));
+  ImageViewer viewer;
+  QVERIFY(viewer.loadImage(path));
+  const auto shows = [&viewer](const QString &size) {
+    for (auto *label : viewer.findChildren<QLabel *>())
+      if (label->text().contains(size))
+        return true;
+    return false;
+  };
+  QVERIFY(shows("20 x 20"));
+  QVERIFY(draw(30));
+  QTRY_VERIFY(shows("30 x 30"));
+
+  // Many tools delete the old file first.
+  QVERIFY(QFile::remove(path));
+  QTest::qWait(700);
+  QVERIFY(shows("30 x 30"));
+  QVERIFY(draw(40));
+  QTRY_VERIFY(shows("40 x 40"));
+  QVERIFY(draw(50));
+  QTRY_VERIFY(shows("50 x 50"));
 }
 
 QTEST_MAIN(TestImageViewer)

@@ -30,16 +30,14 @@ signals:
 
   void pathSegmentClicked(const QString &fullPath);
 
-  void siblingRequested(const QString &siblingPath);
-
 private slots:
   void onSegmentClicked();
-  void onDropdownClicked();
 
 private:
   void setupUI();
   void rebuildBreadcrumbs();
   void clearSegments();
+  bool isInProject() const;
   QStringList getPathSegments(const QString &path) const;
   QString buildPathUpTo(int segmentIndex) const;
 

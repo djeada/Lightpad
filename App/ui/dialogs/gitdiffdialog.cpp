@@ -54,6 +54,7 @@ GitDiffDialog::GitDiffDialog(GitIntegration *git, const QString &targetId,
   setModal(true);
   setWindowTitle(tr("Diff Viewer"));
   setGitDescription(tr("Review file changes and compare versions."));
+  showGitErrors(git);
   if (m_target == DiffTarget::File) {
     QFileInfo info(m_targetId);
     m_summaryText =

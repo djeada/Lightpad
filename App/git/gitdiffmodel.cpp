@@ -33,7 +33,7 @@ QString lineMarker(GitDiffLineType type) {
   case GitDiffLineType::Removed:
     return QStringLiteral("-");
   case GitDiffLineType::NoNewline:
-    return QStringLiteral("\\");
+    return QStringLiteral("\\ ");
   case GitDiffLineType::Context:
     break;
   }
@@ -47,6 +47,93 @@ QString renderPatch(const GitDiffFile &file, const QStringList &hunkBlocks) {
   QStringList out = file.headerLines;
   out += hunkBlocks;
   return out.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+// Git looks for a hunk where the new side starts, or the old side when it
+// applies the patch in reverse. Both have to allow for the hunks left out.
+QString renderSelectedHunkHeader(const GitHunk &hunk, int oldCount,
+                                 int newCount, int delta, bool reverse) {
+  const int oldStart = reverse ? hunk.newStart - delta : hunk.oldStart;
+  const int newStart = reverse ? hunk.newStart : hunk.oldStart + delta;
+  return renderHunkHeader(oldStart, oldCount, newStart, newCount, hunk.section);
+}
+
+struct PatchLine {
+  QChar marker;
+  QString text;
+  bool noNewline = false;
+};
+
+// Leaving lines out can move the end of the file, so say again which lines have
+// no line break after them.
+QStringList renderPatchLines(const QList<PatchLine> &lines) {
+  int lastOld = -1;
+  int lastNew = -1;
+  for (int i = 0; i < lines.size(); ++i) {
+    if (lines.at(i).marker != QLatin1Char('+'))
+      lastOld = i;
+    if (lines.at(i).marker != QLatin1Char('-'))
+      lastNew = i;
+  }
+
+  const QString noNewline = QStringLiteral("\\ No newline at end of file");
+  QStringList out;
+  for (int i = 0; i < lines.size(); ++i) {
+    const PatchLine &line = lines.at(i);
+    const bool oldEnd = line.noNewline && i == lastOld;
+    const bool newEnd = line.noNewline && i == lastNew;
+    if (line.marker == QLatin1Char(' ') && oldEnd != newEnd) {
+      // The same text, but only one side has a line break after it.
+      out << QLatin1Char('-') + line.text;
+      if (oldEnd)
+        out << noNewline;
+      out << QLatin1Char('+') + line.text;
+      if (newEnd)
+        out << noNewline;
+      continue;
+    }
+    out << line.marker + line.text;
+    if (oldEnd || newEnd)
+      out << noNewline;
+  }
+  return out;
+}
+
+// A new or deleted file of which some lines stay is an ordinary change.
+QStringList headerForKeptFile(const GitDiffFile &file) {
+  QString oldName;
+  QString newName;
+  for (const QString &line : file.headerLines) {
+    if (line.startsWith(QLatin1String("--- ")))
+      oldName = line.mid(4);
+    else if (line.startsWith(QLatin1String("+++ ")))
+      newName = line.mid(4);
+  }
+  const auto otherSide = [](QString name, QChar from, QChar to) {
+    const int at = name.startsWith(QLatin1Char('"')) ? 1 : 0;
+    if (name.mid(at, 2) == QString(from) + QLatin1Char('/'))
+      name[at] = to;
+    return name;
+  };
+  if (file.isNew)
+    oldName = otherSide(newName, 'b', 'a');
+  else
+    newName = otherSide(oldName, 'a', 'b');
+
+  QStringList header;
+  for (const QString &line : file.headerLines) {
+    if (line.startsWith(QLatin1String("new file mode")) ||
+        line.startsWith(QLatin1String("deleted file mode")) ||
+        line.startsWith(QLatin1String("index ")))
+      continue;
+    if (line.startsWith(QLatin1String("--- ")))
+      header << QStringLiteral("--- ") + oldName;
+    else if (line.startsWith(QLatin1String("+++ ")))
+      header << QStringLiteral("+++ ") + newName;
+    else
+      header << line;
+  }
+  return header;
 }
 
 } // namespace
@@ -220,7 +307,8 @@ GitDiffFile parseUnifiedDiff(const QString &diffText) {
   return files.isEmpty() ? GitDiffFile() : files.first();
 }
 
-QString buildHunkPatch(const GitDiffFile &file, const QList<int> &hunkIndices) {
+QString buildHunkPatch(const GitDiffFile &file, const QList<int> &hunkIndices,
+                       bool reverse) {
   QStringList blocks;
 
   int delta = 0;
@@ -232,9 +320,8 @@ QString buildHunkPatch(const GitDiffFile &file, const QList<int> &hunkIndices) {
     }
 
     QStringList block;
-    block << renderHunkHeader(hunk.oldStart, hunk.oldCount,
-                              hunk.oldStart + delta, hunk.newCount,
-                              hunk.section);
+    block << renderSelectedHunkHeader(hunk, hunk.oldCount, hunk.newCount, delta,
+                                      reverse);
     for (const GitDiffLine &line : hunk.lines) {
       block << lineMarker(line.type) + line.text;
     }
@@ -250,6 +337,7 @@ QString buildLinePatchMulti(const GitDiffFile &file,
                             bool reverse) {
   QStringList blocks;
   int delta = 0;
+  bool keepsFile = false;
 
   for (int index = 0; index < file.hunks.size(); ++index) {
     const GitHunk &hunk = file.hunks.at(index);
@@ -266,60 +354,60 @@ QString buildLinePatchMulti(const GitDiffFile &file,
       continue;
     }
 
-    QStringList body;
+    QList<PatchLine> body;
     int oldCount = 0;
     int newCount = 0;
     bool keptAnyChange = false;
+    bool keptPrevious = false;
 
     for (int lineIndex = 0; lineIndex < hunk.lines.size(); ++lineIndex) {
       const GitDiffLine &line = hunk.lines.at(lineIndex);
 
       if (line.type == GitDiffLineType::NoNewline) {
-        body << QStringLiteral("\\ ") + line.text;
-        continue;
-      }
-      if (line.type == GitDiffLineType::Context) {
-        body << QStringLiteral(" ") + line.text;
-        ++oldCount;
-        ++newCount;
+        if (keptPrevious)
+          body.last().noNewline = true;
         continue;
       }
 
-      const bool isSelected = selected->contains(lineIndex);
-      if (isSelected) {
-        keptAnyChange = true;
-        body << lineMarker(line.type) + line.text;
-        if (line.type == GitDiffLineType::Added) {
-          ++newCount;
-        } else {
-          ++oldCount;
-        }
+      // An unselected line that the file already has stays as it is.
+      const bool isSelected = line.isChange() && selected->contains(lineIndex);
+      const bool isContext =
+          line.type == GitDiffLineType::Context ||
+          (!isSelected && line.type == (reverse ? GitDiffLineType::Added
+                                                : GitDiffLineType::Removed));
+      keptPrevious = isSelected || isContext;
+      if (!keptPrevious)
         continue;
-      }
-
-      const bool keepAsContext = reverse
-                                     ? line.type == GitDiffLineType::Added
-                                     : line.type == GitDiffLineType::Removed;
-      if (keepAsContext) {
-        body << QStringLiteral(" ") + line.text;
+      keptAnyChange |= isSelected;
+      const bool added = line.type == GitDiffLineType::Added;
+      body.append({isContext ? QLatin1Char(' ')
+                   : added   ? QLatin1Char('+')
+                             : QLatin1Char('-'),
+                   line.text});
+      if (isContext || !added)
         ++oldCount;
+      if (isContext || added)
         ++newCount;
-      }
     }
 
     if (!keptAnyChange) {
       continue;
     }
+    keepsFile |= file.isNew ? oldCount > 0 : newCount > 0;
 
     QStringList block;
-    block << renderHunkHeader(hunk.oldStart, oldCount, hunk.oldStart + delta,
-                              newCount, hunk.section);
-    block += body;
+    block << renderSelectedHunkHeader(hunk, oldCount, newCount, delta, reverse);
+    block += renderPatchLines(body);
     blocks << block.join(QLatin1Char('\n'));
 
     delta += newCount - oldCount;
   }
 
+  if (keepsFile && (file.isNew || file.isDeleted)) {
+    GitDiffFile kept = file;
+    kept.headerLines = headerForKeptFile(file);
+    return renderPatch(kept, blocks);
+  }
   return renderPatch(file, blocks);
 }
 

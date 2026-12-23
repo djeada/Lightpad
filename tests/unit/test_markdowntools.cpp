@@ -1,6 +1,7 @@
 #include "markdown/markdowntools.h"
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTest>
@@ -9,6 +10,13 @@ class TestMarkdownTools : public QObject {
   Q_OBJECT
 
 private slots:
+  void testTabs();
+  void testLinkAttributesHoldNoHtml();
+  void testLongImageAddresses();
+  void testToHtmlDeepNesting();
+  void testToHtmlBlocks_data();
+  void testToHtmlBlocks();
+  void testToHtmlLinkTargets();
   void testInlineLinksAreSanitized();
   void testInlineImageInsideLink();
   void testExtractHeadings();
@@ -623,6 +631,144 @@ void TestMarkdownTools::testInlineImageInsideLink() {
            QString("<a href=\"https://example.com\"><img "
                    "src=\"https://img.example/b.svg\" alt=\"badge\" "
                    "style=\"max-width:100%;\"></a> <strong>bold</strong>"));
+}
+
+void TestMarkdownTools::testToHtmlBlocks_data() {
+  QTest::addColumn<QString>("markdown");
+  QTest::addColumn<QString>("body");
+  QTest::newRow("lines of a paragraph")
+      << "one\ntwo\n\nthree" << "<p>one two</p>\n<p>three</p>\n";
+  QTest::newRow("line breaks")
+      << "one  \ntwo\\\nthree" << "<p>one<br>\ntwo<br>\nthree</p>\n";
+  QTest::newRow("nested list")
+      << "- a\n  - b\n    - c\n- d"
+      << "<ul>\n<li>a\n<ul>\n<li>b\n<ul>\n<li>c</li>\n</ul></li>\n</ul></li>\n"
+         "<li>d</li>\n</ul>\n";
+  QTest::newRow("numbers go on after code")
+      << "3. a\n\n   ```sh\n   ls\n   ```\n4. b"
+      << "<ol start=\"3\">\n<li><p>a</p>\n<pre><code class=\"language-sh\">ls\n"
+         "</code></pre></li>\n<li><p>b</p></li>\n</ol>\n";
+  QTest::newRow("list item over two lines")
+      << "- one\n  two\n- three"
+      << "<ul>\n<li>one two</li>\n<li>three</li>\n</ul>\n";
+  QTest::newRow("dash in a paragraph")
+      << "In\n2024. it was\nwarm" << "<p>In 2024. it was warm</p>\n";
+  QTest::newRow("underlined headings")
+      << "Title\n=====\nPart\n---"
+      << "<h1 id=\"title\">Title</h1>\n<h2 id=\"part\">Part</h2>\n";
+  QTest::newRow("rule") << "a\n\n* * *\nb" << "<p>a</p>\n<hr>\n<p>b</p>\n";
+  QTest::newRow("indented code")
+      << "text\n\n    if (a < b)\n\n      c;\n\nend"
+      << "<p>text</p>\n<pre><code>if (a &lt; b)\n\n  c;\n</code></pre>\n"
+         "<p>end</p>\n";
+  QTest::newRow("open fence")
+      << "```\n# x" << "<pre><code># x\n</code></pre>\n";
+  QTest::newRow("fence inside a longer fence")
+      << "````\n```\n````\nx" << "<pre><code>```\n</code></pre>\n<p>x</p>\n";
+  QTest::newRow("quote with a list")
+      << "> - a\n> - b\n\nc"
+      << "<blockquote>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n</blockquote>\n"
+         "<p>c</p>\n";
+  QTest::newRow("table") << "a | b\n:-: | --:\n1 \\| 2 | 3\n4"
+                         << "<table>\n<thead><tr>"
+                            "<th style=\"text-align:center\">a</th>"
+                            "<th style=\"text-align:right\">b</th></tr>"
+                            "</thead><tbody>\n<tr>"
+                            "<td style=\"text-align:center\">1 | 2</td>"
+                            "<td style=\"text-align:right\">3</td></tr>\n<tr>"
+                            "<td style=\"text-align:center\">4</td>"
+                            "<td style=\"text-align:right\"></td></tr>\n"
+                            "</tbody></table>\n";
+  QTest::newRow("header and comment")
+      << "---\ntitle: x\n---\n<!-- a\nb -->\ntext" << "<p>text</p>\n";
+  QTest::newRow("same heading twice")
+      << "# A\n# A" << "<h1 id=\"a\">A</h1>\n<h1 id=\"a-1\">A</h1>\n";
+  QTest::newRow("windows line ends") << "a\r\n\r\nb" << "<p>a</p>\n<p>b</p>\n";
+  QTest::newRow("nothing") << "" << "";
+  QTest::newRow("empty items")
+      << "-\n- a" << "<ul>\n<li></li>\n<li>a</li>\n</ul>\n";
+}
+
+void TestMarkdownTools::testToHtmlBlocks() {
+  QFETCH(QString, markdown);
+  QFETCH(QString, body);
+  const QString html = MarkdownTools::toHtml(markdown);
+  const qsizetype start = html.indexOf("<body>\n") + 7;
+  QCOMPARE(html.mid(start, html.indexOf("</body>") - start), body);
+}
+
+void TestMarkdownTools::testToHtmlLinkTargets() {
+  const auto shown = [](const QString &text) {
+    return MarkdownTools::processInlineFormatting(text);
+  };
+  QCOMPARE(shown("[x](https://a.org/b_(c) \"A title\")."),
+           QString("<a href=\"https://a.org/b_(c)\" title=\"A title\">x</a>."));
+  QCOMPARE(shown("[x](<my file.md>) (y)"),
+           QString("<a href=\"my file.md\">x</a> (y)"));
+  QVERIFY(shown("![p](a.png \"T\")").contains("src=\"a.png\""));
+  QVERIFY(shown("![p](a.png \"T\")").contains("title=\"T\""));
+  QVERIFY(!shown("[x](javascript:alert(1))").contains("javascript:"));
+  QVERIFY(!shown("[x](https://a.org \"a\\\" onclick=\\\"b\")")
+               .contains("\" onclick=\""));
+}
+
+void TestMarkdownTools::testToHtmlDeepNesting() {
+  // Once overflowed the stack.
+  for (const char *marker : {"* ", "> ", ">", "1. "}) {
+    const QString html =
+        MarkdownTools::toHtml(QString(marker).repeated(20000) + "<x>");
+    QVERIFY(html.contains("&lt;x&gt;") && html.endsWith("</html>"));
+  }
+}
+
+void TestMarkdownTools::testLongImageAddresses() {
+  const QString data = "data:image/png;base64," + QString(200000, 'A');
+  const QString html =
+      MarkdownTools::processInlineFormatting("![a](" + data + ")");
+  QVERIFY(html.startsWith("<img src=\"" + data + "\" alt=\"a\""));
+  QElapsedTimer timer;
+  timer.start();
+  MarkdownTools::processInlineFormatting("[a](" + QString(50000, ' ') +
+                                         "x (y)");
+  MarkdownTools::processInlineFormatting(QString("[a](").repeated(20000));
+  MarkdownTools::processInlineFormatting(QString(80000, '['));
+  QVERIFY2(timer.elapsed() < 4000,
+           qPrintable(QString::number(timer.elapsed())));
+}
+
+void TestMarkdownTools::testLinkAttributesHoldNoHtml() {
+  const auto html = [](const QString &text) {
+    return MarkdownTools::processInlineFormatting(text);
+  };
+  QCOMPARE(html("[x](u \"![b](c onmouseover=1)\")"),
+           QString("<a href=\"u\" title=\"![b](c onmouseover=1)\">x</a>"));
+  QCOMPARE(html("[x](u \"see `a` (b)\")"),
+           QString("<a href=\"u\" title=\"see `a` (b)\">x</a>"));
+  QCOMPARE(html("[x](<a b.md>) [`y`](z_(1).md)"),
+           QString("<a href=\"a b.md\">x</a> "
+                   "<a href=\"z_(1).md\"><code>y</code></a>"));
+  QCOMPARE(html("[x](open"), QString("[x](open"));
+}
+
+void TestMarkdownTools::testTabs() {
+  const auto body = [](const QString &markdown) {
+    const QString html = MarkdownTools::toHtml(markdown);
+    const auto start = html.indexOf("<body>\n") + 7;
+    return html.mid(start, html.indexOf("</body>") - start);
+  };
+  QCOMPARE(body("1.\tone\n2.\ttwo"),
+           QString("<ol>\n<li>one</li>\n<li>two</li>\n</ol>\n"));
+  QCOMPARE(body("- a\n\t- b\n\t\t- c"),
+           QString("<ul>\n<li>a\n<ul>\n<li>b\n<ul>\n<li>c</li>\n</ul></li>\n"
+                   "</ul></li>\n</ul>\n"));
+  // A Makefile needs its tabs.
+  QCOMPARE(body("```make\nall:\n\techo hi\n```"),
+           QString("<pre><code class=\"language-make\">all:\n\techo hi\n"
+                   "</code></pre>\n"));
+  QCOMPARE(body("\tall:\n\t\techo hi"),
+           QString("<pre><code>all:\n\techo hi\n</code></pre>\n"));
+  QCOMPARE(body(">\tquoted"),
+           QString("<blockquote>\n<p>quoted</p>\n</blockquote>\n"));
 }
 
 QTEST_MAIN(TestMarkdownTools)

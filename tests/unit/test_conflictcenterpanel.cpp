@@ -17,6 +17,7 @@ class TestConflictCenterPanel : public QObject {
   Q_OBJECT
 
 private slots:
+  void testKeepingASideOfAnUnclearFile();
   void init();
   void cleanup();
 
@@ -32,6 +33,8 @@ private slots:
   void testAttentionIsRaisedOnce();
   void testContinueAndAbortFollowTheOperation_data();
   void testContinueAndAbortFollowTheOperation();
+  void testKeepingOneSideKeepsWhatMerged();
+  void testStashConflictsAreListed();
 
 private:
   QTemporaryDir m_tempDir;
@@ -348,6 +351,77 @@ void TestConflictCenterPanel::testAttentionIsRaisedOnce() {
 
   panel.refresh();
   QCOMPARE(spy.count(), 1);
+}
+
+void TestConflictCenterPanel::testKeepingOneSideKeepsWhatMerged() {
+  QStringList lines;
+  for (int i = 1; i <= 40; ++i)
+    lines << QStringLiteral("line %1").arg(i);
+  const auto text = [&lines](int changed, const QString &value,
+                             bool fix = false) {
+    QStringList copy = lines;
+    copy[changed] = value;
+    if (fix)
+      copy[34] = "fixed";
+    return copy.join('\n') + '\n';
+  };
+  writeFile("long.txt", lines.join('\n') + '\n');
+  QVERIFY(git({"add", "."}));
+  QVERIFY(git({"commit", "-m", "long"}));
+  QVERIFY(git({"checkout", "-q", "-b", "fixes"}));
+  writeFile("long.txt", text(4, "theirs", true));
+  QVERIFY(git({"commit", "-am", "theirs"}));
+  QVERIFY(git({"checkout", "-q", "-"}));
+  writeFile("long.txt", text(4, "ours"));
+  QVERIFY(git({"commit", "-am", "ours"}));
+  git({"merge", "fixes"});
+  QVERIFY(m_git->hasMergeConflicts());
+
+  QVERIFY(m_git->settleConflicts("long.txt", true));
+  QFile file(m_git->repositoryPath() + "/long.txt");
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  QCOMPARE(QString::fromUtf8(file.readAll()), text(4, "ours", true));
+  QVERIFY(!m_git->hasMergeConflicts());
+}
+
+void TestConflictCenterPanel::testStashConflictsAreListed() {
+  writeFile("s.txt", "base\n");
+  QVERIFY(git({"add", "."}));
+  QVERIFY(git({"commit", "-m", "s"}));
+  writeFile("s.txt", "stashed\n");
+  QVERIFY(git({"stash"}));
+  writeFile("s.txt", "committed\n");
+  QVERIFY(git({"commit", "-am", "other"}));
+  git({"stash", "pop"});
+
+  ConflictCenterPanel panel;
+  panel.applyTheme(m_theme);
+  panel.setGitIntegration(m_git);
+  QCOMPARE(panel.unresolvedFileCount(), 1);
+  auto *finish = panel.findChild<QPushButton *>(
+      QStringLiteral("conflictCenterFinishButton"));
+  QVERIFY(finish);
+  QVERIFY(finish->isHidden());
+}
+
+void TestConflictCenterPanel::testKeepingASideOfAnUnclearFile() {
+  writeFile("title.md", "Old\n===\n\nbase\n");
+  QVERIFY(git({"add", "."}));
+  QVERIFY(git({"commit", "-m", "title"}));
+  QVERIFY(git({"checkout", "-q", "-b", "titles"}));
+  writeFile("title.md", "Version\n=======\n\ntheirs\n");
+  QVERIFY(git({"commit", "-am", "theirs"}));
+  QVERIFY(git({"checkout", "-q", "-"}));
+  const QString ours = "Release\n=======\n\nours\n";
+  writeFile("title.md", ours);
+  QVERIFY(git({"commit", "-am", "ours"}));
+  git({"merge", "titles"});
+  QVERIFY(m_git->hasMergeConflicts());
+
+  QVERIFY(m_git->settleConflicts("title.md", true));
+  QFile file(m_git->repositoryPath() + "/title.md");
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  QCOMPARE(QString::fromUtf8(file.readAll()), ours);
 }
 
 QTEST_MAIN(TestConflictCenterPanel)

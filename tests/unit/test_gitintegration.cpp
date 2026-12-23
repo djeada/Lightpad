@@ -13,6 +13,10 @@ class TestGitIntegration : public QObject {
   Q_OBJECT
 
 private slots:
+  void testPatchesHaveContextWhateverTheConfiguration();
+  void testFailedMergeSaysWhy();
+  void testRewritingLeavesAnOpenRebaseAlone();
+  void testRewordKeepsLinesWithHashes();
   void testBlameSummaryReportsNewestCommit();
   void initTestCase();
   void cleanupTestCase();
@@ -71,6 +75,8 @@ private slots:
   void testRestoreFileFromHead();
   void testBranchesIgnoreDetachedHead();
   void testCommitFileStatsWithRename();
+  void testRewordOlderCommit();
+  void testErrorsSayWhy();
 
 private:
   QTemporaryDir m_tempDir;
@@ -1672,6 +1678,109 @@ void TestGitIntegration::testBlameSummaryReportsNewestCommit() {
       GitIntegration::summarizeBlame({line("a1", "Zed", {}, "2025-02-01"),
                                       line("b2", "Zed", {}, "2026-02-01")}),
       QString("1 author (Zed) | 2026-02-01"));
+}
+
+void TestGitIntegration::testRewordOlderCommit() {
+  GitIntegration git;
+  QVERIFY(git.setRepositoryPath(m_repoPath));
+  const auto run = [this](const QStringList &args) {
+    QProcess process;
+    process.setWorkingDirectory(m_repoPath);
+    process.start("git", args);
+    process.waitForFinished();
+    return QString::fromUtf8(process.readAllStandardOutput()).trimmed();
+  };
+  for (const QString name : {"r1", "r2", "r3"}) {
+    QFile file(m_repoPath + "/" + name);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("x");
+    file.close();
+    run({"add", name});
+    run({"commit", "-m", name});
+  }
+  QVERIFY(git.rewordCommit(run({"rev-parse", "HEAD~1"}), "better\n\nwhy"));
+  QCOMPARE(run({"log", "-3", "--format=%s"}), QString("r3\nbetter\nr1"));
+  QCOMPARE(run({"log", "-1", "--skip=1", "--format=%b"}), QString("why"));
+}
+
+void TestGitIntegration::testErrorsSayWhy() {
+  GitIntegration git;
+  QVERIFY(git.setRepositoryPath(m_repoPath));
+  QSignalSpy errors(&git, &GitIntegration::errorOccurred);
+  QVERIFY(!git.checkoutBranch("no-such-branch"));
+  QCOMPARE(errors.count(), 1);
+  const QString message = errors.first().first().toString();
+  QVERIFY2(message.contains("invalid reference"), qPrintable(message));
+}
+
+void TestGitIntegration::testRewordKeepsLinesWithHashes() {
+  const QString repo = makeRepo("reword-hash");
+  commitFileAt(repo, "a.txt", "1\n", "one");
+  const QString middle = commitFileAt(repo, "b.txt", "2\n", "two");
+  commitFileAt(repo, "c.txt", "3\n", "three");
+  GitIntegration git;
+  QVERIFY(git.setRepositoryPath(repo));
+  QVERIFY(git.rewordCommit(middle, "#42 fix the lock\n\n# Why\n;)"));
+  QCOMPARE(
+      gitOutputAt(repo, {"log", "-1", "--skip=1", "--format=%B"}).trimmed(),
+      QString("#42 fix the lock\n\n# Why\n;)"));
+}
+
+void TestGitIntegration::testRewritingLeavesAnOpenRebaseAlone() {
+  const QString repo = makeRepo("open-rebase");
+  commitFileAt(repo, "a.txt", "base\n", "one");
+  const QString middle = commitFileAt(repo, "b.txt", "2\n", "two");
+  QVERIFY(runGitCommandAt(repo, {"checkout", "-q", "-b", "side", "HEAD~1"}));
+  commitFileAt(repo, "a.txt", "side\n", "side");
+  QVERIFY(runGitCommandAt(repo, {"checkout", "-q", "-"}));
+  commitFileAt(repo, "c.txt", "3\n", "three");
+  commitFileAt(repo, "a.txt", "main\n", "four");
+  runGitCommandAt(repo, {"rebase", "side"});
+  GitIntegration git;
+  QVERIFY(git.setRepositoryPath(repo));
+  QVERIFY(git.isRebaseInProgress());
+  writeFileAt(repo + "/a.txt", "resolved\n");
+  const QString replayed = gitOutputAt(repo, {"rev-parse", "HEAD~1"}).trimmed();
+
+  QSignalSpy errors(&git, &GitIntegration::errorOccurred);
+  QVERIFY(!git.rewordCommit(replayed, "new"));
+  QVERIFY(!git.dropCommit(replayed));
+  QVERIFY(!git.dropCommit(gitOutputAt(repo, {"rev-parse", "HEAD"}).trimmed()));
+  QCOMPARE(errors.count(), 3);
+  QVERIFY2(errors.first().first().toString().contains("in progress"),
+           qPrintable(errors.first().first().toString()));
+  QVERIFY(git.isRebaseInProgress());
+  QCOMPARE(readFileAt(repo + "/a.txt"), QString("resolved\n"));
+  Q_UNUSED(middle)
+}
+
+void TestGitIntegration::testFailedMergeSaysWhy() {
+  const QString repo = makeRepo("merge-why");
+  commitFileAt(repo, "a.txt", "1\n", "one");
+  QVERIFY(runGitCommandAt(repo, {"checkout", "-q", "-b", "side"}));
+  commitFileAt(repo, "a.txt", "2\n", "two");
+  QVERIFY(runGitCommandAt(repo, {"checkout", "-q", "-"}));
+  writeFileAt(repo + "/a.txt", "unsaved work\n");
+  GitIntegration git;
+  QVERIFY(git.setRepositoryPath(repo));
+  QSignalSpy errors(&git, &GitIntegration::errorOccurred);
+  QVERIFY(!git.mergeBranch("side"));
+  QVERIFY(!errors.isEmpty());
+  const QString message = errors.last().first().toString();
+  QVERIFY2(message.contains("a.txt"), qPrintable(message));
+}
+
+void TestGitIntegration::testPatchesHaveContextWhateverTheConfiguration() {
+  const QString repo = makeRepo("no-context");
+  commitFileAt(repo, "a.txt", "1\n2\n3\n4\n5\n", "one");
+  QVERIFY(runGitCommandAt(repo, {"config", "diff.context", "0"}));
+  writeFileAt(repo + "/a.txt", "1\n2\n4\n5\n");
+  GitIntegration git;
+  QVERIFY(git.setRepositoryPath(repo));
+  const QString patch = git.getFileDiff("a.txt");
+  QVERIFY2(patch.contains("\n 2\n-3\n 4\n"), qPrintable(patch));
+  QVERIFY(git.applyPatch(patch, false, true));
+  QCOMPARE(readFileAt(repo + "/a.txt"), QString("1\n2\n3\n4\n5\n"));
 }
 
 QTEST_MAIN(TestGitIntegration)

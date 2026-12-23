@@ -14,6 +14,7 @@ class TestLatexPreviewPanel : public QObject {
   Q_OBJECT
 
 private slots:
+  void testErrorsGoToTheirFile();
   void testIsLatexFile();
   void testSetFilePath();
   void testWidgetStructure();
@@ -153,6 +154,60 @@ void TestLatexPreviewPanel::testBuildReportsMissingEngine() {
   QTRY_COMPARE_WITH_TIMEOUT(finishSpy.count(), 2, 5000);
 
   qputenv("PATH", previousPath);
+}
+
+void TestLatexPreviewPanel::testErrorsGoToTheirFile() {
+#ifndef Q_OS_UNIX
+  QSKIP("Uses a shell script as the engine");
+#else
+  QTemporaryDir dir;
+  QVERIFY(QDir(dir.path()).mkpath("chapters"));
+  const auto write = [&dir](const QString &name, const QByteArray &text) {
+    QFile file(dir.filePath(name));
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+      qFatal("cannot write test file");
+    file.write(text);
+    file.setPermissions(file.permissions() | QFile::ExeOwner);
+    return dir.filePath(name);
+  };
+  const QString main =
+      write("main.tex", "\\documentclass{article}\n\\input{chapters/one}\n");
+  const QString chapter = write("chapters/one.tex", "One\n");
+  write("pdflatex", "#!/bin/sh\n"
+                    "echo \"$max_print_line $*\" > called\n"
+                    "echo './chapters/one.tex:2: Undefined control sequence.'\n"
+                    "exit 1\n");
+  const QByteArray path = qgetenv("PATH");
+  qputenv("PATH", dir.path().toUtf8() + ':' + path);
+  const auto restore = qScopeGuard([&path]() { qputenv("PATH", path); });
+
+  LatexPreviewPanel panel;
+  panel.findChild<QComboBox *>()->setCurrentText("pdflatex");
+  panel.setFilePath(chapter);
+  QCOMPARE(panel.filePath(), main);
+  QHash<QString, int> reported;
+  connect(&panel, &LatexPreviewPanel::diagnosticsReady, this,
+          [&reported](const QString &file, const QList<LspDiagnostic> &found) {
+            reported[file] = found.size();
+          });
+  QSignalSpy saving(&panel, &LatexPreviewPanel::aboutToBuild);
+  QSignalSpy finished(&panel, &LatexPreviewPanel::buildFinished);
+  panel.build();
+  QCOMPARE(saving.count(), 1);
+  QTRY_COMPARE(finished.count(), 1);
+  QCOMPARE(reported, (QHash<QString, int>{{main, 0}, {chapter, 1}}));
+  QFile called(dir.filePath("called"));
+  QVERIFY(called.open(QIODevice::ReadOnly));
+  const QByteArray arguments = called.readAll();
+  QVERIFY2(arguments.startsWith("10000 ") && arguments.contains("main.tex"),
+           arguments);
+
+  // The next good build clears it.
+  write("pdflatex", "#!/bin/sh\nexit 0\n");
+  panel.build();
+  QTRY_COMPARE(finished.count(), 2);
+  QCOMPARE(reported.value(chapter), 0);
+#endif
 }
 
 QTEST_MAIN(TestLatexPreviewPanel)

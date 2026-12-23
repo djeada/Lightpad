@@ -1,5 +1,6 @@
 #include "database/dbcatalog.h"
 #include "database/dbconnection.h"
+#include "database/sqlstatementsplitter.h"
 
 #include <QEventLoop>
 #include <QFile>
@@ -617,6 +618,69 @@ void TestDatabaseLive::engineWorkflow(DbEngine engine, const EnvTarget &target,
   out = run(conn, {"SELECT 1 AS still_alive"});
   QVERIFY2(out.results[0].ok, qPrintable(out.results[0].error));
   QCOMPARE(cell(out.results[0], 0, 0).toInt(), 1);
+
+  // Values with line breaks, blank lines and nothing in them.
+  out =
+      run(conn,
+          {QString("UPDATE %1 SET note = 'top\n\nend' WHERE id = 1").arg(q),
+           QString("UPDATE %1 SET note = '' WHERE id = 3").arg(q),
+           QString("SELECT id, note FROM %1 ORDER BY id").arg(q),
+           QString("SELECT note FROM %1 WHERE id IN (1, 3) ORDER BY id").arg(q),
+           "SELECT 7 AS after"});
+  for (const auto &result : std::as_const(out.results))
+    QVERIFY2(result.ok, qPrintable(result.error));
+  QCOMPARE(out.results[2].resultSets.value(0).rows.size(), 3);
+  QCOMPARE(cell(out.results[2], 0, 1).toString(), QString("top\n\nend"));
+  QCOMPARE(cell(out.results[2], 2, 1).toString(), QString());
+  // sqlcmd prints a single column as plain lines, so a line break in a value
+  // looks like the next row.
+  if (engine != DbEngine::SqlServer) {
+    QCOMPARE(out.results[3].resultSets.value(0).rows.size(), 2);
+    QCOMPARE(cell(out.results[3], 0, 0).toString(), QString("top\n\nend"));
+  }
+  QCOMPARE(cell(out.results[4], 0, 0).toInt(), 7);
+
+  // An open quote must not swallow the statements after it, or hang.
+  out = run(conn, {"SELECT 'never closed"});
+  QVERIFY(out.finished);
+  QVERIFY(!out.results.value(0).ok);
+  out = run(conn, {"SELECT 2 AS still_alive"});
+  QVERIFY2(out.results.value(0).ok, qPrintable(out.results.value(0).error));
+  QCOMPARE(cell(out.results[0], 0, 0).toInt(), 2);
+
+  // Routine bodies with semicolons, split the way the editor splits them.
+  QString script;
+  if (engine == DbEngine::MySql) {
+    script = "DROP PROCEDURE IF EXISTS lp_live_routine;\n"
+             "DELIMITER //\n"
+             "CREATE PROCEDURE lp_live_routine()\n"
+             "BEGIN\n  DECLARE n INT DEFAULT 1;\n  SET n = n + 41;\n"
+             "  SELECT n AS answer;\nEND//\n"
+             "DELIMITER ;\n"
+             "CALL lp_live_routine();\n"
+             "DROP PROCEDURE lp_live_routine;\n";
+  } else if (engine == DbEngine::PostgreSql) {
+    script = "CREATE OR REPLACE FUNCTION lp_live_routine() RETURNS int AS $f$\n"
+             "DECLARE n int := 1;\nBEGIN\n  n := n + 41;\n  RETURN n;\nEND;\n"
+             "$f$ LANGUAGE plpgsql;\n"
+             "SELECT lp_live_routine() AS answer;\n"
+             "DROP FUNCTION lp_live_routine();\n";
+  } else {
+    script = "DECLARE @n int = 1;\nSET @n = @n + 41;\n"
+             "SELECT @n AS answer;\n";
+  }
+  QStringList statements;
+  for (const auto &part : SqlStatementSplitter::split(script, engine))
+    statements << part.text;
+  out = run(conn, statements);
+  bool answered = false;
+  for (const auto &result : std::as_const(out.results)) {
+    QVERIFY2(result.ok, qPrintable(result.error));
+    for (const auto &set : result.resultSets)
+      answered = answered || (set.columns.value(0).name == "answer" &&
+                              set.rows.value(0).value(0).toInt() == 42);
+  }
+  QVERIFY(answered);
 
   out = run(conn,
             {QString("SELECT N'héllo 世界' AS u")

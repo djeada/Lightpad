@@ -68,6 +68,9 @@ public:
 
   bool isLoaded() const { return m_loaded; }
   bool hasConflicts() const { return !m_regions.isEmpty(); }
+  // The text itself holds lines that look like markers, so where a side ends
+  // is a guess.
+  bool isAmbiguous() const { return m_ambiguous; }
 
   int totalConflicts() const { return m_regions.size(); }
   int resolvedCount() const;
@@ -129,6 +132,7 @@ private:
   QString m_theirsLabel;
 
   bool m_loaded = false;
+  bool m_ambiguous = false;
   bool m_trailingNewline = true;
 };
 

@@ -76,6 +76,7 @@ private:
   qreal m_lineHeight;
   int m_maxVisibleLines;
   int m_scrollOffset;
+  int m_renderedOffset = 0;
 
   bool m_updatePending;
 };

@@ -11,6 +11,7 @@ GitStashDialog::GitStashDialog(GitIntegration *git, QWidget *parent)
   setWindowTitle(tr("Git Stash"));
   setGitDescription(
       tr("Save unfinished changes and restore them when you need them."));
+  showGitErrors(git);
   setMinimumSize(600, 500);
   setupUI();
   refresh();

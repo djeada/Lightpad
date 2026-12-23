@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QSet>
 
 namespace {
 QString normalizePath(const QString &path) {
@@ -17,6 +18,11 @@ QString normalizePath(const QString &path) {
     return QDir::cleanPath(canonical);
   }
   if (fi.isAbsolute()) {
+    // The file may have been renamed a moment ago.
+    const QString folder = QFileInfo(fi.absolutePath()).canonicalFilePath();
+    if (!folder.isEmpty()) {
+      return QDir::cleanPath(folder + QLatin1Char('/') + fi.fileName());
+    }
     return QDir::cleanPath(fi.absoluteFilePath());
   }
   return QDir::cleanPath(path);
@@ -97,6 +103,98 @@ void BreakpointManager::removeBreakpoint(const QString &filePath, int line) {
   Breakpoint bp = breakpointAt(filePath, line);
   if (bp.id > 0) {
     removeBreakpoint(bp.id);
+  }
+}
+
+void BreakpointManager::shiftLines(const QString &filePath, int firstLine,
+                                   bool fromLineStart, int lastLine,
+                                   int delta) {
+  const QString path = normalizePath(filePath);
+  if (delta == 0 || !m_fileBreakpoints.contains(path)) {
+    return;
+  }
+  const int newLastLine = lastLine + delta;
+  const auto shifted = [&](int line) {
+    if (line > lastLine ||
+        (line == lastLine && (line > firstLine || fromLineStart))) {
+      return line + delta;
+    }
+    return line > firstLine ? qMin(line, newLastLine) : line;
+  };
+
+  bool changed = false;
+  QSet<int> taken;
+  const QList<int> ids = m_fileBreakpoints.value(path);
+  if (!m_savedLines.contains(path)) {
+    QHash<int, int> &lines = m_savedLines[path];
+    for (int id : ids)
+      lines.insert(id, m_breakpoints.value(id).line);
+  }
+  for (int id : ids) {
+    Breakpoint &bp = m_breakpoints[id];
+    const int line = shifted(bp.line);
+    if (taken.contains(line)) {
+      // Its line was deleted, and another breakpoint is already there.
+      m_breakpoints.remove(id);
+      m_fileBreakpoints[path].removeAll(id);
+      changed = true;
+      continue;
+    }
+    taken.insert(line);
+    if (line != bp.line) {
+      bp.line = line;
+      if (bp.boundLine > 0) {
+        bp.boundLine = shifted(bp.boundLine);
+      }
+      changed = true;
+    }
+  }
+  if (changed) {
+    // A running program still has the old lines, so the debugger is not told.
+    emit breakpointsMoved(path);
+  }
+}
+
+void BreakpointManager::keepMovedLines(const QString &filePath) {
+  m_savedLines.remove(normalizePath(filePath));
+}
+
+void BreakpointManager::restoreMovedLines(const QString &filePath) {
+  const QString path = normalizePath(filePath);
+  const QHash<int, int> lines = m_savedLines.take(path);
+  bool changed = false;
+  for (auto it = lines.begin(); it != lines.end(); ++it) {
+    const auto bp = m_breakpoints.find(it.key());
+    if (bp == m_breakpoints.end() || bp->line == it.value())
+      continue;
+    if (bp->boundLine > 0)
+      bp->boundLine += it.value() - bp->line;
+    bp->line = it.value();
+    changed = true;
+  }
+  if (changed)
+    emit breakpointsMoved(path);
+}
+
+void BreakpointManager::retargetPaths(const QString &oldPath,
+                                      const QString &newPath) {
+  const QString from = normalizePath(oldPath);
+  const QString to = normalizePath(newPath);
+  const QStringList paths = m_fileBreakpoints.keys();
+  for (const QString &path : paths) {
+    if (path != from && !path.startsWith(from + QLatin1Char('/'))) {
+      continue;
+    }
+    const QString target = to + path.mid(from.size());
+    const QList<int> ids = m_fileBreakpoints.take(path);
+    for (int id : ids) {
+      m_breakpoints[id].filePath = target;
+    }
+    m_fileBreakpoints[target].append(ids);
+    if (const auto lines = m_savedLines.find(path); lines != m_savedLines.end())
+      m_savedLines.insert(target, m_savedLines.take(path));
+    emit breakpointsMoved(path);
+    emit breakpointsMoved(target);
   }
 }
 
@@ -593,6 +691,7 @@ void BreakpointManager::loadFromJson(const QJsonObject &json) {
 
   m_breakpoints.clear();
   m_fileBreakpoints.clear();
+  m_savedLines.clear();
   m_functionBreakpoints.clear();
   m_dataBreakpoints.clear();
   for (auto it = m_sessionDataBreakpoints.begin();

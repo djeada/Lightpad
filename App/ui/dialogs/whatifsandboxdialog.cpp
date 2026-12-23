@@ -29,6 +29,7 @@ WhatIfSandboxDialog::WhatIfSandboxDialog(GitIntegration *git,
   setWindowTitle(tr("What-if sandbox"));
   setGitDescription(
       tr("Simulate history changes before applying them to the repository."));
+  showGitErrors(git);
   setMinimumSize(900, 640);
   resize(1040, 720);
 

@@ -44,6 +44,8 @@ const EditorShortcut editorShortcuts[] = {
     {"Editing", "Copy", "Ctrl+C"},
     {"Editing", "Paste", "Ctrl+V"},
     {"Editing", "Toggle Line Comment", "Ctrl+/"},
+    {"Editing", "Indent Line", "Ctrl+]"},
+    {"Editing", "Unindent Line", "Ctrl+["},
     {"Editing", "Move Line Up", "Alt+Up"},
     {"Editing", "Move Line Down", "Alt+Down"},
     {"Editing", "Duplicate Line Up", "Shift+Alt+Up"},

@@ -31,6 +31,7 @@ GitRemoteDialog::GitRemoteDialog(GitIntegration *git, Mode mode,
   setWindowTitle(title);
   setGitDescription(
       tr("Manage remotes and transfer commits between repositories."));
+  showGitErrors(git);
   setMinimumSize(550, 450);
   setupUI();
   refresh();

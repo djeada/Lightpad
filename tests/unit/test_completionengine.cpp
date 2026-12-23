@@ -82,6 +82,8 @@ class TestCompletionEngine : public QObject {
   Q_OBJECT
 
 private slots:
+  void testResultsFollowTheTypedPrefix();
+  void testOverloadsStayAndProvidersDoNotRepeat();
   void init();
   void cleanup();
   void testCompletionsReadyEmittedOnce();
@@ -326,6 +328,83 @@ void TestCompletionEngine::testLspProviderSurvivesClientDeletion() {
                               });
   QVERIFY(called);
   provider.setClient(nullptr);
+}
+
+void TestCompletionEngine::testResultsFollowTheTypedPrefix() {
+  auto provider =
+      std::make_shared<DeferredMockProvider>("server", QStringList{"cpp"});
+  CompletionProviderRegistry::instance().registerProvider(provider);
+  m_engine->setLanguage("cpp");
+  CompletionContext ctx;
+  ctx.prefix = "get";
+  ctx.languageId = "cpp";
+  ctx.triggerKind = CompletionTriggerKind::Invoked;
+  QSignalSpy spy(m_engine, &CompletionEngine::completionsReady);
+  m_engine->requestCompletions(ctx);
+
+  QList<CompletionItem> items;
+  const auto add = [&](const QString &label, const QString &sortText,
+                       const QString &filterText = QString()) {
+    CompletionItem item;
+    item.label = label;
+    item.sortText = sortText;
+    item.filterText = filterText;
+    items << item;
+  };
+  add("widget", "1");
+  add("GetAll", "1");
+  add("getB", "3");
+  add("getA", "4");
+  add("unrelated", "0");
+  add("green_text", "0");
+  add("•get_member", "2", "get_member");
+  provider->deliverResults(items);
+
+  QCOMPARE(spy.count(), 1);
+  QStringList labels;
+  for (const auto &item : spy.first().at(0).value<QList<CompletionItem>>())
+    labels << item.label;
+  QCOMPARE(labels, QStringList({"•get_member", "getB", "getA", "GetAll",
+                                "widget", "green_text"}));
+}
+
+void TestCompletionEngine::testOverloadsStayAndProvidersDoNotRepeat() {
+  auto server =
+      std::make_shared<DeferredMockProvider>("server", QStringList{"cpp"});
+  auto words =
+      std::make_shared<DeferredMockProvider>("words", QStringList{"cpp"});
+  CompletionProviderRegistry::instance().registerProvider(server);
+  CompletionProviderRegistry::instance().registerProvider(words);
+  m_engine->setLanguage("cpp");
+  CompletionContext ctx;
+  ctx.prefix = "s";
+  ctx.languageId = "cpp";
+  ctx.triggerKind = CompletionTriggerKind::Invoked;
+  QSignalSpy spy(m_engine, &CompletionEngine::completionsReady);
+  m_engine->requestCompletions(ctx);
+
+  const auto make = [](const QString &label, const QString &detail,
+                       const QString &provider, int priority) {
+    CompletionItem item;
+    item.label = label;
+    item.detail = detail;
+    item.providerId = provider;
+    item.priority = priority;
+    return item;
+  };
+  server->deliverResults({make("swap", "(int)", "server", 10),
+                          make("swap", "(double)", "server", 10),
+                          make("swap", "(double)", "server", 10)});
+  words->deliverResults(
+      {make("swap", "", "words", 90), make("Swap", "", "words", 90)});
+
+  QTRY_VERIFY(spy.count() >= 1);
+  QStringList shown;
+  for (const auto &item : spy.last().at(0).value<QList<CompletionItem>>())
+    shown << item.label + item.detail;
+  QCOMPARE(shown.size(), 3);
+  QVERIFY(shown.contains("swap(int)") && shown.contains("swap(double)") &&
+          shown.contains("Swap"));
 }
 
 QTEST_MAIN(TestCompletionEngine)

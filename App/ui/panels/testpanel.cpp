@@ -1,5 +1,6 @@
 #include "testpanel.h"
 #include "../../test_templates/pytestintegration.h"
+#include "../../test_templates/testscope.h"
 #include "../../test_templates/testsource.h"
 #include "../../theme/colorcontrast.h"
 #include "../dialogs/testconfigurationdialog.h"
@@ -163,19 +164,24 @@ QString formatCommandArgument(const QString &arg) {
   return escaped;
 }
 
-QStringList extractGoogleTestNames(const QString &content) {
-  QStringList names;
+// Patterns for the names CTest lists: "Suite.Name", with "/0" after the suite
+// of a typed test. What instantiation adds around them is not included.
+QStringList extractGoogleTestPatterns(const QString &content) {
+  QStringList patterns;
   static const QRegularExpression testRegex(
-      R"(\b(?:TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P)\s*\(\s*([^\s,()]+)\s*,\s*([^\s,()]+)\s*\))");
+      R"(\b(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P)\s*\(\s*([^\s,()]+)\s*,\s*([^\s,()]+)\s*\))");
 
   QRegularExpressionMatchIterator it = testRegex.globalMatch(content);
   while (it.hasNext()) {
     const QRegularExpressionMatch match = it.next();
-    appendUnique(names, match.captured(1).trimmed() + "." +
-                            match.captured(2).trimmed());
+    const QString suite = QRegularExpression::escape(match.captured(2));
+    const QString name = "\\." + QRegularExpression::escape(match.captured(3));
+    appendUnique(patterns, suite + name);
+    if (match.captured(1).startsWith("TYPED"))
+      appendUnique(patterns, suite + "/[0-9]+" + name);
   }
 
-  return names;
+  return patterns;
 }
 
 bool resolveNavigableFilePath(const QString &candidatePath,
@@ -796,9 +802,6 @@ void TestPanel::setupToolbar() {
   m_autoRunAction->setToolTip(tr("Toggle Auto-run Tests on Save"));
   connect(m_autoRunAction, &QAction::toggled, this,
           &TestPanel::onAutoRunToggled);
-  connect(m_autoRunAction, &QAction::toggled, this, [this](bool enabled) {
-    m_optionsButton->setText(enabled ? tr("Auto on save") : tr("Options"));
-  });
 
   auto *autoRunRow = new QWidget(options);
   auto *autoRunLayout = new QHBoxLayout(autoRunRow);
@@ -1245,6 +1248,17 @@ void TestPanel::runItems(const QList<QTreeWidgetItem *> &selection,
       names << item->text(0);
     m_runManager->runPattern(config, m_workspaceFolder,
                              TestRunManager::failedTestFilter(config, names));
+  } else if (config.outputFormat == "go_json" && !leaves.isEmpty()) {
+    QList<TestScope::GoTest> tests;
+    for (auto *item : leaves) {
+      const QString name = item->text(0);
+      const QString id = item->data(0, TestIdRole).toString();
+      tests << TestScope::GoTest{
+          id.endsWith("/" + name) ? id.chopped(name.size() + 1) : QString(),
+          name};
+    }
+    m_runManager->runAll(TestScope::forGoTests(config, tests),
+                         m_workspaceFolder);
   } else if ((config.outputFormat == "cargo" ||
               config.outputFormat == "cargo_json") &&
              leaves.size() > 1) {
@@ -1314,7 +1328,9 @@ static QString workspaceConfigurationId(const QString &folder) {
 }
 
 void TestPanel::setWorkspaceFolder(const QString &folder) {
-  if (QDir::cleanPath(m_workspaceFolder) != QDir::cleanPath(folder)) {
+  const bool workspaceChanged =
+      QDir::cleanPath(m_workspaceFolder) != QDir::cleanPath(folder);
+  if (workspaceChanged) {
     if (m_discovering || m_running)
       stopTests();
     m_tree->clear();
@@ -1344,14 +1360,18 @@ void TestPanel::setWorkspaceFolder(const QString &folder) {
     m_configCombo->setCurrentIndex(workspaceIndex);
   }
   m_autoTestRunner->setWorkspaceFolder(folder);
+  if (workspaceChanged)
+    m_autoTestRunner->setEnabled(false); // the choice belongs to a project
   m_autoTestRunner->loadSettings(folder);
-  m_autoRunAction->setChecked(m_autoTestRunner->isEnabled());
-  m_autoRunModeCombo->setEnabled(m_autoTestRunner->isEnabled());
-  if (m_autoTestRunner->mode() != AutoRunMode::Off) {
-    int modeIdx = autoRunModeToComboIndex(m_autoTestRunner->mode());
-    if (modeIdx >= 0 && modeIdx < m_autoRunModeCombo->count())
-      m_autoRunModeCombo->setCurrentIndex(modeIdx);
+  {
+    // Showing the stored choice must not store the one shown before.
+    const QSignalBlocker blockMode(m_autoRunModeCombo);
+    const QSignalBlocker blockEnabled(m_autoRunAction);
+    m_autoRunModeCombo->setCurrentIndex(
+        autoRunModeToComboIndex(m_autoTestRunner->mode()));
+    m_autoRunAction->setChecked(m_autoTestRunner->isEnabled());
   }
+  showAutoRunState();
   syncAutoRunConfiguration();
   updateStatusLabel();
   updateSelectionActions();
@@ -1439,6 +1459,8 @@ void TestPanel::runCurrentFile(const QString &filePath) {
   if (runGoogleTestScopedPath(config, filePath))
     return;
   recordRunRequest(config, tr("File"), filePath);
+  if (config.runFile.args.isEmpty())
+    config = TestScope::forPath(config, m_workspaceFolder, filePath);
   m_runManager->runFile(config, m_workspaceFolder, filePath);
 }
 
@@ -1462,7 +1484,8 @@ void TestPanel::runTestsForPath(const QString &path) {
     if (runGoogleTestScopedPath(config, path))
       return;
     recordRunRequest(config, tr("Directory"), path);
-    m_runManager->runAll(config, m_workspaceFolder, path);
+    m_runManager->runAll(TestScope::forPath(config, m_workspaceFolder, path),
+                         m_workspaceFolder, path);
   }
 }
 
@@ -1488,7 +1511,9 @@ bool TestPanel::runWithConfigurationId(const QString &configId,
       return true;
     } else if (fileInfo.isDir()) {
       recordRunRequest(config, tr("Directory"), filePath);
-      m_runManager->runAll(config, m_workspaceFolder, filePath);
+      m_runManager->runAll(
+          TestScope::forPath(config, m_workspaceFolder, filePath),
+          m_workspaceFolder, filePath);
     } else {
       runCurrentFile(filePath);
     }
@@ -2239,8 +2264,8 @@ bool TestPanel::runGoogleTestScopedPath(const TestConfiguration &config,
   const QString scopeLabel = info.isDir() ? tr("Directory") : tr("File");
   recordRunRequest(config, scopeLabel, path);
 
-  const QStringList testNames = googleTestNamesForPath(config, path);
-  if (testNames.isEmpty()) {
+  const QStringList patterns = googleTestPatternsForPath(config, path);
+  if (patterns.isEmpty()) {
     m_lastRunCommand = tr("No command executed");
     m_lastRunOutput =
         tr("No matching Google Test cases were found under:\n%1").arg(path);
@@ -2250,13 +2275,16 @@ bool TestPanel::runGoogleTestScopedPath(const TestConfiguration &config,
     return true;
   }
 
-  const QString pattern = QString("^(%1)$").arg(toRegexAlternation(testNames));
+  // CMake allows few groups in a pattern, so there are none for each test.
+  const QString pattern =
+      QString("^(.*/)?(%1)(/.*|<.*)?$").arg(patterns.join('|'));
   m_runManager->runPattern(config, m_workspaceFolder, pattern, path);
   return true;
 }
 
-QStringList TestPanel::googleTestNamesForPath(const TestConfiguration &config,
-                                              const QString &path) const {
+QStringList
+TestPanel::googleTestPatternsForPath(const TestConfiguration &config,
+                                     const QString &path) const {
   QStringList names;
   QFileInfo pathInfo(path);
   if (!pathInfo.exists())
@@ -2273,9 +2301,8 @@ QStringList TestPanel::googleTestNamesForPath(const TestConfiguration &config,
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
       return;
     const QString content = QString::fromUtf8(file.readAll());
-    const QStringList fileNames = extractGoogleTestNames(content);
-    for (const QString &name : fileNames)
-      appendUnique(names, name);
+    for (const QString &pattern : extractGoogleTestPatterns(content))
+      appendUnique(names, pattern);
   };
 
   if (pathInfo.isFile()) {
@@ -2507,6 +2534,10 @@ bool TestPanel::resolveWorkspaceSourceLocation(QTreeWidgetItem *item,
     return TestSource::rustDefinition(m_workspaceFolder,
                                       item->data(0, TestIdRole).toString(),
                                       filePath, line);
+  if (config.outputFormat == "go_json")
+    return TestSource::goDefinition(m_workspaceFolder,
+                                    item->data(0, TestIdRole).toString(),
+                                    filePath, line);
   const bool shouldUseCppLookup =
       config.outputFormat == "ctest" ||
       config.language.compare("C++", Qt::CaseInsensitive) == 0;
@@ -2837,9 +2868,15 @@ void TestPanel::notifyFileSaved(const QString &filePath) {
   m_autoTestRunner->notifyFileSaved(filePath);
 }
 
+void TestPanel::showAutoRunState() {
+  const bool enabled = m_autoTestRunner->isEnabled();
+  m_autoRunModeCombo->setEnabled(enabled);
+  m_optionsButton->setText(enabled ? tr("Auto on save") : tr("Options"));
+}
+
 void TestPanel::onAutoRunToggled(bool checked) {
   m_autoTestRunner->setEnabled(checked);
-  m_autoRunModeCombo->setEnabled(checked);
+  showAutoRunState();
   if (checked) {
     m_autoTestRunner->setMode(
         comboIndexToAutoRunMode(m_autoRunModeCombo->currentIndex()));

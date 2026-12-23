@@ -1,6 +1,7 @@
 #include "imageviewer.h"
 #include "../../theme/colorcontrast.h"
 #include "../dialogs/themedmessagebox.h"
+#include "viewerreload.h"
 #include <QEvent>
 #include <QFileInfo>
 #include <QImageReader>
@@ -106,6 +107,20 @@ bool ImageViewer::loadImage(const QString &filePath) {
   }
 
   m_filePath = filePath;
+  showImage(image);
+  m_initialFitPending = true;
+  reloadViewerOnChange(this, filePath, [this]() {
+    QImageReader reader(m_filePath);
+    reader.setAutoTransform(true);
+    const QImage changed = reader.read();
+    if (!changed.isNull())
+      showImage(changed);
+  });
+
+  return true;
+}
+
+void ImageViewer::showImage(const QImage &image) {
   m_originalPixmap = QPixmap::fromImage(image);
 
   m_scene->clear();
@@ -113,16 +128,12 @@ bool ImageViewer::loadImage(const QString &filePath) {
   m_pixmapItem = m_scene->addPixmap(m_originalPixmap);
   m_scene->setSceneRect(m_originalPixmap.rect());
 
-  QFileInfo fileInfo(filePath);
+  QFileInfo fileInfo(m_filePath);
   m_infoLabel->setText(QString("%1  |  %2 x %3  |  %4")
                            .arg(fileInfo.fileName())
                            .arg(m_originalPixmap.width())
                            .arg(m_originalPixmap.height())
                            .arg(QLocale().formattedDataSize(fileInfo.size())));
-
-  m_initialFitPending = true;
-
-  return true;
 }
 
 bool ImageViewer::isSupportedImageFormat(const QString &extension) {

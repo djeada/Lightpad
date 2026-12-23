@@ -55,6 +55,8 @@ void SettingsManager::initializeDefaults() {
   m_defaults["openTabs"] = QJsonArray();
   m_defaults["currentFilePositions"] = QJsonObject();
   m_defaults["treeStateByRoot"] = QJsonObject();
+  m_defaults["showExplorer"] = true;
+  m_defaults["showMinimap"] = true;
   m_defaults["showSourceControlDock"] = true;
   m_defaults["showDebugDock"] = false;
   m_defaults["showTerminalDock"] = false;

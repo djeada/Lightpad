@@ -1,5 +1,6 @@
 #include <QApplication>
 #include <QBoxLayout>
+#include <QClipboard>
 #include <QDialog>
 #include <QFileInfo>
 #include <QHelpEvent>
@@ -24,6 +25,7 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <functional>
+#include <utility>
 
 #include "../completion/completioncontext.h"
 #include "../completion/completionengine.h"
@@ -329,22 +331,25 @@ static bool isPairBoundaryBefore(const QTextCursor &cursor) {
   return ch.isSpace() || QStringLiteral("([{=,:+-*/%&|^!<>").contains(ch);
 }
 
-static bool hasLineCommentAt(const QString &text, int position,
-                             const QString &languageId) {
-  const QString language = normalizedPairingLanguage(languageId);
-  static const QSet<QString> slashCommentLanguages = {
-      "c",  "cpp", "go",   "glsl", "hlsl", "java",
-      "js", "ts",  "rust", "wgsl", "metal"};
-  if (position + 1 < text.size() && text.mid(position, 2) == "//" &&
-      slashCommentLanguages.contains(language)) {
-    return true;
+// False for apostrophes that open no string: "don't", 10'000 and, in Rust, the
+// lifetime 'a.
+static bool isOpeningApostrophe(const QString &text, int position,
+                                const QString &language) {
+  if (language == "rust") {
+    return position + 1 >= text.size() || text.at(position + 1) == '\\' ||
+           (position + 2 < text.size() && text.at(position + 2) == '\'');
   }
-  if (text.at(position) == '#' &&
-      (language == "py" || language == "sh" || language == "yaml" ||
-       language == "dockerfile" || language == "make" || language == "cmake")) {
+  int wordStart = position;
+  while (wordStart > 0 && (text.at(wordStart - 1).isLetterOrNumber() ||
+                           text.at(wordStart - 1) == '_'))
+    --wordStart;
+  if (wordStart == position)
     return true;
-  }
-  return false;
+  if (language != "py")
+    return false;
+  static const QRegularExpression prefix(
+      QStringLiteral("^([bBuUfFtT]|[rR][bBfFtT]?|[bBfFtT][rR])$"));
+  return prefix.match(text.mid(wordStart, position - wordStart)).hasMatch();
 }
 
 static AutoPairContext autoPairContextForText(const QString &text,
@@ -356,6 +361,14 @@ static AutoPairContext autoPairContextForText(const QString &text,
   }
 
   const QString language = normalizedPairingLanguage(languageId);
+  const QString lineComment = TextTransforms::lineCommentPrefix(language);
+  const bool hasBlockComments = language != "py" && language != "sh" &&
+                                language != "yaml" && language != "latex";
+  const auto startsWith = [&text](int at, QLatin1String sign) {
+    return !sign.isEmpty() &&
+           QStringView(text).mid(at, sign.size()).compare(sign) == 0;
+  };
+  const QByteArray lineCommentSign = lineComment.toLatin1();
   QChar stringQuote;
   bool inLineComment = false;
   bool inBlockComment = false;
@@ -373,11 +386,10 @@ static AutoPairContext autoPairContextForText(const QString &text,
     }
 
     if (inBlockComment) {
-      if (i + 1 < text.size() && text.mid(i, 2) == "*/") {
+      if (startsWith(i, QLatin1String("*/"))) {
         inBlockComment = false;
         ++i;
-      } else if (language == "html" && i + 2 < text.size() &&
-                 text.mid(i, 3) == "-->") {
+      } else if (language == "html" && startsWith(i, QLatin1String("-->"))) {
         inBlockComment = false;
         i += 2;
       }
@@ -395,25 +407,27 @@ static AutoPairContext autoPairContextForText(const QString &text,
     }
 
     if (!stringQuote.isNull()) {
-      if (ch == stringQuote && !isEscapedAt(text, i)) {
+      // Only template literals continue on the next line.
+      if ((ch == stringQuote && !isEscapedAt(text, i)) ||
+          (ch == '\n' && stringQuote != '`')) {
         stringQuote = QChar();
       }
       continue;
     }
 
-    if (hasLineCommentAt(text, i, languageId)) {
+    if (startsWith(i, QLatin1String(lineCommentSign)) &&
+        !isEscapedAt(text, i)) {
       inLineComment = true;
       continue;
     }
 
-    if (i + 1 < text.size() && text.mid(i, 2) == "/*" && language != "py" &&
-        language != "sh" && language != "yaml") {
+    if (hasBlockComments && startsWith(i, QLatin1String("/*"))) {
       inBlockComment = true;
       ++i;
       continue;
     }
 
-    if (language == "html" && i + 3 < text.size() && text.mid(i, 4) == "<!--") {
+    if (language == "html" && startsWith(i, QLatin1String("<!--"))) {
       inBlockComment = true;
       i += 3;
       continue;
@@ -427,7 +441,8 @@ static AutoPairContext autoPairContextForText(const QString &text,
       continue;
     }
 
-    if ((ch == '\'' || ch == '"') && !isEscapedAt(text, i)) {
+    if ((ch == '"' || (ch == '\'' && isOpeningApostrophe(text, i, language))) &&
+        !isEscapedAt(text, i)) {
       stringQuote = ch;
       continue;
     }
@@ -458,10 +473,21 @@ TextArea::TextArea(QWidget *parent)
   connect(m_vimMode, &VimMode::visualSelectionChanged, this,
           &TextArea::scheduleExtraSelectionsRefresh);
   connect(document(), &QTextDocument::contentsChange, this,
-          [this](int, int removed, int added) {
+          [this](int position, int removed, int added) {
             if (removed || added)
               ++m_textVersion;
+            moveBreakpoints(position, added);
           });
+  // Enter on the first line of a fold, or undoing it, can part that line from
+  // the lines it hides. Wait for the edit to finish before showing them.
+  connect(document(), &QTextDocument::blockCountChanged, this, [this]() {
+    // Vim mode hides lines of its own.
+    if (m_codeFolding.mayHideLines() && !isVimModeEnabled())
+      QTimer::singleShot(0, this, [this]() {
+        if (m_codeFolding.releaseSplitFolds())
+          foldsChanged();
+      });
+  });
   mainFont = QApplication::font();
   QPlainTextEdit::setFont(mainFont);
   QPlainTextEdit::setStyleSheet(editorFontStyleSheet(mainFont));
@@ -501,6 +527,8 @@ void TextArea::setupTextArea() {
   connect(document(), &QTextDocument::modificationChanged, this,
           [this](bool modified) {
             setTabWidgetIcon(modified ? s_unsavedIcon : QIcon());
+            if (!modified)
+              BreakpointManager::instance().keepMovedLines(resolveFilePath());
             if (modified) {
               if (!m_gitBlameLines.isEmpty())
                 markGitBlameOutdated();
@@ -530,6 +558,8 @@ void TextArea::setupTextArea() {
   };
 
   connect(&breakpointManager, &BreakpointManager::fileBreakpointsChanged, this,
+          refreshBreakpoints);
+  connect(&breakpointManager, &BreakpointManager::breakpointsMoved, this,
           refreshBreakpoints);
   connect(&breakpointManager, &BreakpointManager::breakpointChanged, this,
           [refreshBreakpoints](const Breakpoint &bp) {
@@ -978,8 +1008,14 @@ void TextArea::keyPressEvent(QKeyEvent *keyEvent) {
     }
   }
 
-  if ((isPlainTab || isBacktab) &&
-      !(keyEvent->modifiers() & disallowedTabModifiers)) {
+  // Ctrl+] and Ctrl+[ change the indentation wherever the caret is in the line.
+  const bool indentLine = keyEvent->modifiers() == Qt::ControlModifier &&
+                          keyEvent->key() == Qt::Key_BracketRight;
+  const bool unindentLine = keyEvent->modifiers() == Qt::ControlModifier &&
+                            keyEvent->key() == Qt::Key_BracketLeft;
+  if (indentLine || unindentLine ||
+      ((isPlainTab || isBacktab) &&
+       !(keyEvent->modifiers() & disallowedTabModifiers))) {
     const int width = effectiveTabWidth();
     const bool expand =
         shouldExpandTabsToSpaces() ||
@@ -988,7 +1024,15 @@ void TextArea::keyPressEvent(QKeyEvent *keyEvent) {
                                          .getValue("insertSpaces", true)
                                          .toBool());
     applyToAllCursors([=](QTextCursor &cursor) {
-      EditorIndentation::tab(cursor, width, expand, isBacktab);
+      if ((!indentLine && !unindentLine) || cursor.hasSelection()) {
+        EditorIndentation::tab(cursor, width, expand,
+                               isBacktab || unindentLine);
+        return;
+      }
+      QTextCursor line(cursor.block());
+      line.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+      if (line.hasSelection())
+        EditorIndentation::tab(line, width, expand, unindentLine);
     });
     invalidateCompletionRequest();
     hideCompletionPopup();
@@ -997,15 +1041,34 @@ void TextArea::keyPressEvent(QKeyEvent *keyEvent) {
     return;
   }
 
-  if (hasMultipleCursors() && keyEvent->key() == Qt::Key_Delete) {
-    applyToAllCursors([](QTextCursor &cursor) {
-      if (!cursor.hasSelection()) {
-        cursor.deleteChar();
-      } else {
+  if (hasMultipleCursors()) {
+    if (m_multiCursor.handleMoveKey(keyEvent)) {
+      drawExtraCursors();
+      ensureCursorVisible();
+      return;
+    }
+    if (keyEvent->matches(QKeySequence::Cut)) {
+      cut();
+      return;
+    }
+    if (keyEvent->matches(QKeySequence::Copy)) {
+      copy();
+      return;
+    }
+    const bool wordBack = keyEvent->matches(QKeySequence::DeleteStartOfWord);
+    const bool wordForward = keyEvent->matches(QKeySequence::DeleteEndOfWord);
+    if (wordBack || wordForward || keyEvent->key() == Qt::Key_Delete) {
+      applyToAllCursors([wordBack, wordForward](QTextCursor &cursor) {
+        if (!cursor.hasSelection()) {
+          cursor.movePosition(wordBack      ? QTextCursor::PreviousWord
+                              : wordForward ? QTextCursor::NextWord
+                                            : QTextCursor::NextCharacter,
+                              QTextCursor::KeepAnchor);
+        }
         cursor.removeSelectedText();
-      }
-    });
-    return;
+      });
+      return;
+    }
   }
 
   if (hasMultipleCursors() && MultiCursorHandler::isTextInput(
@@ -1030,7 +1093,12 @@ void TextArea::keyPressEvent(QKeyEvent *keyEvent) {
                      keyEvent->key() == Qt::Key_Space);
 
   if (!isShortcut) {
+    const int caret = textCursor().position();
     QPlainTextEdit::keyPressEvent(keyEvent);
+    // A key that moves one caret, such as Page Down, leaves the others behind.
+    if (hasMultipleCursors() && caret != textCursor().position() &&
+        !keyEvent->matches(QKeySequence::Paste))
+      clearExtraCursors();
     if (revision != document()->revision())
       expandTabsToSpacesInDocument();
   }
@@ -1287,9 +1355,75 @@ void TextArea::contextMenuEvent(QContextMenuEvent *event) {
   delete menu;
 }
 
+void TextArea::moveBreakpoints(int position, int added) {
+  const int blocks = document()->blockCount();
+  const int delta = blocks - std::exchange(m_lastBlockCount, blocks);
+  // Loading or reloading replaces everything and says nothing about lines.
+  const bool wholeText =
+      position == 0 && added >= document()->characterCount() - 1;
+  if (delta == 0 || wholeText)
+    return;
+  const QString filePath = resolveFilePath();
+  if (filePath.isEmpty())
+    return;
+  const QTextBlock first = document()->findBlock(position);
+  const QTextBlock last = document()->findBlock(position + added);
+  const int lastLine = (last.isValid() ? last.blockNumber() : blocks - 1) + 1;
+  BreakpointManager::instance().shiftLines(filePath, first.blockNumber() + 1,
+                                           position == first.position(),
+                                           lastLine - delta, delta);
+}
+
 void TextArea::insertFromMimeData(const QMimeData *source) {
-  QPlainTextEdit::insertFromMimeData(source);
+  if (hasMultipleCursors() && source->hasText() && !isReadOnly()) {
+    m_multiCursor.insertText(source->text());
+    drawExtraCursors();
+  } else {
+    QPlainTextEdit::insertFromMimeData(source);
+  }
   expandTabsToSpacesInDocument();
+}
+
+QMimeData *TextArea::createMimeDataFromSelection() const {
+  if (!hasMultipleCursors())
+    return QPlainTextEdit::createMimeDataFromSelection();
+  auto *data = new QMimeData;
+  data->setText(m_multiCursor.selectedText());
+  return data;
+}
+
+void TextArea::cut() {
+  if (!hasMultipleCursors()) {
+    QPlainTextEdit::cut();
+    return;
+  }
+  copy();
+  applyToAllCursors([](QTextCursor &cursor) { cursor.removeSelectedText(); });
+}
+
+void TextArea::copy() {
+  // The base class looks at the main caret only, which may select nothing.
+  if (!hasMultipleCursors()) {
+    QPlainTextEdit::copy();
+  } else if (const QString text = m_multiCursor.selectedText();
+             !text.isEmpty()) {
+    QApplication::clipboard()->setText(text);
+  }
+}
+
+void TextArea::inputMethodEvent(QInputMethodEvent *event) {
+  if (hasMultipleCursors() && !event->commitString().isEmpty() &&
+      event->replacementLength() == 0 && !isReadOnly()) {
+    const QString text = event->commitString();
+    // Let the base class only end the composition.
+    QInputMethodEvent cleared;
+    QPlainTextEdit::inputMethodEvent(&cleared);
+    applyToAllCursors(
+        [&text](QTextCursor &cursor) { cursor.insertText(text); });
+    event->accept();
+    return;
+  }
+  QPlainTextEdit::inputMethodEvent(event);
 }
 
 void TextArea::setTabWidgetIcon(QIcon icon) {
@@ -1676,6 +1810,8 @@ void TextArea::updateExtraSelections() {
     }
   }
 
+  extraSelections.append(m_multiCursor.extraSelections(
+      palette().highlight(), palette().highlightedText()));
   extraSelections.append(diagnosticSelections);
 
   setExtraSelections(extraSelections);
@@ -1706,7 +1842,16 @@ void TextArea::updateCursorPositionChangedCallbacks() {
   };
 
   m_cursorRefreshConnection =
-      connect(this, &TextArea::cursorPositionChanged, this, refresh);
+      connect(this, &TextArea::cursorPositionChanged, this, [this, refresh]() {
+        // Searching and jumping open the fold around their target. Selecting
+        // across folds, for example with Select All, leaves them closed.
+        const QTextCursor cursor = textCursor();
+        const auto *doc = document();
+        if (!cursor.block().isVisible() && !isVimModeEnabled() &&
+            doc->findBlock(cursor.anchor()) == cursor.block())
+          revealCursorLine();
+        refresh();
+      });
   m_selectionRefreshConnection =
       connect(this, &TextArea::selectionChanged, this, refresh);
 
@@ -2089,10 +2234,22 @@ void TextArea::toggleLineComment() {
     if (toggled[i - range.first] == lines[i - range.first]) {
       continue;
     }
-    QTextCursor edit(document()->findBlockByNumber(i));
-    edit.movePosition(QTextCursor::StartOfBlock);
-    edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-    edit.insertText(toggled[i - range.first]);
+    // Touch only the comment sign, so the caret keeps its place in the text.
+    const QString &before = lines[i - range.first];
+    const QString &after = toggled[i - range.first];
+    const int shared = qMin(before.size(), after.size());
+    int head = 0;
+    while (head < shared && before.at(head) == after.at(head))
+      ++head;
+    int tail = 0;
+    while (tail < shared - head && before.at(before.size() - 1 - tail) ==
+                                       after.at(after.size() - 1 - tail))
+      ++tail;
+    const int start = document()->findBlockByNumber(i).position();
+    QTextCursor edit(document());
+    edit.setPosition(start + head);
+    edit.setPosition(start + before.size() - tail, QTextCursor::KeepAnchor);
+    edit.insertText(after.mid(head, after.size() - tail - head));
   }
   cursor.endEditBlock();
 
@@ -2210,7 +2367,7 @@ void TextArea::addCursorsToAllOccurrences() {
 
 void TextArea::clearExtraCursors() {
   m_multiCursor.clearExtraCursors();
-  viewport()->update();
+  drawExtraCursors();
 }
 
 bool TextArea::hasMultipleCursors() const {
@@ -2220,7 +2377,7 @@ bool TextArea::hasMultipleCursors() const {
 int TextArea::cursorCount() const { return m_multiCursor.cursorCount(); }
 
 void TextArea::drawExtraCursors() {
-  m_multiCursor.updateExtraSelections(highlightColor);
+  updateExtraSelections();
   viewport()->update();
 }
 
@@ -2719,44 +2876,66 @@ void TextArea::mouseReleaseEvent(QMouseEvent *event) {
   QPlainTextEdit::mouseReleaseEvent(event);
 }
 
+void TextArea::foldsChanged() {
+  viewport()->update();
+  document()->markContentsDirty(0, document()->characterCount());
+
+  // Typing must not change a line that a fold hides. Vim mode has its own
+  // rules for closed folds.
+  QTextBlock block = textCursor().block();
+  if (block.isVisible() || isVimModeEnabled())
+    return;
+  while (block.isValid() && !block.isVisible())
+    block = block.previous();
+  if (block.isValid()) {
+    QTextCursor cursor(block);
+    cursor.movePosition(QTextCursor::EndOfBlock);
+    setTextCursor(cursor);
+  }
+}
+
+void TextArea::revealCursorLine() {
+  bool opened = false;
+  while (!textCursor().block().isVisible() &&
+         m_codeFolding.unfoldBlock(textCursor().blockNumber()))
+    opened = true;
+  if (!opened)
+    return;
+  viewport()->update();
+  document()->markContentsDirty(0, document()->characterCount());
+  ensureCursorVisible();
+}
+
 void TextArea::foldCurrentBlock() {
   int blockNum = textCursor().blockNumber();
-  if (m_codeFolding.foldBlock(blockNum)) {
-    viewport()->update();
-    document()->markContentsDirty(0, document()->characterCount());
-  }
+  if (m_codeFolding.foldBlock(blockNum))
+    foldsChanged();
 }
 
 void TextArea::unfoldCurrentBlock() {
   int blockNum = textCursor().blockNumber();
-  if (m_codeFolding.unfoldBlock(blockNum)) {
-    viewport()->update();
-    document()->markContentsDirty(0, document()->characterCount());
-  }
+  if (m_codeFolding.unfoldBlock(blockNum))
+    foldsChanged();
 }
 
 void TextArea::foldAll() {
   m_codeFolding.foldAll();
-  viewport()->update();
-  document()->markContentsDirty(0, document()->characterCount());
+  foldsChanged();
 }
 
 void TextArea::unfoldAll() {
   m_codeFolding.unfoldAll();
-  viewport()->update();
-  document()->markContentsDirty(0, document()->characterCount());
+  foldsChanged();
 }
 
 void TextArea::toggleFoldAtLine(int line) {
   m_codeFolding.toggleFoldAtLine(line);
-  viewport()->update();
-  document()->markContentsDirty(0, document()->characterCount());
+  foldsChanged();
 }
 
 void TextArea::foldToLevel(int level) {
   m_codeFolding.foldToLevel(level);
-  viewport()->update();
-  document()->markContentsDirty(0, document()->characterCount());
+  foldsChanged();
 }
 
 void TextArea::setShowWhitespace(bool show) {
@@ -3126,57 +3305,82 @@ void TextArea::splitSelectionIntoLines() {
 
 void TextArea::foldComments() {
   m_codeFolding.foldComments();
-  viewport()->update();
-  document()->markContentsDirty(0, document()->characterCount());
+  foldsChanged();
 }
 
 void TextArea::unfoldComments() {
   m_codeFolding.unfoldComments();
-  viewport()->update();
-  document()->markContentsDirty(0, document()->characterCount());
+  foldsChanged();
 }
 
 namespace {
-void transformSelection(TextArea *area, QTextCursor::SelectionType fallback,
-                        QString (*transform)(const QString &)) {
-  if (area->isReadOnly())
-    return;
-  auto cursor = area->textCursor();
-  if (!cursor.hasSelection())
-    cursor.select(fallback);
-  if (!cursor.hasSelection())
-    return;
+void transformText(TextArea *area, QTextCursor cursor,
+                   QString (*transform)(const QString &)) {
+  const bool hadSelection = area->textCursor().hasSelection();
   QString text = cursor.selectedText();
   text.replace(QChar::ParagraphSeparator, '\n');
   const QString result = transform(text);
-  if (result != text)
-    cursor.insertText(result);
+  if (result == text)
+    return;
+  const int start = cursor.selectionStart();
+  cursor.insertText(result);
+  if (hadSelection) {
+    // Keep the text selected, so that another command can follow.
+    const int end = cursor.position();
+    cursor.setPosition(start);
+    cursor.setPosition(end, QTextCursor::KeepAnchor);
+    area->setTextCursor(cursor);
+  }
+}
+
+void transformSelectionOrWord(TextArea *area,
+                              QString (*transform)(const QString &)) {
+  auto cursor = area->textCursor();
+  if (!cursor.hasSelection())
+    cursor.select(QTextCursor::WordUnderCursor);
+  if (cursor.hasSelection() && !area->isReadOnly())
+    transformText(area, cursor, transform);
+}
+
+void sortLines(TextArea *area, QString (*sort)(const QString &)) {
+  if (area->isReadOnly())
+    return;
+  const QTextDocument *doc = area->document();
+  auto cursor = area->textCursor();
+  BlockRange range = cursor.hasSelection()
+                         ? selectedBlockRange(cursor)
+                         : BlockRange{0, doc->blockCount() - 1};
+  // What follows the final line break is not a line to sort.
+  if (range.last == doc->blockCount() - 1 && doc->lastBlock().length() == 1)
+    --range.last;
+  if (range.last <= range.first)
+    return;
+  const QTextBlock last = doc->findBlockByNumber(range.last);
+  cursor.setPosition(doc->findBlockByNumber(range.first).position());
+  cursor.setPosition(last.position() + last.length() - 1,
+                     QTextCursor::KeepAnchor);
+  transformText(area, cursor, sort);
 }
 } // namespace
 
 void TextArea::sortLinesAscending() {
-  transformSelection(this, QTextCursor::Document,
-                     TextTransforms::sortLinesAscending);
+  ::sortLines(this, TextTransforms::sortLinesAscending);
 }
 
 void TextArea::sortLinesDescending() {
-  transformSelection(this, QTextCursor::Document,
-                     TextTransforms::sortLinesDescending);
+  ::sortLines(this, TextTransforms::sortLinesDescending);
 }
 
 void TextArea::transformToUppercase() {
-  transformSelection(this, QTextCursor::WordUnderCursor,
-                     TextTransforms::toUppercase);
+  transformSelectionOrWord(this, TextTransforms::toUppercase);
 }
 
 void TextArea::transformToLowercase() {
-  transformSelection(this, QTextCursor::WordUnderCursor,
-                     TextTransforms::toLowercase);
+  transformSelectionOrWord(this, TextTransforms::toLowercase);
 }
 
 void TextArea::transformToTitleCase() {
-  transformSelection(this, QTextCursor::WordUnderCursor,
-                     TextTransforms::toTitleCase);
+  transformSelectionOrWord(this, TextTransforms::toTitleCase);
 }
 
 void TextArea::setWordWrapEnabled(bool enabled) {

@@ -217,21 +217,29 @@ GitRebaseMessages GitRebasePlan::pendingMessages() const {
                                           : entry.newMessage});
       continue;
     }
-    if (entry.action != GitRebaseAction::Squash) {
+    const auto folds = [this](int index) {
+      return index >= 0 && index < m_entries.size() &&
+             (m_entries.at(index).action == GitRebaseAction::Squash ||
+              m_entries.at(index).action == GitRebaseAction::Fixup);
+    };
+    // Git asks for the message once, at the last commit that is folded in.
+    if (!folds(i) || folds(i + 1)) {
       continue;
     }
-
-    const bool lastOfRun =
-        i + 1 >= m_entries.size() ||
-        (m_entries.at(i + 1).action != GitRebaseAction::Squash &&
-         m_entries.at(i + 1).action != GitRebaseAction::Fixup);
-    if (!lastOfRun) {
+    bool squashes = false;
+    QString message;
+    int first = i;
+    for (; folds(first); --first) {
+      squashes |= m_entries.at(first).action == GitRebaseAction::Squash;
+      if (message.isEmpty())
+        message = m_entries.at(first).newMessage;
+    }
+    if (!squashes) {
       continue;
     }
-    QString message = entry.newMessage;
     if (message.isEmpty()) {
 
-      for (int j = i - 1; j >= 0; --j) {
+      for (int j = first; j >= 0; --j) {
         if (m_entries.at(j).action == GitRebaseAction::Pick ||
             m_entries.at(j).action == GitRebaseAction::Reword ||
             m_entries.at(j).action == GitRebaseAction::Edit) {

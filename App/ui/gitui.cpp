@@ -1,4 +1,5 @@
 #include "gitui.h"
+#include "../git/gitintegration.h"
 #include "uimetrics.h"
 #include "uistylehelper.h"
 #include "widgets/flowlayout.h"
@@ -10,6 +11,7 @@
 #include <QComboBox>
 #include <QEvent>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -271,4 +273,63 @@ void GitUi::polish(QWidget *surface, const Theme &theme) {
     if (label->property("gitDescription").toBool())
       label->setStyleSheet(UIStyleHelper::subduedLabelStyle(theme));
   }
+}
+
+bool GitUi::askRebaseMessages(QWidget *parent, const GitIntegration &git,
+                              QList<GitRebaseEntry> &entries) {
+  const auto ask = [parent](const QString &title, const QString &label,
+                            QString &message) {
+    bool ok = false;
+    const QString text =
+        QInputDialog::getMultiLineText(parent, title, label, message, &ok)
+            .trimmed();
+    if (!ok || text.isEmpty())
+      return false;
+    message = text;
+    return true;
+  };
+
+  QStringList combined;
+  for (int i = 0; i < entries.size(); ++i) {
+    GitRebaseEntry &entry = entries[i];
+    if (entry.action == GitRebaseAction::Drop)
+      continue;
+    const QString message = git.getCommitMessage(entry.commit.hash);
+    switch (entry.action) {
+    case GitRebaseAction::Reword:
+      entry.newMessage = message;
+      if (!ask(QObject::tr("Reword commit"),
+               QObject::tr("Message for %1:").arg(entry.commit.shortHash),
+               entry.newMessage))
+        return false;
+      combined = {entry.newMessage};
+      break;
+    case GitRebaseAction::Squash: {
+      combined << message;
+      bool lastSquash = true;
+      for (int j = i + 1; j < entries.size(); ++j) {
+        const GitRebaseAction next = entries.at(j).action;
+        if (next == GitRebaseAction::Squash)
+          lastSquash = false;
+        if (next != GitRebaseAction::Fixup && next != GitRebaseAction::Drop)
+          break;
+      }
+      if (!lastSquash)
+        break;
+      entry.newMessage = combined.join(QStringLiteral("\n\n"));
+      if (!ask(QObject::tr("Squash commits"),
+               QObject::tr("Message for the combined commit:"),
+               entry.newMessage))
+        return false;
+      break;
+    }
+    case GitRebaseAction::Fixup:
+      break;
+    default:
+      entry.newMessage = message;
+      combined = {message};
+      break;
+    }
+  }
+  return true;
 }

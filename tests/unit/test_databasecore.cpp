@@ -22,7 +22,11 @@ class TestDatabaseCore : public QObject {
   Q_OBJECT
 
 private slots:
+  void emptyValuesInASingleColumn();
   void literalsFollowTheEngine();
+  void mysqlSendsRoutinesWhole();
+  void sqlServerBlankLinesInsideValues();
+  void exportKeepsDigitsAndDuplicateNames();
   void stringsDoNotChangeTheStatementKind();
   void postgresReportsEveryFailure();
   void mysqlCommentCannotHideTheEnd();
@@ -554,7 +558,11 @@ void TestDatabaseCore::exportJsonMarkdownInsert() {
                    "(1, 'O''Brien', 1);"));
   QVERIFY(ins.contains("VALUES (2, NULL, 0);"));
   QCOMPARE(ResultExporter::sqlLiteral(QString("007")), QString("'007'"));
-  QCOMPARE(ResultExporter::sqlLiteral(QString("42")), QString("42"));
+  // The psql, mysql and sqlcmd clients print numbers as text; SQLite does not.
+  QCOMPARE(ResultExporter::sqlLiteral(QString("42"), DbEngine::PostgreSql),
+           QString("42"));
+  QCOMPARE(ResultExporter::sqlLiteral(QString("42")), QString("'42'"));
+  QCOMPARE(ResultExporter::sqlLiteral(42), QString("42"));
 }
 
 void TestDatabaseCore::literalsFollowTheEngine() {
@@ -1185,6 +1193,60 @@ void TestDatabaseCore::managerPersistsProfilesAndActive() {
   DatabaseManager again(cf, hf);
   QCOMPARE(again.profiles().size(), 1);
   QCOMPARE(again.activeId(), idA);
+}
+
+void TestDatabaseCore::mysqlSendsRoutinesWhole() {
+  auto d = CliDialect::create(DbEngine::MySql);
+  const QString plain = d->frame("SELECT 1", K::Select, "m1");
+  QVERIFY(!plain.contains("DELIMITER"));
+  const QString body = "CREATE PROCEDURE p() BEGIN SELECT 1; END";
+  const QString framed = d->frame(body, K::Ddl, "m2");
+  const int start = framed.indexOf("DELIMITER $$LP$$\n" + body);
+  QVERIFY(start >= 0);
+  QVERIFY(framed.indexOf("\n$$LP$$\nDELIMITER ;\n", start) > start);
+}
+
+void TestDatabaseCore::sqlServerBlankLinesInsideValues() {
+  auto d = CliDialect::create(DbEngine::SqlServer);
+  const QChar s(0x1f);
+  const QString out = QString("a%1b\n-%1-\n1%1one\n\ntwo\n2%1x\n\n"
+                              "(2 rows affected)\n")
+                          .arg(s);
+  auto r = d->parse("SELECT", K::Select, out, "", 100);
+  QCOMPARE(r.resultSets.size(), 1);
+  QCOMPARE(r.resultSets[0].rows.size(), 2);
+  QCOMPARE(r.resultSets[0].rows[0][1].toString(), QString("one\n\ntwo"));
+  QCOMPARE(r.resultSets[0].rows[1][1].toString(), QString("x"));
+}
+
+void TestDatabaseCore::exportKeepsDigitsAndDuplicateNames() {
+  // SQLite types each value, so text that looks like a number stays text.
+  QCOMPARE(ResultExporter::sqlLiteral(QString("1.10"), DbEngine::Sqlite),
+           QString("'1.10'"));
+  const DbResultSet rs = makeResult({"id", "id"}, {{1, 2}});
+  const QJsonObject row =
+      QJsonDocument::fromJson(
+          ResultExporter::exportResult(rs, ResultExporter::Format::Json)
+              .toUtf8())
+          .array()
+          .first()
+          .toObject();
+  QCOMPARE(row.value("id").toInt(), 1);
+  QCOMPARE(row.value("id_2").toInt(), 2);
+}
+
+void TestDatabaseCore::emptyValuesInASingleColumn() {
+  const auto rows = [](DbEngine engine, const QString &out) {
+    const auto result = CliDialect::create(engine)->parse(
+        "SELECT note FROM t", SqlStatementKind::Select, out, QString(), 0);
+    QStringList values;
+    for (const auto &row : result.resultSets.value(0).rows)
+      values << row.value(0).toString();
+    return values;
+  };
+  const QStringList expected{"", "x", ""};
+  QCOMPARE(rows(DbEngine::PostgreSql, "note\n\nx\n\n"), expected);
+  QCOMPARE(rows(DbEngine::MySql, "note\n\nx\n\n"), expected);
 }
 
 QTEST_MAIN(TestDatabaseCore)

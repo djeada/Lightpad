@@ -1,6 +1,8 @@
 #include "core/recentfilesmanager.h"
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QtTest/QtTest>
+#include <memory>
 
 class TestRecentFilesManager : public QObject {
   Q_OBJECT
@@ -14,6 +16,9 @@ private slots:
   void testClearAll();
   void testMaxFiles();
   void testContains();
+  void testRenamingKeepsTheOrder();
+  void testProjects();
+  void testWindowsShareTheList();
 
 private:
   RecentFilesManager *m_manager;
@@ -95,6 +100,46 @@ void TestRecentFilesManager::testContains() {
     QVERIFY(m_manager->contains(m_tempFiles[0]));
     QVERIFY(!m_manager->contains("/nonexistent/file.txt"));
   }
+}
+
+void TestRecentFilesManager::testRenamingKeepsTheOrder() {
+  QTemporaryDir dir;
+  QVERIFY(QDir(dir.path()).mkpath("new"));
+  for (const char *name : {"new/a.txt", "new/b.txt", "c.txt"}) {
+    QFile file(dir.filePath(name));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+  }
+  m_manager->clearAll();
+  m_manager->addFile(dir.filePath("old/a.txt"));
+  m_manager->addFile(dir.filePath("c.txt"));
+  m_manager->addFile(dir.filePath("old/b.txt"));
+  m_manager->retargetPaths(dir.filePath("old"), dir.filePath("new"));
+  QCOMPARE(m_manager->recentFiles(),
+           (QStringList{dir.filePath("new/b.txt"), dir.filePath("c.txt"),
+                        dir.filePath("new/a.txt")}));
+}
+
+void TestRecentFilesManager::testProjects() {
+  QTemporaryDir first, second;
+  m_manager->clearAll();
+  m_manager->addProject(first.path());
+  m_manager->addProject(second.path() + '/');
+  m_manager->addProject(first.path());
+  QCOMPARE(m_manager->recentProjects(),
+           (QStringList{first.path(), second.path()}));
+  QVERIFY(second.remove());
+  QCOMPARE(m_manager->recentProjects(), QStringList{first.path()});
+  QCOMPARE(RecentFilesManager().recentProjects(), QStringList{first.path()});
+}
+
+void TestRecentFilesManager::testWindowsShareTheList() {
+  m_manager->clearAll();
+  auto other = std::make_unique<RecentFilesManager>();
+  m_manager->addFile(m_tempFiles[0]);
+  other->addFile(m_tempFiles[1]);
+  other.reset();
+  QCOMPARE(RecentFilesManager().recentFiles(),
+           (QStringList{m_tempFiles[1], m_tempFiles[0]}));
 }
 
 QTEST_MAIN(TestRecentFilesManager)

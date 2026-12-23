@@ -327,6 +327,8 @@ DebugPanel::DebugPanel(QWidget *parent)
           this, [this](int, const QString &, int) { refreshBreakpointList(); });
   connect(&BreakpointManager::instance(), &BreakpointManager::breakpointChanged,
           this, &DebugPanel::refreshBreakpointList);
+  connect(&BreakpointManager::instance(), &BreakpointManager::breakpointsMoved,
+          this, &DebugPanel::refreshBreakpointList);
   connect(&BreakpointManager::instance(),
           &BreakpointManager::functionBreakpointsChanged, this,
           &DebugPanel::refreshBreakpointList);
@@ -3499,7 +3501,11 @@ void DebugPanel::onOutputReceived(const DapOutputEvent &event) {
   }
 
   QString output = event.output;
-  if (event.category.isEmpty() || event.category == QLatin1String("console")) {
+  const bool programOutput = event.category == QLatin1String("stdout") ||
+                             event.category == QLatin1String("stderr");
+  // GDB sends its banner as "stdout".
+  if (event.category != QLatin1String("stderr") &&
+      event.category != QLatin1String("important")) {
     output = DebugOutputFilter::withoutAdapterChatter(output);
     if (output.isEmpty()) {
       return;
@@ -3512,7 +3518,8 @@ void DebugPanel::onOutputReceived(const DapOutputEvent &event) {
   } else if (event.category == "important") {
     color = consoleInfoColor();
   }
-  appendConsoleLine(output, color);
+  // A program may write a line in several pieces.
+  appendConsoleText(output, color, false, !programOutput);
 }
 
 void DebugPanel::onExceptionInfoReceived(int threadId,
@@ -4540,6 +4547,11 @@ void DebugPanel::onEvaluateError(int requestSeq, const QString &expression,
 
 void DebugPanel::appendConsoleLine(const QString &text, const QColor &color,
                                    bool bold) {
+  appendConsoleText(text, color, bold, true);
+}
+
+void DebugPanel::appendConsoleText(const QString &text, const QColor &color,
+                                   bool bold, bool endLine) {
   if (!m_consoleOutput) {
     return;
   }
@@ -4563,9 +4575,15 @@ void DebugPanel::appendConsoleLine(const QString &text, const QColor &color,
   format.setForeground(color);
   format.setBackground(QBrush(Qt::NoBrush));
   format.setFontWeight(bold ? QFont::DemiBold : QFont::Normal);
-  cursor.insertText(output, format);
-  if (!output.endsWith('\n')) {
+  // Other messages do not continue a line that the program left open.
+  if (endLine && m_consoleLineOpen) {
     cursor.insertBlock();
+  }
+  cursor.insertText(output, format);
+  m_consoleLineOpen = !output.endsWith('\n');
+  if (endLine && m_consoleLineOpen) {
+    cursor.insertBlock();
+    m_consoleLineOpen = false;
   }
 
   if (m_consoleFollowAction->isChecked()) {

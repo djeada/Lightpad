@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QProcess>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -32,6 +33,11 @@ private slots:
   void testStageSingleLineAgainstRealRepo();
   void testUnstageHunkAgainstRealRepo();
   void testStageHunkFromNewFile();
+  void testDiscardingOneHunkOfRepeatedBlocks();
+  void testStagingAfterALineWithoutNewline();
+  void testPartOfANewOrDeletedFile();
+  void testDiffIgnoresTheUsersDiffSettings();
+  void testOtherEncodingsAreNotStagedInParts();
 
 private:
   QTemporaryDir m_tempDir;
@@ -448,6 +454,117 @@ void TestGitDiffModel::testStageHunkFromNewFile() {
   const QString staged = gitOut({"diff", "--cached"});
   QVERIFY2(staged.contains("+one"), qPrintable(staged));
   QVERIFY2(!staged.contains("+two"), qPrintable(staged));
+}
+
+void TestGitDiffModel::testDiscardingOneHunkOfRepeatedBlocks() {
+  QString block;
+  for (int i = 0; i < 12; ++i)
+    block += QStringLiteral("row\nvalue = 1\nrow\nrow\nrow\nrow\nrow\n");
+  writeFile("f.txt", block);
+  QVERIFY(git({"add", "f.txt"}));
+  QVERIFY(git({"commit", "-m", "base"}));
+
+  QStringList lines = block.split('\n');
+  lines[50] = "value = 2";
+  const QString edited = QString("new\n").repeated(14) + lines.join('\n');
+  writeFile("f.txt", edited);
+
+  GitIntegration integration;
+  QVERIFY(integration.setRepositoryPath(m_repoPath));
+  const GitDiffFile file =
+      parseUnifiedDiff(integration.getFileDiff("f.txt", false));
+  QCOMPARE(file.hunks.size(), 2);
+  QVERIFY(integration.applyPatch(buildHunkPatch(file, {1}, true), false, true));
+  QCOMPARE(readFile("f.txt"), QString("new\n").repeated(14) + block);
+}
+
+void TestGitDiffModel::testStagingAfterALineWithoutNewline() {
+  writeFile("f.txt", "one\ntwo");
+  QVERIFY(git({"add", "f.txt"}));
+  QVERIFY(git({"commit", "-m", "base"}));
+  writeFile("f.txt", "one\ntwo\nthree");
+
+  GitIntegration integration;
+  QVERIFY(integration.setRepositoryPath(m_repoPath));
+  const GitDiffFile file =
+      parseUnifiedDiff(integration.getFileDiff("f.txt", false));
+  const GitHunk &hunk = file.hunks.first();
+  int three = -1;
+  for (int i = 0; i < hunk.lines.size(); ++i)
+    if (hunk.lines.at(i).text == "three")
+      three = i;
+  QVERIFY(three >= 0);
+  QVERIFY(integration.applyPatch(buildLinePatch(file, 0, {three}, false), true,
+                                 false));
+  QCOMPARE(gitOut({"show", ":f.txt"}), QString("one\ntwo\nthree"));
+
+  // The whole hunk, with its "\ No newline" lines, goes back out again.
+  const GitDiffFile staged =
+      parseUnifiedDiff(integration.getFileDiff("f.txt", true));
+  QVERIFY(
+      integration.applyPatch(buildHunkPatch(staged, {0}, true), true, true));
+  QCOMPARE(gitOut({"show", ":f.txt"}), QString("one\ntwo"));
+}
+
+void TestGitDiffModel::testPartOfANewOrDeletedFile() {
+  writeFile("old.txt", "a\nb\nc\n");
+  QVERIFY(git({"add", "old.txt"}));
+  QVERIFY(git({"commit", "-m", "base"}));
+  GitIntegration integration;
+  QVERIFY(integration.setRepositoryPath(m_repoPath));
+
+  writeFile("new.txt", "one\ntwo\nthree\n");
+  QVERIFY(git({"add", "new.txt"}));
+  GitDiffFile file = parseUnifiedDiff(integration.getFileDiff("new.txt", true));
+  QVERIFY(file.isNew);
+  QVERIFY(
+      integration.applyPatch(buildLinePatch(file, 0, {1}, true), true, true));
+  QCOMPARE(gitOut({"show", ":new.txt"}), QString("one\nthree\n"));
+
+  QVERIFY(QFile::remove(m_repoPath + "/old.txt"));
+  file = parseUnifiedDiff(integration.getFileDiff("old.txt", false));
+  QVERIFY(file.isDeleted);
+  QVERIFY(
+      integration.applyPatch(buildLinePatch(file, 0, {1}, false), true, false));
+  QCOMPARE(gitOut({"show", ":old.txt"}), QString("a\nc\n"));
+}
+
+void TestGitDiffModel::testDiffIgnoresTheUsersDiffSettings() {
+  QVERIFY(QDir(m_repoPath).mkpath("sub"));
+  writeFile("sub/f.txt", "a\n");
+  QVERIFY(git({"add", "."}));
+  QVERIFY(git({"commit", "-m", "base"}));
+  QVERIFY(git({"config", "diff.noprefix", "true"}));
+  QVERIFY(git({"config", "color.ui", "always"}));
+  QVERIFY(git({"config", "diff.external", "echo"}));
+  writeFile("sub/f.txt", "b\n");
+
+  GitIntegration integration;
+  QVERIFY(integration.setRepositoryPath(m_repoPath));
+  const GitDiffFile file =
+      parseUnifiedDiff(integration.getFileDiff("sub/f.txt", false));
+  QCOMPARE(file.hunks.size(), 1);
+  QVERIFY(integration.applyPatch(buildHunkPatch(file, {0}), true, false));
+  QCOMPARE(gitOut({"show", ":sub/f.txt"}), QString("b\n"));
+}
+
+void TestGitDiffModel::testOtherEncodingsAreNotStagedInParts() {
+  writeFile("f.txt", "a\n");
+  QVERIFY(git({"add", "."}));
+  QVERIFY(git({"commit", "-m", "base"}));
+  QFile latin(m_repoPath + "/f.txt");
+  QVERIFY(latin.open(QIODevice::WriteOnly));
+  latin.write("caf\xE9\n");
+  latin.close();
+
+  GitIntegration integration;
+  QVERIFY(integration.setRepositoryPath(m_repoPath));
+  const GitDiffFile file =
+      parseUnifiedDiff(integration.getFileDiff("f.txt", false));
+  QSignalSpy errors(&integration, &GitIntegration::errorOccurred);
+  QVERIFY(!integration.applyPatch(buildHunkPatch(file, {0}), true, false));
+  QCOMPARE(errors.count(), 1);
+  QCOMPARE(gitOut({"show", ":f.txt"}), QString("a\n"));
 }
 
 QTEST_MAIN(TestGitDiffModel)

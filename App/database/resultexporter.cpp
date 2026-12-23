@@ -2,10 +2,12 @@
 
 #include "dbcatalog.h"
 
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 
 namespace ResultExporter {
 
@@ -84,7 +86,9 @@ QString sqlLiteral(const QVariant &v, DbEngine engine) {
   const QString text = v.toString();
   static const QRegularExpression number(
       QStringLiteral("^-?(0|[1-9]\\d*)(\\.\\d+)?$"));
-  if (number.match(text).hasMatch() && text.size() < 16) {
+  // SQLite says which values are numbers, so this one is text such as "1.10".
+  if (engine != DbEngine::Sqlite && number.match(text).hasMatch() &&
+      text.size() < 16) {
     return text;
   }
   return DbCatalog::stringLiteral(engine, text);
@@ -160,24 +164,36 @@ QString exportResult(const DbResultSet &rs, Format format,
     break;
   }
   case Format::Json: {
+    // An object holds every key once.
+    QHash<int, QString> keys;
+    QSet<QString> used;
+    for (int c : cols) {
+      const QString name = rs.columns[c].name;
+      QString key = name;
+      for (int n = 2; used.contains(key); ++n) {
+        key = QStringLiteral("%1_%2").arg(name).arg(n);
+      }
+      used.insert(key);
+      keys.insert(c, key);
+    }
     QJsonArray arr;
     for (int r : rows) {
       QJsonObject obj;
       for (int c : cols) {
         const QVariant v = cell(r, c);
         if (v.isNull() || !v.isValid()) {
-          obj.insert(rs.columns[c].name, QJsonValue::Null);
+          obj.insert(keys.value(c), QJsonValue::Null);
         } else if (v.typeId() == QMetaType::Bool) {
-          obj.insert(rs.columns[c].name, v.toBool());
+          obj.insert(keys.value(c), v.toBool());
         } else if (v.typeId() == QMetaType::Int ||
                    v.typeId() == QMetaType::LongLong ||
                    v.typeId() == QMetaType::UInt ||
                    v.typeId() == QMetaType::ULongLong) {
-          obj.insert(rs.columns[c].name, v.toLongLong());
+          obj.insert(keys.value(c), v.toLongLong());
         } else if (v.typeId() == QMetaType::Double) {
-          obj.insert(rs.columns[c].name, v.toDouble());
+          obj.insert(keys.value(c), v.toDouble());
         } else {
-          obj.insert(rs.columns[c].name, displayText(v));
+          obj.insert(keys.value(c), displayText(v));
         }
       }
       arr.append(obj);

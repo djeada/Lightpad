@@ -91,6 +91,15 @@ void MarkdownPreviewPanel::setupUi() {
       },
       m_webView));
   m_webView->page()->setBackgroundColor(palette().color(QPalette::Base));
+  // A new page starts at the top; go back to where the reader was.
+  connect(m_webView, &QWebEngineView::loadFinished, this, [this]() {
+    if (m_syncScrollEnabled)
+      setSourceScrollRatio(m_sourceRatio);
+    else
+      m_webView->page()->runJavaScript(
+          QString("window.scrollTo(0, %1);").arg(m_scrollTop),
+          QWebEngineScript::ApplicationWorld);
+  });
   m_webView->settings()->setAttribute(QWebEngineSettings::JavascriptEnabled,
                                       false);
   m_webView->settings()->setAttribute(
@@ -252,6 +261,7 @@ void MarkdownPreviewPanel::setBasePath(const QString &basePath) {
 }
 
 void MarkdownPreviewPanel::setFilePath(const QString &filePath) {
+  m_startAtTop = m_startAtTop || filePath != m_filePath;
   m_filePath = filePath;
   QFileInfo fi(filePath);
   m_basePath = fi.absolutePath();
@@ -287,14 +297,19 @@ void MarkdownPreviewPanel::updatePreview() {
 #ifdef HAVE_WEBENGINE
   QUrl baseUrl =
       m_basePath.isEmpty() ? QUrl() : QUrl::fromLocalFile(m_basePath + "/");
+  m_scrollTop = m_startAtTop ? 0
+                             : m_webView->page()->scrollPosition().y() /
+                                   m_webView->page()->zoomFactor();
   m_webView->setHtml(html, baseUrl);
 #else
-  int scrollPos = m_browser->verticalScrollBar()->value();
+  const int scrollPos =
+      m_startAtTop ? 0 : m_browser->verticalScrollBar()->value();
   if (!m_basePath.isEmpty())
     m_browser->setSearchPaths({m_basePath});
   m_browser->setHtml(html);
   m_browser->verticalScrollBar()->setValue(scrollPos);
 #endif
+  m_startAtTop = false;
 
   if (m_wordCountLabel) {
     int words = MarkdownTools::wordCount(m_markdown);
@@ -307,15 +322,19 @@ void MarkdownPreviewPanel::updatePreview() {
 
 void MarkdownPreviewPanel::setSyncScrollEnabled(bool enabled) {
   m_syncScrollEnabled = enabled;
+  if (enabled)
+    setSourceScrollRatio(m_sourceRatio);
 }
 
 void MarkdownPreviewPanel::setSourceScrollRatio(double ratio) {
+  m_sourceRatio = ratio;
   if (!m_syncScrollEnabled)
     return;
 
 #ifdef HAVE_WEBENGINE
   if (m_webView) {
-    QString js = QString("window.scrollTo(0, document.body.scrollHeight * %1);")
+    QString js = QString("window.scrollTo(0, (document.documentElement."
+                         "scrollHeight - window.innerHeight) * %1);")
                      .arg(ratio);
     m_webView->page()->runJavaScript(js, QWebEngineScript::ApplicationWorld);
   }

@@ -1251,7 +1251,7 @@ void MainWindow::launchCompound(const QString &name, LaunchMode mode) {
     const QString sessionId = startPreparedDebugSession(config);
     if (sessionId.isEmpty()) {
       for (const QString &id : started) {
-        DebugSessionManager::instance().stopSession(id, compound.stopAll);
+        DebugSessionManager::instance().stopSession(id);
       }
       ThemedMessageBox::warning(
           this, tr("Debug %1").arg(name),
@@ -1261,6 +1261,31 @@ void MainWindow::launchCompound(const QString &name, LaunchMode mode) {
       return;
     }
     started << sessionId;
+    // Every program may ask for a terminal, not only the one shown first.
+    if (auto *session = DebugSessionManager::instance().session(sessionId)) {
+      hookInferiorTerminal(session);
+      hookRunInTerminal(session);
+    }
+  }
+  if (compound.stopAll) {
+    for (const QString &sessionId : started) {
+      auto *session = DebugSessionManager::instance().session(sessionId);
+      if (!session) {
+        continue;
+      }
+      connect(
+          session, &DebugSession::terminated, this,
+          [others = started]() {
+            for (const QString &id : others) {
+              auto *other = DebugSessionManager::instance().session(id);
+              if (other && other->state() != DebugSession::State::Terminated) {
+                DebugSessionManager::instance().stopSession(id);
+              }
+            }
+          },
+          static_cast<Qt::ConnectionType>(Qt::QueuedConnection |
+                                          Qt::SingleShotConnection));
+    }
   }
   if (!started.isEmpty()) {
     attachDebugSession(started.first());
@@ -1848,7 +1873,16 @@ bool MainWindow::buildCMakeExecutableForSource(
   LOG_INFO(QString("CMake build output tail: %1")
                .arg(buildOutput.trimmed().section(QLatin1Char('\n'), -3, -1)));
 
-  const QString resolved = exePath.isEmpty() ? configuredProgram : exePath;
+  QString resolved = exePath.isEmpty() ? configuredProgram : exePath;
+  if (!exePath.isEmpty() && !QFileInfo::exists(exePath)) {
+    // The project may choose another output directory in a way that only CMake
+    // understands.
+    const QString elsewhere = CMakeProject::findBuiltExecutable(
+        QFileInfo(exePath).fileName(), binaryDir);
+    if (!elsewhere.isEmpty()) {
+      resolved = elsewhere;
+    }
+  }
   if (resolved.isEmpty() || !QFileInfo::exists(resolved)) {
     if (errorMessage) {
       *errorMessage = tr("The built program was not found: %1")

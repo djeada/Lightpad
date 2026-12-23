@@ -133,7 +133,15 @@ void scanBraceLanguage(const QStringList &lines, const QString &language,
   const bool scriptLike = language == "js" || language == "ts";
 
   static const QRegularExpression classRe(
-      R"(^\s*(?:export\s+|default\s+|abstract\s+|public\s+|private\s+|protected\s+|final\s+|static\s+|pub\s+|pub\(crate\)\s+)*(class|struct|interface|enum|union|namespace|trait|impl|object)\s+(?:class\s+|struct\s+)?([A-Za-z_][\w:<>]*))");
+      R"(^\s*(?:export\s+|default\s+|abstract\s+|public\s+|private\s+|protected\s+|final\s+|static\s+|pub\s+|pub\(crate\)\s+)*(class|struct|interface|enum|union|namespace|trait|object)\s+(?:class\s+|struct\s+)?([A-Za-z_][\w:<>]*))");
+  // Not a type, but a function that returns one.
+  static const QRegularExpression returnsType(
+      R"(^\s*(?:static\s+|inline\s+|extern\s+|const\s+)*(?:struct|class|enum|union)\s+\w+[\s*&]+\w+\s*\()");
+  // Code inside these is at the top level all the same.
+  static const QRegularExpression transparentRe(
+      R"(^\s*(?:(?:inline\s+)?namespace\s*(?:\{|$)|extern\s*(?:\{|$)))");
+  static const QRegularExpression rustImpl(
+      R"(^\s*(?:unsafe\s+)?impl\b\s*(?:<[^{]*?>\s+)?([^{]+?)\s*(?:\bwhere\b.*|\{.*)?$)");
   static const QRegularExpression goType(
       R"(^\s*type\s+([A-Za-z_]\w*)\s+(struct|interface))");
   static const QRegularExpression goFunc(
@@ -157,6 +165,7 @@ void scanBraceLanguage(const QStringList &lines, const QString &language,
   QList<Scope> stack;
   QList<QString> containerNames;
   bool inBlock = false;
+  bool openedContainer = false;
 
   for (int i = 0; i < lines.size(); ++i) {
     const QString code = stripLine(lines[i], true, false, inBlock);
@@ -168,10 +177,16 @@ void scanBraceLanguage(const QStringList &lines, const QString &language,
       }
     }
 
-    bool openedContainer = false;
-    if (!trimmed.isEmpty() && atTop && !trimmed.startsWith('#')) {
+    if (!trimmed.isEmpty() && atTop && !trimmed.startsWith('#') &&
+        !(openedContainer && QStringLiteral("{:,").contains(trimmed[0]))) {
+      openedContainer = false;
       QRegularExpressionMatch m;
-      if (goLike && (m = goType.match(code)).hasMatch()) {
+      if (transparentRe.match(code).hasMatch()) {
+        openedContainer = true;
+      } else if (rustLike && (m = rustImpl.match(code)).hasMatch()) {
+        out.append({m.captured(1), Kind::Class, i, int(m.capturedStart(1))});
+        openedContainer = true;
+      } else if (goLike && (m = goType.match(code)).hasMatch()) {
         out.append({m.captured(1), Kind::Class, i, int(m.capturedStart(1))});
       } else if (goLike && (m = goFunc.match(code)).hasMatch()) {
         out.append({m.captured(1), Kind::Function, i, int(m.capturedStart(1))});
@@ -180,6 +195,7 @@ void scanBraceLanguage(const QStringList &lines, const QString &language,
                     stack.isEmpty() ? Kind::Function : Kind::Method, i,
                     int(m.capturedStart(1))});
       } else if ((m = classRe.match(code)).hasMatch() &&
+                 !returnsType.match(code).hasMatch() &&
                  !(trimmed.endsWith(';') && !trimmed.contains('{'))) {
         if (!(goLike || language == "py")) {
           out.append({m.captured(2), Kind::Class, i, int(m.capturedStart(2))});
@@ -222,8 +238,11 @@ void scanBraceLanguage(const QStringList &lines, const QString &language,
       }
     }
 
+    // The brace may follow on one of the next lines.
     for (const QChar c : code) {
-      if (c == '{') {
+      if (c == ';' && stack.isEmpty()) {
+        openedContainer = false;
+      } else if (c == '{') {
         stack.append(openedContainer ? Container : Other);
         openedContainer = false;
       } else if (c == '}' && !stack.isEmpty()) {

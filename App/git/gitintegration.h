@@ -438,6 +438,10 @@ public:
 
   bool resolveConflictTheirs(const QString &filePath);
 
+  // Answers only the open conflicts of the file with one side. What merged by
+  // itself, or was decided by hand, stays.
+  bool settleConflicts(const QString &filePath, bool ours);
+
   bool markConflictResolved(const QString &filePath);
 
   bool abortMerge();
@@ -626,7 +630,10 @@ private:
 
   mutable QList<GitCommandRecord> m_commandHistory;
   mutable QMutex m_commandHistoryMutex;
+  mutable QString m_lastError;
 
+  // Reports the message together with what git just said about it.
+  void reportFailure(const QString &message);
   void recordCommand(const QStringList &args, const QString &workingDirectory,
                      const QString &output, const QString &error,
                      int exitCode) const;
@@ -653,6 +660,8 @@ private:
 
   bool runRebaseWithHelpers(const QStringList &args, QString *errorOutput);
 
+  // Says what has to be finished first, if anything.
+  bool canRewriteHistory();
   QString commitRewriteProblem(const QString &fullHash) const;
 
   QString prepareRebaseHelpers(const QString &todoText,

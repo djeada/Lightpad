@@ -29,6 +29,12 @@ public:
 
   bool unfoldBlock(int blockNumber);
 
+  bool mayHideLines() const { return m_mayHideLines; }
+
+  // Shows hidden lines that an edit has parted from the first line of their
+  // fold. True if there were any.
+  bool releaseSplitFolds();
+
   void toggleFoldAtLine(int line);
 
   void foldAll();
@@ -57,12 +63,14 @@ private:
 
   void addFold(int blockNumber);
   void removeFold(int blockNumber);
+  void openFold(int blockNumber);
   void clearFolds();
   void syncFolds() const;
 
   QTextDocument *m_document;
   mutable QSet<int> m_foldedBlocks;
   mutable QList<QTextCursor> m_foldAnchors;
+  bool m_mayHideLines = false;
 };
 
 #endif

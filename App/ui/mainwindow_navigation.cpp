@@ -5,9 +5,11 @@
 #include "mainwindow_internal.h"
 #include <QCryptographicHash>
 #include <QSaveFile>
+#include <QScopedValueRollback>
 #include <algorithm>
 #include <memory>
 #include <tuple>
+#include <utility>
 
 void MainWindow::showCommandPalette() {
   if (commandPalette) {
@@ -44,13 +46,8 @@ void MainWindow::setupGoToLineDialog() {
 
   connect(goToLineDialog, &GoToLineDialog::lineSelected, this,
           [this](int lineNumber) {
-            TextArea *textArea = getCurrentTextArea();
-            if (textArea) {
-              textArea->setTextCursor(
-                  cursorAtLineColumn(textArea->document(), lineNumber - 1, 0));
-              textArea->centerCursor();
+            if (TextArea *textArea = goToLocation({}, lineNumber - 1, 0))
               textArea->setFocus();
-            }
           });
 }
 
@@ -103,13 +100,8 @@ void MainWindow::setupGoToSymbolDialog() {
 
   connect(goToSymbolDialog, &GoToSymbolDialog::symbolSelected, this,
           [this](int line, int column) {
-            TextArea *textArea = getCurrentTextArea();
-            if (textArea) {
-              textArea->setTextCursor(
-                  cursorAtLineColumn(textArea->document(), line, column));
-              textArea->centerCursor();
+            if (TextArea *textArea = goToLocation({}, line, column))
               textArea->setFocus();
-            }
           });
 }
 
@@ -169,6 +161,113 @@ void MainWindow::setupRecentFilesDialog() {
       [this](const QString &filePath) { openFileAndAddToNewTab(filePath); });
 }
 
+void MainWindow::setupNavigationMenus() {
+  // Keys written after a tab are handled in keyPressEvent(), so Vim mode and
+  // the terminal see them first.
+  auto *go = new QMenu(tr("Go"), menuBar());
+  go->setObjectName("menuGo");
+  menuBar()->insertMenu(ui->menuRun->menuAction(), go);
+  const auto add = [this, go](const QString &text, const char *keys,
+                              void (MainWindow::*slot)()) {
+    go->addAction(text + '\t' + QLatin1String(keys), this, slot);
+  };
+  add(tr("Command Palette…"), "Ctrl+Shift+P", &MainWindow::showCommandPalette);
+  go->addSeparator();
+  add(tr("Go to File…"), "Ctrl+P", &MainWindow::showFileQuickOpen);
+  add(tr("Recent Files…"), "Ctrl+E", &MainWindow::showRecentFilesDialog);
+  add(tr("Go to Symbol…"), "Ctrl+Shift+O", &MainWindow::showGoToSymbolDialog);
+  go->addAction(ui->actionGo_to_Line);
+  go->addSeparator();
+  add(tr("Go to Definition"), "F12", &MainWindow::goToDefinitionAtCursor);
+  go->addSeparator();
+  add(tr("Back"), "Alt+Left", &MainWindow::navigateBack);
+  add(tr("Forward"), "Alt+Right", &MainWindow::navigateForward);
+
+  auto *recent = new QMenu(tr("Open Recent"), ui->menuFile);
+  recent->setObjectName("menuOpenRecent");
+  QList<QAction *> fileActions = ui->menuFile->actions();
+  ui->menuFile->insertMenu(
+      fileActions.value(fileActions.indexOf(ui->actionOpen_Project) + 1),
+      recent);
+  connect(recent, &QMenu::aboutToShow, this,
+          [this, recent]() { populateRecentMenu(recent); });
+
+  m_reopenTabAction = new QAction(tr("Reopen Closed Tab"), this);
+  m_reopenTabAction->setObjectName("actionReopen_Closed_Tab");
+  m_reopenTabAction->setShortcut(QKeySequence("Ctrl+K, Ctrl+T"));
+  m_reopenTabAction->setEnabled(false);
+  connect(m_reopenTabAction, &QAction::triggered, this,
+          &MainWindow::reopenClosedTab);
+  ui->menuFile->insertAction(ui->actionClose_Tab, m_reopenTabAction);
+}
+
+void MainWindow::populateRecentMenu(QMenu *menu) {
+  constexpr int maxFiles = 10;
+  menu->clear();
+  const QString home = QDir::homePath() + '/';
+  const auto label = [&home](QString path) {
+    if (path.startsWith(home))
+      path = "~/" + path.mid(home.size());
+    return path.replace('&', "&&");
+  };
+
+  const QStringList projects = recentFilesManager->recentProjects();
+  for (const QString &path : projects) {
+    if (path == m_projectRootPath)
+      continue;
+    menu->addAction(tr("Project %1").arg(label(path)), this,
+                    [this, path]() { openProject(path); });
+  }
+  menu->addSeparator();
+  const QStringList files = recentFilesManager->recentFiles().mid(0, maxFiles);
+  for (const QString &path : files) {
+    menu->addAction(label(path), this,
+                    [this, path]() { openFileAndAddToNewTab(path); });
+  }
+  if (menu->isEmpty()) {
+    menu->addAction(tr("Nothing opened yet"))->setEnabled(false);
+    return;
+  }
+  menu->addSeparator();
+  menu->addAction(tr("Clear Recent"), recentFilesManager,
+                  &RecentFilesManager::clearAll);
+}
+
+void MainWindow::rememberClosedTab(const QString &filePath) {
+  constexpr int maxClosedTabs = 30;
+  ClosedTab tab = std::exchange(m_closingTab, {});
+  if (filePath.isEmpty() || !m_reopenTabAction)
+    return;
+  tab.filePath = filePath;
+  m_closedTabs.append(tab);
+  if (m_closedTabs.size() > maxClosedTabs)
+    m_closedTabs.removeFirst();
+  m_reopenTabAction->setEnabled(true);
+}
+
+void MainWindow::reopenClosedTab() {
+  while (!m_closedTabs.isEmpty()) {
+    const ClosedTab tab = m_closedTabs.takeLast();
+    m_reopenTabAction->setEnabled(!m_closedTabs.isEmpty());
+    if (isOpenInTab(tab.filePath) || !QFileInfo(tab.filePath).isFile())
+      continue;
+    if (TextArea *textArea = goToLocation(tab.filePath, tab.line, tab.column))
+      textArea->setFocus();
+    return;
+  }
+}
+
+bool MainWindow::isOpenInTab(const QString &filePath) const {
+  for (const LightpadTabWidget *tabs : allTabWidgets()) {
+    for (int i = 0; i < tabs->count(); ++i) {
+      if (!tabs->getFilePath(i).isEmpty() &&
+          QDir::cleanPath(tabs->getFilePath(i)) == QDir::cleanPath(filePath))
+        return true;
+    }
+  }
+  return false;
+}
+
 void MainWindow::setupBreadcrumb() {
   breadcrumbWidget = new BreadcrumbWidget(this);
 
@@ -180,21 +279,20 @@ void MainWindow::setupBreadcrumb() {
 
   connect(breadcrumbWidget, &BreadcrumbWidget::pathSegmentClicked, this,
           [this](const QString &path) {
-            QFileInfo fileInfo(path);
-            if (fileInfo.isDir()) {
-
-            } else if (fileInfo.isFile()) {
+            if (QFileInfo(path).isFile()) {
               openFileAndAddToNewTab(path);
+              return;
             }
+            setExplorerVisible(true);
+            if (auto *page = currentTabWidget()->getCurrentPage())
+              page->revealPath(path);
           });
 }
 
 void MainWindow::updateBreadcrumb(const QString &filePath) {
   if (breadcrumbWidget) {
+    breadcrumbWidget->setProjectRoot(m_projectRootPath);
     breadcrumbWidget->setFilePath(filePath);
-    if (!m_projectRootPath.isEmpty()) {
-      breadcrumbWidget->setProjectRoot(m_projectRootPath);
-    }
   }
 }
 
@@ -212,68 +310,86 @@ void MainWindow::toggleShowIndentGuides() {
   }
 }
 
+TextArea *MainWindow::goToLocation(const QString &filePath, int line,
+                                   int column) {
+  if (!m_followingHistory)
+    recordNavigationLocation(0);
+  if (!filePath.isEmpty()) {
+    openFileAndAddToNewTab(filePath);
+    if (QFileInfo(activeEditorFilePath()) != QFileInfo(filePath))
+      return nullptr;
+  }
+  TextArea *textArea = getCurrentTextArea();
+  if (!textArea)
+    return nullptr;
+
+  textArea->setTextCursor(
+      cursorAtLineColumn(textArea->document(), line, column));
+  textArea->revealCursorLine();
+  textArea->centerCursor();
+  if (!m_followingHistory)
+    recordNavigationLocation(0);
+  return textArea;
+}
+
 void MainWindow::navigateBack() {
-  if (!navigationHistory || !navigationHistory->canGoBack()) {
+  // The caret may have moved on since the last jump. Remember where it is, so
+  // that going forward returns to it. An entry that could not be reached, as
+  // its file is gone or shorter now, must not come back this way.
+  const NavigationLocation here = currentNavigationLocation();
+  if (here.filePath != m_followedTo.filePath ||
+      qAbs(here.line - m_followedTo.line) >=
+          NavigationHistory::kSignificantLines)
+    recordNavigationLocation();
+  if (!navigationHistory->canGoBack()) {
+    statusBar()->showMessage(tr("There is no earlier location"), 3000);
     return;
   }
-
-  NavigationLocation loc = navigationHistory->goBack();
-  if (loc.isValid()) {
-
-    openFileAndAddToNewTab(loc.filePath);
-
-    TextArea *textArea = getCurrentTextArea();
-    if (textArea) {
-      textArea->setTextCursor(
-          cursorAtLineColumn(textArea->document(), loc.line - 1, loc.column));
-      textArea->centerCursor();
-    }
-  }
+  followHistory(navigationHistory->goBack());
 }
 
 void MainWindow::navigateForward() {
-  if (!navigationHistory || !navigationHistory->canGoForward()) {
+  if (!navigationHistory->canGoForward()) {
+    statusBar()->showMessage(tr("There is no later location"), 3000);
     return;
   }
-
-  NavigationLocation loc = navigationHistory->goForward();
-  if (loc.isValid()) {
-
-    openFileAndAddToNewTab(loc.filePath);
-
-    TextArea *textArea = getCurrentTextArea();
-    if (textArea) {
-      textArea->setTextCursor(
-          cursorAtLineColumn(textArea->document(), loc.line - 1, loc.column));
-      textArea->centerCursor();
-    }
-  }
+  followHistory(navigationHistory->goForward());
 }
 
-void MainWindow::recordNavigationLocation() {
+void MainWindow::followHistory(const NavigationLocation &location) {
+  const QScopedValueRollback<bool> guard(m_followingHistory, true);
+  if (TextArea *textArea =
+          goToLocation(location.filePath, location.line - 1, location.column)) {
+    textArea->setFocus();
+  } else {
+    statusBar()->showMessage(
+        tr("Cannot open %1").arg(QFileInfo(location.filePath).fileName()),
+        3000);
+  }
+  m_followedTo = currentNavigationLocation();
+}
+
+NavigationLocation MainWindow::currentNavigationLocation() {
+  NavigationLocation location;
+  if (TextArea *textArea = getCurrentTextArea()) {
+    const QTextCursor cursor = textArea->textCursor();
+    location.filePath = activeEditorFilePath();
+    location.line = cursor.blockNumber() + 1;
+    location.column = cursor.positionInBlock();
+  }
+  return location;
+}
+
+void MainWindow::recordNavigationLocation(int lineThreshold) {
   if (!navigationHistory) {
     return;
   }
 
-  TextArea *textArea = getCurrentTextArea();
-  if (!textArea) {
+  const NavigationLocation location = currentNavigationLocation();
+  if (location.filePath.isEmpty()) {
     return;
   }
-
-  LightpadTabWidget *tabWidget = currentTabWidget();
-  auto tabIndex = tabWidget->currentIndex();
-  QString filePath = tabWidget->getFilePath(tabIndex);
-  if (filePath.isEmpty()) {
-    return;
-  }
-
-  QTextCursor cursor = textArea->textCursor();
-  NavigationLocation loc;
-  loc.filePath = filePath;
-  loc.line = cursor.blockNumber() + 1;
-  loc.column = cursor.positionInBlock();
-
-  navigationHistory->recordLocationIfSignificant(loc);
+  navigationHistory->recordLocationIfSignificant(location, lineThreshold);
 }
 
 void MainWindow::setupNavigationHistory() {
@@ -416,16 +532,44 @@ void MainWindow::renameSymbolAtCursor() {
 
   const QString uri = textArea->getDocumentUri();
   const LspPosition position{cursor.blockNumber(), cursor.positionInBlock()};
+  // The answer holds positions in the text as it is now.
+  QHash<QTextDocument *, int> revisions;
+  for (const TextArea *editor : findChildren<TextArea *>())
+    revisions.insert(editor->document(), editor->textVersion());
   const int requestId = client->requestRename(uri, position, newName);
 
-  auto connection = std::make_shared<QMetaObject::Connection>();
-  *connection = connect(
-      client, &LspClient::renameReceived, this,
-      [this, requestId, connection](int id, const LspWorkspaceEdit &edit) {
+  // Ends both connections with the first answer.
+  auto *pending = new QObject(this);
+  connect(client, &QObject::destroyed, pending, &QObject::deleteLater);
+  connect(client, &LspClient::requestFailed, pending,
+          [this, requestId, pending](int id, const QString &,
+                                     const QString &error) {
+            if (id != requestId) {
+              return;
+            }
+            pending->deleteLater();
+            statusBar()->showMessage(tr("Not renamed: %1").arg(error), 8000);
+          });
+  connect(
+      client, &LspClient::renameReceived, pending,
+      [this, requestId, pending, revisions](int id,
+                                            const LspWorkspaceEdit &edit) {
         if (id != requestId) {
           return;
         }
-        QObject::disconnect(*connection);
+        pending->deleteLater();
+        for (auto it = edit.changes.begin(); it != edit.changes.end(); ++it) {
+          const TextArea *open =
+              findEditorTab(QUrl(it.key()).toLocalFile()).editor;
+          if (open && revisions.contains(open->document()) &&
+              revisions.value(open->document()) != open->textVersion()) {
+            statusBar()->showMessage(
+                tr("Not renamed: the text changed while the language server "
+                   "was working. Try again."),
+                8000);
+            return;
+          }
+        }
 
         if (edit.changes.isEmpty()) {
           statusBar()->showMessage(
@@ -725,20 +869,5 @@ void MainWindow::jumpToTarget(const DefinitionTarget &target) {
     m_languageFeatureManager->inheritDocumentContext(target.filePath,
                                                      target.sourceFilePath);
   }
-  openFileAndAddToNewTab(target.filePath);
-
-  TextArea *textArea = getCurrentTextArea();
-  if (textArea) {
-    textArea->setTextCursor(cursorAtLineColumn(textArea->document(),
-                                               target.line - 1, target.column));
-    textArea->centerCursor();
-  }
-
-  if (navigationHistory) {
-    NavigationLocation loc;
-    loc.filePath = target.filePath;
-    loc.line = target.line;
-    loc.column = target.column;
-    navigationHistory->recordLocation(loc);
-  }
+  goToLocation(target.filePath, target.line - 1, target.column);
 }

@@ -114,6 +114,20 @@ public:
 
   void removeBreakpoint(const QString &filePath, int line);
 
+  // Keeps breakpoints on their code after an edit. Lines count from 1: the text
+  // from (firstLine, start or middle of the line) up to lastLine was replaced,
+  // and what followed has moved by delta lines.
+  void shiftLines(const QString &filePath, int firstLine, bool fromLineStart,
+                  int lastLine, int delta);
+
+  // The file was saved, so the code is where its breakpoints are now.
+  void keepMovedLines(const QString &filePath);
+  // Edits were thrown away: breakpoints go back to their lines in the file.
+  void restoreMovedLines(const QString &filePath);
+
+  // Follows a renamed or moved file or folder.
+  void retargetPaths(const QString &oldPath, const QString &newPath);
+
   void clearAll();
 
   void clearFile(const QString &filePath);
@@ -201,6 +215,8 @@ signals:
   void breakpointChanged(const Breakpoint &bp);
 
   void fileBreakpointsChanged(const QString &filePath);
+  // Lines or paths changed without a breakpoint being added or removed.
+  void breakpointsMoved(const QString &filePath);
 
   void allBreakpointsCleared();
 
@@ -224,6 +240,8 @@ private:
   int m_nextId;
   QMap<int, Breakpoint> m_breakpoints;
   QMap<QString, QList<int>> m_fileBreakpoints;
+  // Per file with unsaved edits, the line of each breakpoint before them.
+  QHash<QString, QHash<int, int>> m_savedLines;
 
   QMap<int, FunctionBreakpoint> m_functionBreakpoints;
   int m_nextFunctionBpId;

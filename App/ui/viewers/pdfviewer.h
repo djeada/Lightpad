@@ -15,7 +15,7 @@ class PdfViewer : public QWidget {
 
 public:
   explicit PdfViewer(QWidget *parent = nullptr);
-  ~PdfViewer() = default;
+  ~PdfViewer();
 
   bool loadPdf(const QString &filePath);
 
@@ -37,6 +37,8 @@ private:
   void setupToolbar();
   void updatePageLabel();
   void updateZoomLabel();
+  void reloadPdf();
+  double shownZoom() const;
 
   QPdfDocument *m_document;
   QPdfView *m_pdfView;

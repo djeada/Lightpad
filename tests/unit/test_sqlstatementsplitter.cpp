@@ -6,6 +6,9 @@ class TestSqlStatementSplitter : public QObject {
   Q_OBJECT
 
 private slots:
+  void mysqlDelimiterAfterAWord();
+  void sqlServerProceduresStandAlone();
+  void joinedBatchesAreStillChecked();
   void splitsOnSemicolons();
   void keepsSemicolonsInStringsAndComments();
   void dropsCommentOnlyFragments();
@@ -16,6 +19,10 @@ private slots:
   void sqlServerBeginEndBlocksStayTogether();
   void sqlServerTransactionBeginIsNotABlock();
   void sqliteTriggerBody();
+  void mysqlRoutineBodies();
+  void mysqlDelimiterCommand();
+  void sqlServerVariablesKeepTheirBatch();
+  void unfinishedStatements();
   void bracketQuotedIdentifiers();
   void recordsPositionsAndLines();
   void statementAtCaret();
@@ -241,6 +248,115 @@ void TestSqlStatementSplitter::connectionDirective() {
 void TestSqlStatementSplitter::stripComments() {
   QCOMPARE(SqlStatementSplitter::stripComments("a -- x\nb /* y */ c 'z -- w'"),
            QString("a \nb   c 'z -- w'"));
+}
+
+void TestSqlStatementSplitter::mysqlRoutineBodies() {
+  const QString procedure = "CREATE DEFINER=`a`@`b` PROCEDURE p()\nBEGIN\n"
+                            "  IF 1 THEN SELECT 1; END IF;\n"
+                            "  CASE x WHEN 1 THEN SELECT 2; END CASE;\n"
+                            "  SELECT CASE WHEN 1 THEN 2 END;\nEND";
+  const auto r =
+      SqlStatementSplitter::split(procedure + ";\nSELECT 3;", DbEngine::MySql);
+  QCOMPARE(texts(r), (QStringList{procedure, "SELECT 3"}));
+}
+
+void TestSqlStatementSplitter::mysqlDelimiterCommand() {
+  const auto r = SqlStatementSplitter::split(
+      "DELIMITER //\nCREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW\n"
+      "BEGIN SET @x = 1; END//\ndelimiter ;\nSELECT 1; SELECT 2",
+      DbEngine::MySql);
+  QCOMPARE(r.size(), 3);
+  QVERIFY(r[0].text.startsWith("CREATE TRIGGER"));
+  QVERIFY(r[0].text.endsWith("END"));
+  QCOMPARE(r[1].text, QString("SELECT 1"));
+  QCOMPARE(r[2].text, QString("SELECT 2"));
+}
+
+void TestSqlStatementSplitter::sqlServerVariablesKeepTheirBatch() {
+  const auto r = SqlStatementSplitter::split(
+      "DECLARE @n int = 1;\nSELECT @n;\nGO\nSELECT 1; SELECT 2",
+      DbEngine::SqlServer);
+  QCOMPARE(texts(r), (QStringList{"DECLARE @n int = 1;\nSELECT @n;", "SELECT 1",
+                                  "SELECT 2"}));
+}
+
+void TestSqlStatementSplitter::unfinishedStatements() {
+  const auto open = [](const QString &sql, DbEngine engine) {
+    return SqlStatementSplitter::unfinishedPart(sql, engine);
+  };
+  for (const DbEngine engine : {DbEngine::PostgreSql, DbEngine::MySql,
+                                DbEngine::SqlServer, DbEngine::Sqlite}) {
+    QVERIFY(open("SELECT 'it''s', (1) -- don't", engine).isEmpty());
+    QVERIFY(!open("SELECT 'oops", engine).isEmpty());
+    QVERIFY(!open("SELECT 1 /* oops", engine).isEmpty());
+  }
+  QVERIFY(open("SELECT $a$ it's ( $a$", DbEngine::PostgreSql).isEmpty());
+  QVERIFY(!open("SELECT $a$ x", DbEngine::PostgreSql).isEmpty());
+  QVERIFY(!open("SELECT (1", DbEngine::PostgreSql).isEmpty());
+  QVERIFY(open("SELECT 'a\\' ", DbEngine::PostgreSql).isEmpty());
+  QVERIFY(!open("SELECT 'a\\' ", DbEngine::MySql).isEmpty());
+  QVERIFY(open("SELECT 1 # don't", DbEngine::MySql).isEmpty());
+}
+
+void TestSqlStatementSplitter::joinedBatchesAreStillChecked() {
+  const auto kind = [](const QString &sql,
+                       DbEngine engine = DbEngine::SqlServer) {
+    return SqlStatementSplitter::classify(sql, engine);
+  };
+  const auto warns = [](const QString &sql,
+                        DbEngine engine = DbEngine::SqlServer) {
+    return !SqlStatementSplitter::destructiveWarning(sql, engine).isEmpty();
+  };
+  const QString script = "SET NOCOUNT ON;\nDECLARE @n int = 1;\n"
+                         "DELETE FROM t;";
+  const auto batch = SqlStatementSplitter::split(script, DbEngine::SqlServer);
+  QCOMPARE(batch.size(), 1);
+  QCOMPARE(kind(batch[0].text), K::Dml);
+  QVERIFY(warns(batch[0].text));
+  // Semicolons are optional.
+  QCOMPARE(kind("SELECT 1 DROP TABLE t"), K::Ddl);
+  QCOMPARE(kind("DECLARE @n int = 1 EXEC p @n"), K::Call);
+  QCOMPARE(kind("BEGIN UPDATE t SET a = 1 END"), K::Dml);
+  // Reading only.
+  QCOMPARE(kind("DECLARE @n int = 1; SELECT @n;"), K::Session);
+  QCOMPARE(kind("SELECT [update], \"delete\", 'drop' FROM t -- insert"),
+           K::Select);
+  QCOMPARE(kind("SELECT * FROM a INNER MERGE JOIN b ON a.i = b.i"), K::Select);
+  QCOMPARE(kind("SELECT update_time, t.[create] FROM t"), K::Select);
+
+  QCOMPARE(kind("SET @a = 1; DELETE FROM t", DbEngine::MySql), K::Dml);
+  QVERIFY(warns("SET @a = 1; DELETE FROM t", DbEngine::MySql));
+  QVERIFY(!warns("CREATE TRIGGER x AFTER INSERT ON a FOR EACH ROW BEGIN "
+                 "DELETE FROM t; END",
+                 DbEngine::MySql));
+  const QString text(60000, 'x');
+  QVERIFY(warns("DELETE FROM t; UPDATE t SET a = '" + text + " where'"));
+}
+
+void TestSqlStatementSplitter::sqlServerProceduresStandAlone() {
+  const QString procedure = "CREATE PROCEDURE p AS\nBEGIN\n"
+                            "  DECLARE @n int = 1;\n  SELECT @n;\nEND";
+  auto r = SqlStatementSplitter::split("DROP PROCEDURE IF EXISTS p;\n" +
+                                           procedure + ";\nEXEC p;",
+                                       DbEngine::SqlServer);
+  QCOMPARE(texts(r),
+           (QStringList{"DROP PROCEDURE IF EXISTS p", procedure, "EXEC p"}));
+  // Without BEGIN, the body goes on up to GO.
+  r = SqlStatementSplitter::split("DROP PROCEDURE p;\nCREATE PROC p AS\n"
+                                  "DECLARE @n int;\nSELECT @n;\nGO\nEXEC p;",
+                                  DbEngine::SqlServer);
+  QCOMPARE(r.size(), 3);
+  QCOMPARE(r[1].text, QString("CREATE PROC p AS\nDECLARE @n int;\nSELECT @n;"));
+}
+
+void TestSqlStatementSplitter::mysqlDelimiterAfterAWord() {
+  const auto r = SqlStatementSplitter::split(
+      "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\n"
+      "CREATE PROCEDURE q() BEGIN SELECT 2; END$$\nDELIMITER ;\nCALL p();",
+      DbEngine::MySql);
+  QCOMPARE(texts(r), (QStringList{"CREATE PROCEDURE p() BEGIN SELECT 1; END",
+                                  "CREATE PROCEDURE q() BEGIN SELECT 2; END",
+                                  "CALL p()"}));
 }
 
 QTEST_APPLESS_MAIN(TestSqlStatementSplitter)

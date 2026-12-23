@@ -1,5 +1,6 @@
 #include "pdfviewer.h"
 #include "../dialogs/themedmessagebox.h"
+#include "viewerreload.h"
 #include <QFileInfo>
 #include <QPdfPageNavigator>
 
@@ -47,6 +48,18 @@ void PdfViewer::setupUi() {
               }
             }
           });
+  connect(m_pdfView->pageNavigator(), &QPdfPageNavigator::currentPageChanged,
+          this, [this](int page) {
+            const QSignalBlocker blocker(m_pageSpinBox);
+            m_pageSpinBox->setValue(page + 1);
+            updatePageLabel();
+          });
+}
+
+PdfViewer::~PdfViewer() {
+  // The view may still scroll while its parts are deleted.
+  m_pdfView->pageNavigator()->disconnect(this);
+  m_document->disconnect(this);
 }
 
 void PdfViewer::setupToolbar() {
@@ -123,8 +136,41 @@ bool PdfViewer::loadPdf(const QString &filePath) {
   m_filePath = filePath;
   updatePageLabel();
   updateZoomLabel();
+  reloadViewerOnChange(this, filePath, [this]() { reloadPdf(); });
 
   return true;
+}
+
+void PdfViewer::reloadPdf() {
+  // Keep the pages on screen while a tool is still writing the file.
+  QPdfDocument finished;
+  if (finished.load(m_filePath) != QPdfDocument::Error::None)
+    return;
+  auto *navigator = m_pdfView->pageNavigator();
+  const int page = navigator->currentPage();
+  const QPointF location = navigator->currentLocation();
+  if (m_document->load(m_filePath) != QPdfDocument::Error::None)
+    return;
+  navigator->jump(qBound(0, page, m_document->pageCount() - 1), location);
+}
+
+double PdfViewer::shownZoom() const {
+  if (m_pdfView->zoomMode() == QPdfView::ZoomMode::Custom ||
+      m_document->pageCount() == 0)
+    return m_zoomFactor;
+  // The view does not say how far it zoomed to fit the page.
+  const int page = qMax(0, m_pdfView->pageNavigator()->currentPage());
+  const QSizeF points = m_document->pagePointSize(page);
+  const QMargins margins = m_pdfView->documentMargins();
+  const QSize room = m_pdfView->viewport()->size();
+  const double width = (room.width() - margins.left() - margins.right()) /
+                       (points.width() * logicalDpiX() / 72);
+  const double height = (room.height() - m_pdfView->pageSpacing()) /
+                        (points.height() * logicalDpiY() / 72);
+  const double zoom = m_pdfView->zoomMode() == QPdfView::ZoomMode::FitToWidth
+                          ? width
+                          : qMin(width, height);
+  return qBound(MIN_ZOOM, zoom, MAX_ZOOM);
 }
 
 bool PdfViewer::isSupportedPdfFormat(const QString &extension) {
@@ -132,6 +178,7 @@ bool PdfViewer::isSupportedPdfFormat(const QString &extension) {
 }
 
 void PdfViewer::zoomIn() {
+  m_zoomFactor = shownZoom();
   if (m_zoomFactor < MAX_ZOOM) {
     m_zoomFactor *= ZOOM_STEP;
     m_pdfView->setZoomMode(QPdfView::ZoomMode::Custom);
@@ -141,6 +188,7 @@ void PdfViewer::zoomIn() {
 }
 
 void PdfViewer::zoomOut() {
+  m_zoomFactor = shownZoom();
   if (m_zoomFactor > MIN_ZOOM) {
     m_zoomFactor /= ZOOM_STEP;
     m_pdfView->setZoomMode(QPdfView::ZoomMode::Custom);
@@ -180,7 +228,6 @@ void PdfViewer::nextPage() {
 void PdfViewer::fitWidth() {
   if (m_pdfView) {
     m_pdfView->setZoomMode(QPdfView::ZoomMode::FitToWidth);
-    m_zoomFactor = m_pdfView->zoomFactor();
     updateZoomLabel();
   }
 }
@@ -188,7 +235,6 @@ void PdfViewer::fitWidth() {
 void PdfViewer::fitPage() {
   if (m_pdfView) {
     m_pdfView->setZoomMode(QPdfView::ZoomMode::FitInView);
-    m_zoomFactor = m_pdfView->zoomFactor();
     updateZoomLabel();
   }
 }
@@ -208,8 +254,17 @@ void PdfViewer::updatePageLabel() {
 }
 
 void PdfViewer::updateZoomLabel() {
-  if (m_zoomLabel) {
-    m_zoomLabel->setText(
-        QString("%1%").arg(static_cast<int>(m_zoomFactor * 100)));
+  if (!m_zoomLabel) {
+    return;
+  }
+  switch (m_pdfView->zoomMode()) {
+  case QPdfView::ZoomMode::FitToWidth:
+    m_zoomLabel->setText(tr("Fit width"));
+    break;
+  case QPdfView::ZoomMode::FitInView:
+    m_zoomLabel->setText(tr("Fit page"));
+    break;
+  default:
+    m_zoomLabel->setText(QString("%1%").arg(qRound(m_zoomFactor * 100)));
   }
 }

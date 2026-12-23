@@ -277,7 +277,9 @@ int ConflictCenterPanel::unresolvedFileCount() const {
 void ConflictCenterPanel::updateTracking() {
   const GitRepositoryState state =
       m_git ? m_git->repositoryState() : GitRepositoryState();
-  m_operationActive = state.operation != GitOperation::None;
+  // Taking changes out of a stash can conflict too, with nothing to finish.
+  m_operationActive =
+      state.operation != GitOperation::None || !m_context.files.isEmpty();
 
   if (!m_operationActive) {
     m_tracked.clear();
@@ -352,6 +354,9 @@ void ConflictCenterPanel::updateFromContext() {
   for (auto *button : {m_openButton, m_keepAllOursButton, m_keepAllTheirsButton,
                        m_abortButton, m_finishButton})
     button->setVisible(active);
+  const bool hasOperation = m_context.operation != GitOperation::None;
+  m_abortButton->setVisible(active && hasOperation);
+  m_finishButton->setVisible(active && hasOperation);
 
   if (!active) {
     m_fileTree->clear();
@@ -366,10 +371,17 @@ void ConflictCenterPanel::updateFromContext() {
                                   : m_context.theirsLabel;
 
   m_operationLabel->setText(
-      tr("A %1 is half finished: %2 is being brought into %3.")
-          .arg(operation, theirsLabel, oursLabel));
+      hasOperation ? tr("A %1 is half finished: %2 is being brought into %3.")
+                         .arg(operation, theirsLabel, oursLabel)
+                   : tr("Some changes, for example from a stash, did not fit "
+                        "onto your files."));
 
-  if (remaining == 0) {
+  if (!hasOperation) {
+    m_summaryLabel->setText(
+        remaining == 0 ? tr("Every file is settled. Commit when you are ready.")
+                       : tr("Files that still need a decision from you: %1")
+                             .arg(remaining));
+  } else if (remaining == 0) {
     m_summaryLabel->setText(
         tr("Every file is settled. Finish the %1 to make it stick.")
             .arg(operation));
@@ -385,7 +397,11 @@ void ConflictCenterPanel::updateFromContext() {
   }
 
   const QString operationTitle = operation.at(0).toUpper() + operation.mid(1);
-  if (remaining == 0) {
+  if (!hasOperation) {
+    m_bannerTitle->setText(remaining == 0
+                               ? tr("All conflicts settled")
+                               : tr("Files with conflicts: %1").arg(remaining));
+  } else if (remaining == 0) {
     m_bannerTitle->setText(tr("Ready to finish"));
   } else if (remaining == 1) {
     m_bannerTitle->setText(
@@ -489,7 +505,7 @@ void ConflictCenterPanel::onKeepAllOurs() {
 
   for (const TrackedFile &file : m_tracked) {
     if (!file.done) {
-      m_git->resolveConflictOurs(file.path);
+      m_git->settleConflicts(file.path, true);
     }
   }
   refresh();
@@ -508,7 +524,7 @@ void ConflictCenterPanel::onKeepAllTheirs() {
 
   for (const TrackedFile &file : m_tracked) {
     if (!file.done) {
-      m_git->resolveConflictTheirs(file.path);
+      m_git->settleConflicts(file.path, false);
     }
   }
   refresh();

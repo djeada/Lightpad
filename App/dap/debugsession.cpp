@@ -401,7 +401,9 @@ void DebugSession::reportTermination() {
 void DebugSession::onClientOutput(const DapOutputEvent &event) {
   if (event.category != QLatin1String("telemetry")) {
     const bool adapterOutput =
-        event.category.isEmpty() || event.category == QLatin1String("console");
+        event.category.isEmpty() ||
+        event.category == QLatin1String("console") ||
+        event.category == QLatin1String("stdout"); // GDB's own, too
     m_outputHistory +=
         adapterOutput ? DebugOutputFilter::withoutAdapterChatter(event.output)
                       : event.output;

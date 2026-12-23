@@ -85,6 +85,7 @@ StagingCanvasDialog::StagingCanvasDialog(GitIntegration *git,
   setWindowTitle(tr("Staging Canvas"));
   setGitDescription(
       tr("Review and select the exact changes to include in the index."));
+  showGitErrors(git);
   setMinimumSize(900, 560);
   resize(1100, 680);
 
@@ -628,13 +629,13 @@ QString StagingCanvasDialog::patchFor(const ColumnTarget &target,
   case Granularity::Selection:
     return buildLinePatchMulti(diff, target.lines, reverse);
   case Granularity::Hunk:
-    return buildHunkPatch(diff, {target.hunkIndex});
+    return buildHunkPatch(diff, {target.hunkIndex}, reverse);
   case Granularity::File: {
     QList<int> all;
     for (int i = 0; i < diff.hunks.size(); ++i) {
       all.append(i);
     }
-    return buildHunkPatch(diff, all);
+    return buildHunkPatch(diff, all, reverse);
   }
   }
   return QString();
