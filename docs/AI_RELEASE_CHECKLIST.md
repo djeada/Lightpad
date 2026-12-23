@@ -61,7 +61,8 @@ project with tests.
 4. Mention `@.env`. *Expected: listed as left out, with the reason.*
 5. Press `Ctrl+Alt+E` and describe a change. *Expected: a difference; the file
    changes on Apply, and one Undo restores it.*
-6. Switch to *Agent* and ask for a change in two files. *Expected: nothing is
+   Ask about another file without adding it. *Expected: the model finds it.*
+6. Switch to *Agent*, choose *Asks first*, and ask for a change in two files. *Expected: nothing is
    written before Apply.* Refuse once, then approve.
 7. Let it run the tests. *Expected: the command is shown before it runs.*
 8. Edit one of the files elsewhere, then *Revert this change*. *Expected: the

@@ -5,6 +5,7 @@
 #include "ai/aiextensions.h"
 #include "ai/aimarkdown.h"
 #include "ai/airedactor.h"
+#include "core/browserlauncher.h"
 #include "dap/watchmanager.h"
 #include "database/databasemanager.h"
 #include "fakeaiserver.h"
@@ -13,6 +14,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTextDocument>
+#include <QTextTable>
 #include <QtTest>
 
 // History, answers as rich text, databases, the debugger, extensions and the
@@ -27,6 +29,8 @@ private slots:
   void testHistoryRejectsForeignIds();
   void testMarkdownCannotInjectHtml();
   void testMarkdownLinks();
+  void testMarkdownLayout();
+  void testBrowserCommand();
 
   void testSqlClassification_data();
   void testSqlClassification();
@@ -195,6 +199,39 @@ void TestAiFeatures::testMarkdownLinks() {
   document.setHtml(html);
   QVERIFY(document.toPlainText().contains("bold"));
   QVERIFY(!document.toPlainText().contains("**"));
+}
+
+void TestAiFeatures::testMarkdownLayout() {
+  QTextDocument document;
+  document.setHtml(AiMarkdown::toHtml(
+      "1. **`add`** adds\n2. *plain*\n\n"
+      "| Name | Count |\n|---|---:|\n| `a` | 1 |\n| b | 2 |\n\n"
+      "2 * 3 * 4 | 5",
+      AiMarkdown::Style(), 0, true));
+  const QString text = document.toPlainText();
+  QVERIFY2(!text.contains("**") && !text.contains("|---"), qPrintable(text));
+  QVERIFY(text.contains("2 * 3 * 4 | 5"));
+  QTextTable *table = nullptr;
+  for (QTextFrame *frame : document.rootFrame()->childFrames())
+    table = table ? table : qobject_cast<QTextTable *>(frame);
+  QVERIFY(table);
+  QCOMPARE(table->rows(), 3);
+  QCOMPARE(table->columns(), 2);
+  QTextCursor code = document.find("add");
+  QVERIFY(code.charFormat().fontWeight() >= QFont::DemiBold);
+}
+
+// "Open in Browser" of the file tree.
+void TestAiFeatures::testBrowserCommand() {
+  const QUrl page = QUrl::fromLocalFile("/tmp/my page#1.html");
+  const QString address = "file:///tmp/my%20page%231.html";
+  using BrowserLauncher::command;
+  QCOMPARE(command("firefox %u", page), QStringList({"firefox", address}));
+  QCOMPARE(command("\"/opt/my browser/run\" --new-window %U %i", page),
+           QStringList({"/opt/my browser/run", "--new-window", address}));
+  QCOMPARE(command("browser", page), QStringList({"browser", address}));
+  QVERIFY(command("", page).isEmpty());
+  QVERIFY(command("%u", page).isEmpty());
 }
 
 // --- Databases -------------------------------------------------------------

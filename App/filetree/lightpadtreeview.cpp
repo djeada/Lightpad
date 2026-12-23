@@ -496,6 +496,8 @@ void LightpadTreeView::buildEntryMenu(QMenu &menu, const QString &filePath,
                 parentPage->getMainWindow()->openFileAndAddToNewTab(filePath);
               }
             });
+    connect(menu.addAction(tr("Open in Browser")), &QAction::triggered, this,
+            [this, filePath]() { emit openInBrowserRequested(filePath); });
     menu.addSeparator();
   }
 

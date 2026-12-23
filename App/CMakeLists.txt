@@ -46,6 +46,7 @@ set(project_headers
     ui/ai/aisetupdialogs.h
     ui/ai/aisettingspage.h
     ui/ai/aipanel.h
+    ui/ai/aitranscript.h
     smoketest.h
     accessibility/accessibilitymanager.h
     completion/completionitem.h
@@ -228,6 +229,7 @@ set(project_headers
     core/documentrecovery.h
     core/lightpadpage.h
     core/logging/logger.h
+    core/browserlauncher.h
     core/recentfilesmanager.h
     core/navigationhistory.h
     core/processgroup.h
@@ -385,6 +387,7 @@ set(project_sources
     ui/ai/aisetupdialogs.cpp
     ui/ai/aisettingspage.cpp
     ui/ai/aipanel.cpp
+    ui/ai/aitranscript.cpp
     accessibility/accessibilitymanager.cpp
     completion/completionproviderregistry.cpp
     completion/languagekeywordsregistry.cpp
@@ -557,6 +560,7 @@ set(project_sources
     core/documentrecovery.cpp
     core/lightpadpage.cpp
     core/logging/logger.cpp
+    core/browserlauncher.cpp
     core/recentfilesmanager.cpp
     core/navigationhistory.cpp
     core/autosavemanager.cpp

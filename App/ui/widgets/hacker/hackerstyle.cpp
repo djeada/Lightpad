@@ -2,8 +2,12 @@
 #include "../../../theme/colorcontrast.h"
 #include "../../../theme/themeengine.h"
 #include "../../../theme/themepalette.h"
+#include <QAbstractItemView>
+#include <QEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QScreen>
+#include <QScrollBar>
 #include <QStyleOption>
 #include <QStyleOptionButton>
 #include <QStyleOptionMenuItem>
@@ -11,7 +15,61 @@
 #include <QStyleOptionTab>
 #include <QTabBar>
 
+namespace {
+
+// A combo box makes its list as wide as itself. The entries need more room
+// than that, for the check mark and the padding, and would be cut off.
+class ComboListWidth : public QObject {
+public:
+  using QObject::QObject;
+
+  static void widen(QWidget *list) {
+    auto *view = list->findChild<QAbstractItemView *>();
+    if (!view || !view->model())
+      return;
+    constexpr int kMeasured = 500;
+    int width = 0;
+    const QModelIndex root = view->rootIndex();
+    const int rows = qMin(kMeasured, view->model()->rowCount(root));
+    for (int row = 0; row < rows; ++row)
+      width = qMax(
+          width,
+          view->sizeHintForIndex(view->model()->index(row, 0, root)).width());
+    // The frame and the padding around the entries. The view may not have
+    // its final size yet, so they are not taken from its geometry.
+    width += 24;
+    if (view->verticalScrollBar()->maximum() > 0)
+      width += view->verticalScrollBar()->sizeHint().width();
+    const QRect screen = list->screen()->availableGeometry();
+    width = qMin(width, screen.width());
+    if (width <= list->width())
+      return;
+    const int left = qMin(list->x(), screen.right() + 1 - width);
+    list->setGeometry(left, list->y(), width, list->height());
+  }
+
+protected:
+  bool eventFilter(QObject *object, QEvent *event) override {
+    if (event->type() == QEvent::Show)
+      widen(static_cast<QWidget *>(object));
+    return QObject::eventFilter(object, event);
+  }
+};
+
+} // namespace
+
 HackerStyle::HackerStyle(QStyle *baseStyle) : QProxyStyle(baseStyle) {}
+
+void HackerStyle::polish(QWidget *widget) {
+  QProxyStyle::polish(widget);
+  const QString name = QStringLiteral("comboListWidth");
+  if (widget->inherits("QComboBoxPrivateContainer") &&
+      !widget->findChild<QObject *>(name, Qt::FindDirectChildrenOnly)) {
+    auto *filter = new ComboListWidth(widget);
+    filter->setObjectName(name);
+    widget->installEventFilter(filter);
+  }
+}
 
 void HackerStyle::polish(QPalette &palette) {
   palette = ThemePalette::build(ThemeEngine::instance().activeTheme());

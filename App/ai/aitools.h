@@ -62,6 +62,9 @@ struct AiTool {
   AiRisk risk = AiRisk::Execute;
   // Shares something the user has to agree to, even though it only reads.
   bool sensitive = false;
+  // Finds or reads something in the project. Chat may use these, and only
+  // these. Set by the built-in tools; others cannot claim it.
+  bool readsProject = false;
   int timeoutMs = 30000;
   // Runs on the main thread and must not block it.
   std::function<void(AiToolRun *)> run;
@@ -106,6 +109,11 @@ public:
   void removeSource(const QString &source);
   const AiTool *find(const QString &name) const;
   QList<AiTool> tools() const { return m_tools; }
+  // What the model gets: everything, or only the built-in tools that read
+  // the project. A call to any other tool is then rejected.
+  enum class Scope { All, ReadProject };
+  void setScope(Scope scope) { m_scope = scope; }
+
   // Those the model may be told about.
   QList<AiToolDefinition> definitions() const;
 
@@ -118,12 +126,15 @@ public:
   AiSettings::Permission permission(const AiTool &tool) const;
   static AiSettings::Permission defaultPermission(const AiTool &tool);
 
-  // Which questions are answered with yes on the user's behalf. Not saved.
-  // What an extension offers, what shares database content and anything
-  // elevated is always asked, and a tool that is off stays off.
-  enum class AutoApprove { Nothing, Edits, EditsAndCommands };
+  // Which questions are answered with yes on the user's behalf. What an
+  // extension offers, what shares database content, anything elevated and
+  // each tool the user set to "ask" is always asked. A tool that is off
+  // stays off.
+  using AutoApprove = AiSettings::AutoApprove;
   void setAutoApprove(AutoApprove what) { m_autoApprove = what; }
   AutoApprove autoApprove() const { return m_autoApprove; }
+  // Whether setAutoApprove() can apply to a tool at all.
+  static bool canApprove(const AiTool &tool);
   // While a test runs after every edit, an edit also runs code.
   void setEditsRunCode(bool on) { m_editsRunCode = on; }
   // Whether the last call that needed an approval got it that way.
@@ -159,6 +170,7 @@ private:
                      bool malformed = false);
   bool checkPaths(QJsonObject &arguments, const AiTool &tool, QString *error);
   bool approvesItself() const;
+  bool inScope(const AiTool &tool) const;
 
   PolicyFactory m_policy;
   QList<AiTool> m_tools;
@@ -170,6 +182,7 @@ private:
   AiApproval m_approval;
   QJsonObject m_arguments;
   QPointer<AiToolRun> m_run;
+  Scope m_scope = Scope::All;
   AutoApprove m_autoApprove = AutoApprove::Nothing;
   bool m_editsRunCode = false;
   bool m_autoApproved = false;

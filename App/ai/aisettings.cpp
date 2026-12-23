@@ -12,6 +12,14 @@ const QMap<AiSettings::Permission, QString> &permissionIds() {
   return ids;
 }
 
+const QMap<AiSettings::AutoApprove, QString> &autoApproveIds() {
+  static const QMap<AiSettings::AutoApprove, QString> ids{
+      {AiSettings::AutoApprove::Nothing, QStringLiteral("ask")},
+      {AiSettings::AutoApprove::Edits, QStringLiteral("edits")},
+      {AiSettings::AutoApprove::EditsAndCommands, QStringLiteral("all")}};
+  return ids;
+}
+
 QStringList strings(const QJsonValue &value) {
   QStringList list;
   for (const QJsonValue &entry : value.toArray()) {
@@ -85,6 +93,7 @@ QJsonObject AiSettings::toJson() const {
       {"agent", QJsonObject{{"maxSteps", agentMaxSteps},
                             {"maxMinutes", agentMaxMinutes},
                             {"maxTestRuns", agentMaxTestRuns},
+                            {"approve", autoApproveIds().value(autoApprove)},
                             {"permissions", permissions}}},
       {"extensions",
        QJsonObject{{"enabled", extensionsEnabled}, {"mcpServers", servers}}}};
@@ -142,6 +151,10 @@ AiSettings AiSettings::fromJson(const QJsonObject &object) {
       bounded(agent, "maxMinutes", settings.agentMaxMinutes, 1, 240);
   settings.agentMaxTestRuns =
       bounded(agent, "maxTestRuns", settings.agentMaxTestRuns, 1, 20);
+  // Something unknown means asking; only a missing value means the default.
+  if (agent.contains(QLatin1String("approve")))
+    settings.autoApprove =
+        autoApproveIds().key(agent["approve"].toString(), AutoApprove::Nothing);
   const QJsonObject permissions = agent["permissions"].toObject();
   for (auto it = permissions.begin(); it != permissions.end(); ++it)
     settings.toolPermissions[it.key()] =

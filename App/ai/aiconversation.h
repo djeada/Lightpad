@@ -73,6 +73,10 @@ public:
   void noteApplied(const QString &checkpointId);
   QStringList checkpoints() const;
 
+  // Lets the model look things up in the project during a chat. It can only
+  // read. Without tool support it gets what is in the message, as before.
+  void setChatReads(bool on) { m_chatReads = on; }
+
   // Whether tool calls are written as text because the model has no
   // built-in support for them.
   bool usesTextTools() const { return m_textTools; }
@@ -93,6 +97,7 @@ signals:
   void stateChanged();
   void entryAdded(int index);
   void entryChanged(int index);
+  void entryRemoved(); // The last one.
   void textStreamed(int index, const QString &text);
   void cleared();
   // Everything the last send() started has ended.
@@ -113,12 +118,18 @@ private:
   QString limitReached() const;
   QList<AiMessage> prompt() const;
   QString systemPrompt() const;
-  bool usesTools() const { return m_mode == Mode::Agent && m_tools; }
+  bool isAgent() const { return m_mode == Mode::Agent; }
+  bool usesTools() const { return m_tools && (isAgent() || m_reading); }
+  AiTask task() const { return isAgent() ? AiTask::Agent : AiTask::Chat; }
+  // A chat still gets its answer when looking things up does not work out.
+  bool answerWithoutTools();
 
   AiService &m_service;
   AiToolHost *m_tools;
   State m_state = State::Idle;
   Mode m_mode = Mode::Chat;
+  bool m_chatReads = false;
+  bool m_reading = false; // This chat message may use the reading tools.
   QList<AiEntry> m_entries;
   QList<AiMessage> m_messages;
   QStringList m_corrections;

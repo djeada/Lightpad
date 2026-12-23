@@ -37,7 +37,11 @@ private slots:
   void testCallWrittenAsJson();
   void testSeveralCallsWrittenAsJson();
   void testMentionCopiedIntoPath();
+  void testCallInResponseTags();
+  void testChatReadsProject();
+  void testChatWithoutToolSupport();
   void testAutoApprove();
+  void testAutoApproveIsASetting();
   void testAutoApproveHasLimits();
   void testCorrectionAndPause();
   void testHistoryIsTrimmed();
@@ -684,6 +688,88 @@ void TestAiAgent::testMentionCopiedIntoPath() {
   // A file that really has this name wins, and the rules still apply.
   QVERIFY(body.contains("kept"));
   QVERIFY(!body.contains("KEY=1"));
+}
+
+void TestAiAgent::testCallInResponseTags() {
+  // Qwen2.5-Coder 7B mixes up the tags after a few steps.
+  write("a.txt", "one\n");
+  script({FakeAiServer::ollama(
+              {"<tool_response>\n{\"name\": \"read_file\", \"arguments\": "
+               "{\"path\": \"a.txt\"}}\n</tool_response>"}),
+          FakeAiServer::ollama({"Done."})});
+  run("go", AiConversation::Mode::Agent);
+  const auto &entries = m_chat->entries();
+  QCOMPARE(entries.last().text, QString("Done."));
+  bool readIt = false;
+  for (const AiEntry &entry : entries)
+    readIt = readIt ||
+             (entry.tool == "read_file" && entry.status == AiEntry::Status::Ok);
+  QVERIFY(readIt);
+}
+
+void TestAiAgent::testChatReadsProject() {
+  write("src/a.txt", "needle one\n");
+  m_host->setAutoApprove(AiToolHost::AutoApprove::EditsAndCommands);
+  // Only if it was allowed.
+  script({FakeAiServer::ollama({"Hello."})});
+  run("hi", AiConversation::Mode::Chat);
+  QVERIFY(!m_server->requestsTo("/api/chat").last().json().contains("tools"));
+
+  m_chat->clear();
+  m_chat->setChatReads(true);
+  script({FakeAiServer::ollama({}, {FakeAiServer::call("search_project",
+                                                       {{"query", "needle"}})}),
+          propose({edit("src/a.txt", "one", "two")}),
+          FakeAiServer::ollama({"In src/a.txt."})});
+  run("where is the needle?", AiConversation::Mode::Chat);
+  QCOMPARE(m_chat->entries().last().text, QString("In src/a.txt."));
+  QCOMPARE(read("src/a.txt"), QByteArray("needle one\n"));
+  const auto tools =
+      m_server->requestsTo("/api/chat")[1].json()["tools"].toArray();
+  QCOMPARE(tools.size(), 5);
+  // The agent has all its tools again afterwards.
+  script({FakeAiServer::ollama({"ok"})});
+  run("go", AiConversation::Mode::Agent);
+  QVERIFY(m_server->requestsTo("/api/chat")
+              .last()
+              .json()["tools"]
+              .toArray()
+              .size() > 5);
+}
+
+void TestAiAgent::testChatWithoutToolSupport() {
+  m_capabilities = {"completion"};
+  m_chat->setChatReads(true);
+  script({FakeAiServer::ollama({"Hello."})});
+  run("hi", AiConversation::Mode::Chat);
+  const auto request = m_server->requestsTo("/api/chat").last();
+  QVERIFY(!request.json().contains("tools"));
+  QVERIFY(!request.body.contains("search_project"));
+  QCOMPARE(m_chat->entries().last().text, QString("Hello."));
+}
+
+void TestAiAgent::testAutoApproveIsASetting() {
+  using Auto = AiSettings::AutoApprove;
+  using P = AiSettings::Permission;
+  QCOMPARE(AiSettings::fromJson({}).autoApprove, Auto::EditsAndCommands);
+  for (Auto what : {Auto::Nothing, Auto::Edits, Auto::EditsAndCommands}) {
+    AiSettings settings;
+    settings.autoApprove = what;
+    QCOMPARE(AiSettings::fromJson(settings.toJson()).autoApprove, what);
+  }
+  // Something unknown is no permission.
+  QCOMPARE(
+      AiSettings::fromJson({{"agent", QJsonObject{{"approve", "whatever"}}}})
+          .autoApprove,
+      Auto::Nothing);
+
+  // A tool the user wants to be asked about is asked.
+  write("a.txt", "one\n");
+  approveEverything();
+  m_host->setAutoApprove(Auto::EditsAndCommands);
+  m_host->setPermissions({{"propose_edit", P::Ask}});
+  invoke("propose_edit", {{"files", QJsonArray{edit("a.txt", "one", "1")}}});
+  QCOMPARE(m_approvals.size(), 1);
 }
 
 void TestAiAgent::testAutoApprove() {

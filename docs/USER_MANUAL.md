@@ -489,7 +489,8 @@ can indent or outdent selected lines. See
 such as Ollama. Nothing is contacted before that. Afterwards:
 
 - **AI → AI Assistant** (`Ctrl+Shift+A`) opens the chat. Switch it to *Agent*
-  to let the model propose edits and run tests, each with your approval.
+  to let the model change files and run tests and commands. It does so without
+  asking, unless you choose *Asks first* below the message.
 - `Ctrl+Alt+E` changes the selection, or the file, from an instruction and
   shows the difference first.
 - `Alt+\` suggests code at the cursor.

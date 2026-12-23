@@ -62,10 +62,16 @@ const AiTool *AiToolHost::find(const QString &name) const {
 QList<AiToolDefinition> AiToolHost::definitions() const {
   QList<AiToolDefinition> result;
   for (const AiTool &tool : m_tools) {
-    if (permission(tool) != AiSettings::Permission::Deny)
+    if (inScope(tool) && permission(tool) != AiSettings::Permission::Deny)
       result.append({tool.name, tool.description, tool.parameters});
   }
   return result;
+}
+
+bool AiToolHost::inScope(const AiTool &tool) const {
+  return m_scope == Scope::All ||
+         (tool.readsProject && tool.risk == AiRisk::ReadOnly &&
+          !tool.sensitive && tool.source == QLatin1String("builtin"));
 }
 
 AiSettings::Permission AiToolHost::defaultPermission(const AiTool &tool) {
@@ -240,9 +246,15 @@ void AiToolHost::completeLater(AiToolOutcome::Status status,
   });
 }
 
+bool AiToolHost::canApprove(const AiTool &tool) {
+  return tool.risk != AiRisk::ReadOnly && !tool.sensitive &&
+         tool.source == QLatin1String("builtin");
+}
+
 bool AiToolHost::approvesItself() const {
-  if (m_approval.elevated || m_tool.sensitive ||
-      m_tool.source != QLatin1String("builtin"))
+  if (m_approval.elevated || !canApprove(m_tool) ||
+      m_permissions.value(m_tool.name, AiSettings::Permission::Allow) ==
+          AiSettings::Permission::Ask)
     return false;
   switch (m_autoApprove) {
   case AutoApprove::Nothing:
@@ -283,6 +295,10 @@ void AiToolHost::invoke(const AiToolCall &call, Callback done) {
                          .arg(m_tool.name, names.join(QLatin1String(", "))));
   }
   m_tool = *tool;
+  if (!inScope(*tool))
+    return malformed(tr("%1 is not available here: in chat you can only read "
+                        "the project. Answer the user instead.")
+                         .arg(m_tool.name));
   if (call.malformed)
     return malformed(
         tr("The arguments of %1 were not a JSON object.").arg(m_tool.name));
