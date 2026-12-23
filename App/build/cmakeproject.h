@@ -14,6 +14,9 @@ struct CMakeTargetInfo {
   // subdirectory of the build tree.
   QString relativeDir;
   QStringList sources;
+  QString outputName; // when it differs from the target's name
+  // RUNTIME_OUTPUT_DIRECTORY, where "${CMAKE_BINARY_DIR}" is not expanded.
+  QString runtimeDir;
 };
 
 // Lightweight CMake project support for the debug launch flow:
@@ -31,7 +34,7 @@ public:
   static QString findProjectRoot(const QString &startPath);
 
   // Parses add_executable()/add_library() declarations from the top-level
-  // CMakeLists.txt plus direct add_subdirectory() children.
+  // CMakeLists.txt and the directories it adds, following plain variables.
   QList<CMakeTargetInfo> parseTargets(const QString &projectRoot) const;
 
   QList<CMakeTargetInfo>
@@ -39,6 +42,11 @@ public:
 
   static QString executablePathFor(const CMakeTargetInfo &target,
                                    const QString &binaryDir);
+
+  // The program a finished build left somewhere else than executablePathFor()
+  // expected. Empty when there is none, or more than one.
+  static QString findBuiltExecutable(const QString &fileName,
+                                     const QString &binaryDir);
 
   // Name of the target that lists `sourcePath` among its sources, so a launch
   // started from an open file picks the executable that file belongs to.

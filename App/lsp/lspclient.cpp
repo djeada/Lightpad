@@ -898,6 +898,8 @@ LspCompletionItem LspClient::parseCompletionItem(const QJsonObject &obj) {
     item.insertText = obj["insertText"].toString(item.label);
   }
   item.insertTextFormat = obj["insertTextFormat"].toInt(1);
+  item.sortText = obj["sortText"].toString();
+  item.filterText = obj["filterText"].toString();
   return item;
 }
 

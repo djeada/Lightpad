@@ -77,6 +77,8 @@ struct LspCompletionItem {
   QString insertText;
   int insertTextFormat = 1;
   std::optional<LspRange> textEditRange;
+  QString sortText;
+  QString filterText;
 };
 
 struct LspParameterInfo {

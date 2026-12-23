@@ -56,6 +56,7 @@ UndoChangesWizardDialog::UndoChangesWizardDialog(GitIntegration *git,
   setWindowTitle(tr("Undo changes"));
   setGitDescription(
       tr("Choose what to undo and review how local work will be affected."));
+  showGitErrors(git);
   setMinimumSize(780, 640);
   resize(900, 720);
 

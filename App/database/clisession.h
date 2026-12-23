@@ -48,6 +48,7 @@ private:
   void sendStatement(const QString &sql);
   void checkStatementDone(bool forceFinish);
   void finishStatement();
+  void completeStatement(const DbStatementResult &result);
   void finishJob(bool cancelled);
   void failOpen(const QString &message);
   void teardownProcess();

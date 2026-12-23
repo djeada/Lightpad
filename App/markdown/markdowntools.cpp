@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QPalette>
+#include <QScopeGuard>
 #include <QSet>
 #include <QStringList>
 #include <QTextStream>
@@ -1015,12 +1016,117 @@ QString formatEmphasis(const QString &text) {
   return result;
 }
 
+struct LinkTarget {
+  QString url;
+  QString title;
+  qsizetype end = -1; // after the closing parenthesis
+};
+
+// Reads (address "title"), where the address may hold spaces and pairs of
+// parentheses. An embedded image can make it very long.
+LinkTarget linkTargetAt(const QString &text, qsizetype open) {
+  const auto skipSpace = [&text](qsizetype at) {
+    while (at < text.size() && text[at].isSpace())
+      ++at;
+    return at;
+  };
+  const auto closesAt = [&](qsizetype at) {
+    at = skipSpace(at);
+    return at < text.size() && text[at] == ')' ? at + 1 : -1;
+  };
+  // A title is the last thing before the closing parenthesis.
+  const auto readTitle = [&](qsizetype at, LinkTarget &target) {
+    const qsizetype quote = text.indexOf('"', at + 1);
+    target.end = quote < 0 ? -1 : closesAt(quote + 1);
+    if (target.end >= 0)
+      target.title = text.mid(at + 1, quote - at - 1);
+    return target.end >= 0;
+  };
+
+  LinkTarget target;
+  const qsizetype start = skipSpace(open + 1);
+  if (start < text.size() && text[start] == '<') {
+    const qsizetype close = text.indexOf('>', start);
+    if (close >= 0) {
+      target.url = text.mid(start + 1, close - start - 1);
+      const qsizetype next = skipSpace(close + 1);
+      if (next > close + 1 && next < text.size() && text[next] == '"' &&
+          readTitle(next, target))
+        return target;
+      target.end = closesAt(close + 1);
+      if (target.end >= 0)
+        return target;
+    }
+  }
+  int depth = 0;
+  for (qsizetype i = start; i < text.size(); ++i) {
+    const QChar c = text[i];
+    if (c == '(') {
+      ++depth;
+    } else if (c == ')' && depth-- == 0) {
+      target.end = i + 1;
+    } else if (c == '"' && depth == 0 && i > open + 1 &&
+               text[i - 1].isSpace()) {
+      readTitle(i, target);
+    }
+    if (target.end >= 0) {
+      target.url = text.mid(start, i - start).trimmed();
+      return target;
+    }
+  }
+  return {};
+}
+
+QString replaceLinks(
+    const QString &text, const QString &opening,
+    const std::function<QString(const QString &label, const LinkTarget &target,
+                                const QString &source)> &build) {
+  // Each target that never closes is read up to the end of the text.
+  constexpr int kMaxUnclosed = 200;
+  int unclosed = 0;
+  QString output;
+  qsizetype last = 0;
+  qsizetype labelEnd = -1;
+  qsizetype at = 0;
+  while (unclosed < kMaxUnclosed && (at = text.indexOf(opening, at)) >= 0) {
+    const qsizetype start = at;
+    at += opening.size();
+    if (labelEnd < at)
+      labelEnd = text.indexOf(']', at);
+    if (labelEnd < 0)
+      break;
+    if (labelEnd + 1 >= text.size() || text[labelEnd + 1] != '(' ||
+        (labelEnd == at && opening.size() == 1))
+      continue;
+    const LinkTarget target = linkTargetAt(text, labelEnd + 1);
+    if (target.end < 0) {
+      ++unclosed;
+      continue;
+    }
+    output += text.mid(last, start - last);
+    output += build(text.mid(at, labelEnd - at), target,
+                    text.mid(start, target.end - start));
+    last = at = target.end;
+  }
+  return output + text.mid(last);
+}
+
 } // namespace
 
 QString MarkdownTools::processInlineFormatting(const QString &text) {
   QStringList tokens;
-  auto placeholder = [&tokens](const QString &html) {
+  QStringList sources; // what each token stood for
+  // The text of an attribute shows the source, as it cannot hold any HTML.
+  const auto sourceOf = [&sources](QString value) {
+    static const QRegularExpression tokenRe(QStringLiteral("\x01(\\d+)\x02"));
+    for (auto m = tokenRe.match(value); m.hasMatch(); m = tokenRe.match(value))
+      value.replace(m.capturedStart(), m.capturedLength(),
+                    sources.value(m.captured(1).toInt()));
+    return value;
+  };
+  auto placeholder = [&](const QString &html, const QString &source) {
     tokens.append(html);
+    sources.append(sourceOf(source));
     return QString(QChar(0x1)) + QString::number(tokens.size() - 1) +
            QChar(0x2);
   };
@@ -1063,23 +1169,34 @@ QString MarkdownTools::processInlineFormatting(const QString &text) {
 
   static const QRegularExpression codeRe(R"(`([^`]+)`)");
   working = replaceMatches(working, codeRe, [&](const auto &m) {
-    return placeholder("<code>" + escapeHtml(m.captured(1)) + "</code>");
+    return placeholder("<code>" + escapeHtml(m.captured(1)) + "</code>",
+                       m.captured());
   });
 
-  static const QRegularExpression imageRe(R"(!\[([^\]]*)\]\(([^)]*)\))");
-  working = replaceMatches(working, imageRe, [&](const auto &m) {
-    return placeholder("<img src=\"" +
-                       escapeAttribute(sanitizeUrl(m.captured(2), true)) +
-                       "\" alt=\"" + escapeAttribute(m.captured(1)) +
-                       "\" style=\"max-width:100%;\">");
-  });
-
-  static const QRegularExpression linkRe(R"(\[([^\]]+)\]\(([^)]*)\))");
-  working = replaceMatches(working, linkRe, [&](const auto &m) {
-    return placeholder("<a href=\"" +
-                       escapeAttribute(sanitizeUrl(m.captured(2), false)) +
-                       "\">" + formatEmphasis(m.captured(1)) + "</a>");
-  });
+  const auto attributes = [&](const LinkTarget &target, bool image) {
+    const QString title = sourceOf(target.title);
+    return "=\"" + escapeAttribute(sanitizeUrl(sourceOf(target.url), image)) +
+           "\"" +
+           (title.isEmpty() ? QString()
+                            : " title=\"" + escapeAttribute(title) + "\"");
+  };
+  working = replaceLinks(
+      working, QStringLiteral("!["),
+      [&](const QString &label, const LinkTarget &target,
+          const QString &source) {
+        return placeholder("<img src" + attributes(target, true) + " alt=\"" +
+                               escapeAttribute(sourceOf(label)) +
+                               "\" style=\"max-width:100%;\">",
+                           source);
+      });
+  working = replaceLinks(working, QStringLiteral("["),
+                         [&](const QString &label, const LinkTarget &target,
+                             const QString &source) {
+                           return placeholder(
+                               "<a href" + attributes(target, false) + ">" +
+                                   formatEmphasis(label) + "</a>",
+                               source);
+                         });
 
   return restore(formatEmphasis(working));
 }
@@ -1132,7 +1249,7 @@ QString MarkdownTools::previewCss(const MarkdownPreviewColors &colors) {
                  "code { background: %5; padding: 2px 6px; border-radius: "
                  "3px; font-size: 0.9em; }"
                  "pre { background: %5; padding: 16px; border-radius: 6px; "
-                 "overflow-x: auto; }"
+                 "overflow-x: auto; tab-size: 4; }"
                  "pre code { background: none; padding: 0; }"
                  "blockquote { border-left: 4px solid %4; margin: 0; "
                  "padding: 0 16px; color: %6; }"
@@ -1156,199 +1273,412 @@ QString MarkdownTools::toHtml(const QString &markdown,
   return toHtml(markdown, basePath, MarkdownPreviewColors::defaults());
 }
 
-QString MarkdownTools::toHtml(const QString &markdown, const QString &basePath,
-                              const MarkdownPreviewColors &colors) {
-  QStringList lines = markdown.split('\n');
-  QString html;
-  QTextStream stream(&html);
+namespace {
 
-  stream << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" << "<style>"
-         << previewCss(colors) << "</style></head><body>\n";
-
-  bool inFencedBlock = false;
-  bool inBlockquote = false;
-  bool inList = false;
-  bool inOrderedList = false;
-  bool inTable = false;
-  bool inTableHeader = true;
-  QString fenceDelimiter;
-
-  for (int i = 0; i < lines.size(); ++i) {
-    QString line = lines[i];
-
-    if (inFencedBlock) {
-      if (line.trimmed().startsWith(fenceDelimiter)) {
-        stream << "</code></pre>\n";
-        inFencedBlock = false;
-        fenceDelimiter.clear();
-      } else {
-        stream << escapeHtml(line) << "\n";
-      }
-      continue;
+// Turns blocks into HTML. Quotes and list items hold blocks of their own.
+class BlockRenderer {
+public:
+  QString render(const QString &markdown) {
+    QStringList lines = markdown.split('\n');
+    for (QString &line : lines) {
+      if (line.endsWith('\r'))
+        line.chop(1);
     }
-
-    QRegularExpressionMatch fenceMatch = s_fencedBlockRe.match(line);
-    if (fenceMatch.hasMatch()) {
-      if (inList) {
-        stream << (inOrderedList ? "</ol>\n" : "</ul>\n");
-        inList = false;
+    if (lines.first().trimmed() == "---") {
+      // The header with a document's title and tags.
+      for (qsizetype i = 1; i < lines.size(); ++i) {
+        const QString line = lines[i].trimmed();
+        if (line == "---" || line == "...") {
+          lines = lines.mid(i + 1);
+          break;
+        }
       }
-      if (inBlockquote) {
-        stream << "</blockquote>\n";
-        inBlockquote = false;
-      }
-      inFencedBlock = true;
-      fenceDelimiter = fenceMatch.captured(1);
-      QString lang = line.mid(fenceDelimiter.length()).trimmed();
-      stream << "<pre><code"
-             << (lang.isEmpty()
-                     ? ""
-                     : " class=\"language-" + escapeHtml(lang) + "\"")
-             << ">";
-      continue;
     }
-
-    if (line.trimmed().isEmpty()) {
-      if (inList) {
-        stream << (inOrderedList ? "</ol>\n" : "</ul>\n");
-        inList = false;
-      }
-      if (inBlockquote) {
-        stream << "</blockquote>\n";
-        inBlockquote = false;
-      }
-      if (inTable) {
-        stream << "</table>\n";
-        inTable = false;
-        inTableHeader = true;
-      }
-      continue;
-    }
-
-    QRegularExpressionMatch headingMatch = s_headingRe.match(line);
-    if (headingMatch.hasMatch()) {
-      if (inList) {
-        stream << (inOrderedList ? "</ol>\n" : "</ul>\n");
-        inList = false;
-      }
-      int level = headingMatch.captured(1).length();
-      QString text = headingMatch.captured(2).trimmed();
-      QString anchor = generateAnchor(text);
-      stream << "<h" << level << " id=\"" << escapeHtml(anchor) << "\">"
-             << processInlineFormatting(text) << "</h" << level << ">\n";
-      continue;
-    }
-
-    if (line.trimmed().startsWith('>')) {
-      if (!inBlockquote) {
-        inBlockquote = true;
-        stream << "<blockquote>\n";
-      }
-      QString content = line.trimmed().mid(1).trimmed();
-      stream << "<p>" << processInlineFormatting(content) << "</p>\n";
-      continue;
-    }
-
-    if (s_tablePipeRe.match(line).hasMatch()) {
-      if (s_tableSepRe.match(line).hasMatch())
-        continue;
-
-      if (!inTable) {
-        inTable = true;
-        inTableHeader = true;
-        stream << "<table>\n";
-      }
-
-      QString trimmed = line.mid(1);
-      if (trimmed.endsWith('|'))
-        trimmed.chop(1);
-      QStringList cells = trimmed.split('|');
-
-      if (inTableHeader) {
-        stream << "<thead><tr>";
-        for (const QString &cell : cells)
-          stream << "<th>" << processInlineFormatting(cell.trimmed())
-                 << "</th>";
-        stream << "</tr></thead><tbody>\n";
-        inTableHeader = false;
-      } else {
-        stream << "<tr>";
-        for (const QString &cell : cells)
-          stream << "<td>" << processInlineFormatting(cell.trimmed())
-                 << "</td>";
-        stream << "</tr>\n";
-      }
-      continue;
-    }
-
-    if (line.trimmed() == "---" || line.trimmed() == "***" ||
-        line.trimmed() == "___") {
-      stream << "<hr>\n";
-      continue;
-    }
-
-    QRegularExpressionMatch checkboxMatch = s_checkboxRe.match(line);
-    if (checkboxMatch.hasMatch()) {
-      if (!inList) {
-        inList = true;
-        inOrderedList = false;
-        stream << "<ul>\n";
-      }
-      QString state = checkboxMatch.captured(2);
-      QString content = checkboxMatch.captured(3).trimmed();
-      bool checked = (state == "x" || state == "X");
-      stream << "<li class=\"task-list-item\"><input type=\"checkbox\" disabled"
-             << (checked ? " checked" : "") << "> "
-             << processInlineFormatting(content) << "</li>\n";
-      continue;
-    }
-
-    QRegularExpressionMatch olMatch = s_orderedListRe.match(line);
-    if (olMatch.hasMatch()) {
-      if (!inList || !inOrderedList) {
-        if (inList)
-          stream << "</ul>\n";
-        inList = true;
-        inOrderedList = true;
-        stream << "<ol>\n";
-      }
-      stream << "<li>" << processInlineFormatting(olMatch.captured(2).trimmed())
-             << "</li>\n";
-      continue;
-    }
-
-    if (line.trimmed().startsWith("- ") || line.trimmed().startsWith("* ") ||
-        line.trimmed().startsWith("+ ")) {
-      if (!inList || inOrderedList) {
-        if (inList)
-          stream << "</ol>\n";
-        inList = true;
-        inOrderedList = false;
-        stream << "<ul>\n";
-      }
-      QString content = line.trimmed().mid(2);
-      stream << "<li>" << processInlineFormatting(content) << "</li>\n";
-      continue;
-    }
-
-    if (inBlockquote) {
-      stream << "</blockquote>\n";
-      inBlockquote = false;
-    }
-
-    stream << "<p>" << processInlineFormatting(line) << "</p>\n";
+    return blocks(lines, false);
   }
 
-  if (inFencedBlock)
-    stream << "</code></pre>\n";
-  if (inList)
-    stream << (inOrderedList ? "</ol>\n" : "</ul>\n");
-  if (inBlockquote)
-    stream << "</blockquote>\n";
-  if (inTable)
-    stream << "</tbody></table>\n";
+private:
+  struct Marker {
+    bool found = false;
+    bool ordered = false;
+    QChar character;
+    int number = 1;
+    int indent = 0;
+    int contentIndent = 0;
+    QString content;
+  };
 
-  stream << "</body></html>";
+  static bool isIndent(QChar c) { return c == ' ' || c == '\t'; }
+
+  // The column after a space or a tab.
+  static int after(QChar c, int column) {
+    return c == '\t' ? column + 4 - column % 4 : column + 1;
+  }
+
+  static int indentOf(const QString &line) {
+    int column = 0;
+    for (qsizetype i = 0; i < line.size() && isIndent(line[i]); ++i)
+      column = after(line[i], column);
+    return column;
+  }
+
+  // Tabs further right stay tabs, as code may need them.
+  static QString withoutIndent(const QString &line, int width) {
+    int column = 0;
+    qsizetype i = 0;
+    for (; i < line.size() && column < width && isIndent(line[i]); ++i)
+      column = after(line[i], column);
+    return QString(qMax(0, column - width), ' ') + line.mid(i);
+  }
+
+  static bool isBlank(const QString &line) { return line.trimmed().isEmpty(); }
+
+  static bool isRule(const QString &line) {
+    static const QRegularExpression re(R"(^ {0,3}([-*_])\s*(?:\1\s*){2,}$)");
+    return re.match(line).hasMatch();
+  }
+
+  static QRegularExpressionMatch heading(const QString &line) {
+    static const QRegularExpression re(
+        R"(^ {0,3}(#{1,6})(?:\s+(.*?))?(?:\s+#+)?\s*$)");
+    return re.match(line);
+  }
+
+  static QRegularExpressionMatch fence(const QString &line) {
+    static const QRegularExpression re(
+        R"(^([ \t]*)(`{3,}(?=[^`]*$)|~{3,})(.*)$)");
+    return re.match(line);
+  }
+
+  static Marker marker(const QString &line) {
+    static const QRegularExpression re(
+        R"(^([ \t]*)([-*+]|(\d{1,9})[.)])([ \t]+|$)(.*)$)");
+    Marker result;
+    const auto match = re.match(line);
+    if (!match.hasMatch() || isRule(line))
+      return result;
+    result.found = true;
+    result.ordered = match.hasCaptured(3);
+    result.character = match.captured(2).back();
+    result.number = match.captured(3).toInt();
+    result.indent = indentOf(line);
+    // Many spaces belong to code inside the item.
+    const int textStart = result.indent + match.capturedLength(2);
+    int column = textStart;
+    for (const QChar c : match.captured(4))
+      column = after(c, column);
+    const int spaces = column - textStart;
+    const int gap = spaces >= 1 && spaces <= 4 ? spaces : 1;
+    result.contentIndent = textStart + gap;
+    result.content = QString(qMax(0, spaces - gap), ' ') + match.captured(5);
+    return result;
+  }
+
+  static bool interruptsParagraph(const QString &line) {
+    const Marker item = marker(line);
+    return (item.found && !isBlank(item.content) &&
+            (!item.ordered || item.number == 1)) ||
+           heading(line).hasMatch() || fence(line).hasMatch() || isRule(line) ||
+           line.trimmed().startsWith('>');
+  }
+
+  static QStringList cells(const QString &line) {
+    QString row = line.trimmed();
+    if (row.startsWith('|'))
+      row.remove(0, 1);
+    if (row.endsWith('|') && !row.endsWith("\\|"))
+      row.chop(1);
+    QStringList result{QString()};
+    for (qsizetype i = 0; i < row.size(); ++i) {
+      if (row[i] == '\\' && i + 1 < row.size() && row[i + 1] == '|') {
+        result.last() += '|';
+        ++i;
+      } else if (row[i] == '|') {
+        result << QString();
+      } else {
+        result.last() += row[i];
+      }
+    }
+    return result;
+  }
+
+  static bool isTable(const QStringList &lines, qsizetype at) {
+    static const QRegularExpression separator(
+        R"(^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$)");
+    return at + 1 < lines.size() && lines[at].contains('|') &&
+           separator.match(lines[at + 1]).hasMatch() &&
+           cells(lines[at]).size() == cells(lines[at + 1]).size();
+  }
+
+  static QString inlineText(const QString &text) {
+    return MarkdownTools::processInlineFormatting(text);
+  }
+
+  // A plain list shows its texts without the space around paragraphs.
+  QString blocks(const QStringList &lines, bool tight) {
+    // A long run of markers such as "* * * x" nests as deep as it is long.
+    constexpr int kMaxDepth = 40;
+    if (m_depth >= kMaxDepth)
+      return MarkdownTools::escapeHtml(lines.join('\n').trimmed()) + '\n';
+    ++m_depth;
+    const auto leave = qScopeGuard([this]() { --m_depth; });
+    QString html;
+    QStringList paragraph;
+    const auto paragraphHtml = [&]() {
+      QStringList parts;
+      QString part;
+      for (qsizetype i = 0; i < paragraph.size(); ++i) {
+        const QString &line = paragraph[i];
+        const bool broken =
+            i + 1 < paragraph.size() &&
+            (line.endsWith("  ") || line.endsWith(QLatin1Char('\\')));
+        QString text = line.trimmed();
+        if (broken && text.endsWith('\\'))
+          text.chop(1);
+        part += (part.isEmpty() ? "" : " ") + text;
+        if (broken) {
+          parts << inlineText(part);
+          part.clear();
+        }
+      }
+      parts << inlineText(part);
+      paragraph.clear();
+      return parts.join("<br>\n");
+    };
+    const auto endParagraph = [&]() {
+      if (paragraph.isEmpty())
+        return;
+      const QString text = paragraphHtml();
+      html += tight ? text + "\n" : "<p>" + text + "</p>\n";
+    };
+
+    for (qsizetype i = 0; i < lines.size(); ++i) {
+      const QString &line = lines[i];
+      const QString trimmed = line.trimmed();
+      if (trimmed.isEmpty()) {
+        endParagraph();
+        continue;
+      }
+
+      if (paragraph.isEmpty() && indentOf(line) >= 4) {
+        QStringList code;
+        for (;
+             i < lines.size() && (isBlank(lines[i]) || indentOf(lines[i]) >= 4);
+             ++i)
+          code << withoutIndent(lines[i], 4);
+        --i;
+        while (isBlank(code.last()))
+          code.removeLast();
+        html += "<pre><code>" + MarkdownTools::escapeHtml(code.join('\n')) +
+                "\n</code></pre>\n";
+        continue;
+      }
+
+      if (const auto open = fence(line); open.hasMatch()) {
+        endParagraph();
+        const int indent = indentOf(line);
+        const QString mark = open.captured(2);
+        const QString language = open.captured(3).trimmed().section(' ', 0, 0);
+        html += "<pre><code";
+        if (!language.isEmpty())
+          html += " class=\"language-" + escapeAttribute(language) + "\"";
+        html += ">";
+        for (++i; i < lines.size(); ++i) {
+          const QString end = lines[i].trimmed();
+          if (end.size() >= mark.size() && end.count(mark[0]) == end.size())
+            break;
+          html +=
+              MarkdownTools::escapeHtml(withoutIndent(lines[i], indent)) + "\n";
+        }
+        html += "</code></pre>\n";
+        continue;
+      }
+
+      if (const auto match = heading(line); match.hasMatch()) {
+        endParagraph();
+        addHeading(html, match.capturedLength(1), match.captured(2));
+        continue;
+      }
+      static const QRegularExpression underline(R"(^ {0,3}(=+|-+)\s*$)");
+      if (!paragraph.isEmpty() && underline.match(line).hasMatch()) {
+        const QString text = paragraph.join(' ');
+        paragraph.clear();
+        addHeading(html, trimmed[0] == '=' ? 1 : 2, text);
+        continue;
+      }
+      if (isRule(line)) {
+        endParagraph();
+        html += "<hr>\n";
+        continue;
+      }
+
+      if (trimmed.startsWith("<!--")) {
+        endParagraph();
+        while (i < lines.size() && !lines[i].contains("-->"))
+          ++i;
+        continue;
+      }
+
+      if (trimmed.startsWith('>')) {
+        endParagraph();
+        QStringList quoted;
+        for (; i < lines.size() && !isBlank(lines[i]); ++i) {
+          const QString text = lines[i].trimmed();
+          if (text.startsWith('>'))
+            quoted << (text.startsWith(">\t")
+                           ? "  " + text.mid(2)
+                           : text.mid(text.startsWith("> ") ? 2 : 1));
+          else if (interruptsParagraph(lines[i]))
+            break;
+          else
+            quoted << text; // goes on with the last paragraph
+        }
+        --i;
+        html += "<blockquote>\n" + blocks(quoted, false) + "</blockquote>\n";
+        continue;
+      }
+
+      const Marker item = marker(line);
+      if (item.found && (paragraph.isEmpty() || interruptsParagraph(line))) {
+        endParagraph();
+        i = addList(html, lines, i, item) - 1;
+        continue;
+      }
+
+      if (isTable(lines, i)) {
+        endParagraph();
+        i = addTable(html, lines, i) - 1;
+        continue;
+      }
+
+      paragraph << line;
+    }
+    endParagraph();
+    return html;
+  }
+
+  void addHeading(QString &html, int level, const QString &title) {
+    const QString text = title.trimmed();
+    QString anchor = MarkdownTools::generateAnchor(text);
+    const int before = m_anchors[anchor]++;
+    if (before > 0)
+      anchor += QString("-%1").arg(before);
+    html += QString("<h%1 id=\"").arg(level) + escapeAttribute(anchor) + "\">" +
+            inlineText(text) + QString("</h%1>\n").arg(level);
+  }
+
+  // Returns the line after the list.
+  qsizetype addList(QString &html, const QStringList &lines, qsizetype at,
+                    const Marker &first) {
+    QList<QStringList> items;
+    bool loose = false;
+    while (at < lines.size()) {
+      const Marker item = marker(lines[at]);
+      if (!item.found || item.ordered != first.ordered ||
+          item.character != first.character ||
+          (!items.isEmpty() && item.indent >= first.indent + 4))
+        break;
+      QStringList content{item.content};
+      bool blankBefore = false;
+      for (++at; at < lines.size(); ++at) {
+        const QString &line = lines[at];
+        if (isBlank(line)) {
+          content << QString();
+          blankBefore = true;
+          continue;
+        }
+        if (indentOf(line) >= item.contentIndent) {
+          const QString text = withoutIndent(line, item.contentIndent);
+          // A nested list after a blank line does not make this one loose.
+          loose = loose || (blankBefore && !marker(text).found);
+          content << text;
+        } else if (blankBefore || marker(line).found ||
+                   interruptsParagraph(line)) {
+          break;
+        } else {
+          content << line.trimmed(); // goes on with the last paragraph
+        }
+        blankBefore = false;
+      }
+      items << content;
+      if (blankBefore && at < lines.size()) {
+        const Marker next = marker(lines[at]);
+        loose = loose || (next.found && next.ordered == first.ordered &&
+                          next.character == first.character);
+      }
+    }
+
+    const QString tag = first.ordered ? "ol" : "ul";
+    html += "<" + tag;
+    if (first.ordered && first.number != 1)
+      html += QString(" start=\"%1\"").arg(first.number);
+    html += ">\n";
+    static const QRegularExpression task(R"(^\[([ xX])\]\s+(.*)$)");
+    for (QStringList content : items) {
+      const auto box = task.match(content.first());
+      if (box.hasMatch()) {
+        content.first() = box.captured(2);
+        html += "<li class=\"task-list-item\"><input type=\"checkbox\" "
+                "disabled";
+        html += (box.captured(1) == " " ? "> " : " checked> ");
+      } else {
+        html += "<li>";
+      }
+      QString inner = blocks(content, !loose);
+      if (inner.endsWith('\n'))
+        inner.chop(1);
+      html += inner + "</li>\n";
+    }
+    html += "</" + tag + ">\n";
+    return at;
+  }
+
+  qsizetype addTable(QString &html, const QStringList &lines, qsizetype at) {
+    QStringList alignment;
+    const QStringList separators = cells(lines[at + 1]);
+    for (const QString &cell : separators) {
+      const QString mark = cell.trimmed();
+      const bool left = mark.startsWith(':');
+      const bool right = mark.endsWith(':');
+      const QString side = left && right ? "center"
+                           : right       ? "right"
+                           : left        ? "left"
+                                         : "";
+      alignment << (side.isEmpty() ? QString()
+                                   : " style=\"text-align:" + side + "\"");
+    }
+    const auto row = [&](const QString &line, const QString &tag) {
+      const QStringList texts = cells(line);
+      html += "<tr>";
+      for (qsizetype c = 0; c < alignment.size(); ++c)
+        html += "<" + tag + alignment[c] + ">" +
+                inlineText(texts.value(c).trimmed()) + "</" + tag + ">";
+      html += "</tr>";
+    };
+    html += "<table>\n<thead>";
+    row(lines[at], "th");
+    html += "</thead><tbody>\n";
+    for (at += 2; at < lines.size() && !isBlank(lines[at]) &&
+                  !interruptsParagraph(lines[at]);
+         ++at) {
+      row(lines[at], "td");
+      html += "\n";
+    }
+    html += "</tbody></table>\n";
+    return at;
+  }
+
+  QHash<QString, int> m_anchors;
+  int m_depth = 0;
+};
+
+} // namespace
+
+QString MarkdownTools::toHtml(const QString &markdown, const QString &basePath,
+                              const MarkdownPreviewColors &colors) {
+  QString html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>" +
+                 previewCss(colors) + "</style></head><body>\n" +
+                 BlockRenderer().render(markdown) + "</body></html>";
 
   if (!basePath.isEmpty()) {
     QString absBase = "file://" + QDir(basePath).absolutePath() + "/";

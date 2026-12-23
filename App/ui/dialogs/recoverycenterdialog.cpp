@@ -26,6 +26,7 @@ RecoveryCenterDialog::RecoveryCenterDialog(GitIntegration *git,
       m_compareButton(nullptr), m_closeButton(nullptr) {
   setWindowTitle(tr("Recovery Center"));
   setGitDescription(tr("Find earlier work and create a branch to recover it."));
+  showGitErrors(git);
   setMinimumSize(880, 600);
   resize(1000, 680);
 

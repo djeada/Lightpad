@@ -130,8 +130,10 @@ choose **Run script** so the table is created before the data is inserted.
 
 The statement under the caret is highlighted lightly in the console. Statements
 are split on `;` with awareness of quotes, comments, PostgreSQL `$$ … $$`
-bodies, MySQL `#` comments, T-SQL `GO` batches and `BEGIN … END` blocks (also
-SQLite trigger bodies).
+bodies, MySQL `#` comments and `DELIMITER` lines, T-SQL `GO` batches and
+`BEGIN … END` blocks (also SQLite trigger bodies). In T-SQL, variables end with
+their batch, so statements between two `GO` lines run as one if they `DECLARE`
+any; a `CREATE PROCEDURE` among them still runs on its own.
 
 **Choosing the connection.** Queries run against the active connection (status
 bar chip, connection box in the panel). A script can pin its own with a comment
@@ -278,7 +280,8 @@ the server. Completion and catalog diagnostics share the same query scopes.
 ## Safety
 
 * **Read-only** connections refuse anything but reads (`SELECT`, `SHOW`,
-  `EXPLAIN`, `USE`/`SET`, transaction control).
+  `EXPLAIN`, `USE`/`SET`, transaction control). Every statement of a batch is
+  checked, not only the first.
 * **Confirm destructive statements** (default on): `DROP`, `TRUNCATE`, and
   `DELETE`/`UPDATE` without `WHERE` ask first.
 * **Colour tags** (green/amber/red …) colour the connection and a strip above

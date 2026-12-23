@@ -193,7 +193,23 @@ void CliSession::startNextStatement() {
   while (m_job.index < m_job.statements.size()) {
     const QString sql = m_job.statements[m_job.index];
     if (!SqlStatementSplitter::stripComments(sql).trimmed().isEmpty()) {
-      sendStatement(sql);
+      const QString open =
+          SqlStatementSplitter::unfinishedPart(sql, m_profile.engine);
+      if (open.isEmpty()) {
+        sendStatement(sql);
+        return;
+      }
+      DbStatementResult refused;
+      refused.sql = sql;
+      refused.ok = false;
+      refused.error =
+          QStringLiteral("Not sent: the statement never closes %1.").arg(open);
+      const quint64 id = m_job.requestId;
+      QTimer::singleShot(0, this, [this, id, refused]() {
+        if (m_jobActive && m_job.requestId == id) {
+          completeStatement(refused);
+        }
+      });
       return;
     }
     ++m_job.index;
@@ -286,7 +302,8 @@ static QString cutAtMarker(const QString &buffer, const QString &marker,
       line.chop(1);
     }
     if (wholeLineOnly ? (line == marker) : line.startsWith(marker)) {
-      break;
+      // Ends the last line, which may be an empty value.
+      return kept.isEmpty() ? QString() : kept.join('\n') + '\n';
     }
     kept << line;
   }
@@ -314,6 +331,10 @@ void CliSession::finishStatement() {
     return;
   }
 
+  completeStatement(result);
+}
+
+void CliSession::completeStatement(const DbStatementResult &result) {
   emit statementFinished(m_job.requestId, m_job.index, result);
 
   if (m_state != State::Busy || !m_jobActive) {

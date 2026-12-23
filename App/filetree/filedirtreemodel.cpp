@@ -5,7 +5,9 @@
 #include <QMimeData>
 #include <QRegularExpression>
 #include <QUrl>
+
 #include <algorithm>
+#include <filesystem>
 
 namespace {
 
@@ -581,11 +583,26 @@ QString FileDirTreeModel::addUniqueSuffix(const QString &fileName) {
 }
 
 bool FileDirTreeModel::copyRecursively(const QString &srcPath,
-                                       const QString &destPath) {
+                                       const QString &destPath,
+                                       const QString &copiedRoot) {
   const QFileInfo srcInfo(srcPath);
+  const QString root = copiedRoot.isEmpty() && !srcInfo.isSymLink()
+                           ? QDir::cleanPath(srcInfo.absoluteFilePath())
+                           : copiedRoot;
 
   if (srcInfo.isSymLink()) {
-    return QFile::link(srcInfo.symLinkTarget(), destPath);
+    std::error_code error;
+    const auto written = std::filesystem::read_symlink(
+        std::filesystem::path(srcPath.toStdU16String()), error);
+    // A relative link to something that is copied as well points at the copy.
+    const bool inside =
+        !error && written.is_relative() && !root.isEmpty() &&
+        QDir::cleanPath(srcInfo.absolutePath() + '/' +
+                        QString::fromStdU16String(written.u16string()))
+            .startsWith(root + '/');
+    return QFile::link(inside ? QString::fromStdU16String(written.u16string())
+                              : srcInfo.symLinkTarget(),
+                       destPath);
   }
 
   if (srcInfo.isFile()) {
@@ -603,7 +620,8 @@ bool FileDirTreeModel::copyRecursively(const QString &srcPath,
   const QDir srcDir(srcPath);
   const QStringList entries = srcDir.entryList(entryFilters());
   for (const QString &entry : entries) {
-    if (!copyRecursively(joinPath(srcPath, entry), joinPath(destPath, entry))) {
+    if (!copyRecursively(joinPath(srcPath, entry), joinPath(destPath, entry),
+                         root)) {
       removeRecursively(destPath);
       return false;
     }

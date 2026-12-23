@@ -1,3 +1,4 @@
+#include <QAction>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -7,6 +8,7 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTabWidget>
@@ -37,6 +39,8 @@ private slots:
 
   void testInitialCounts();
   void testInitialTreeEmpty();
+  void testAutoRunScopeSurvivesARestart();
+  void testSelectedGoTestsRunInTheirPackages();
   void testConfigurationComboRefreshesAfterTemplateLoad();
   void testCtestDiscoveryUsesBuildDirectory();
   void testCargoContextMenuRunsQualifiedName();
@@ -947,7 +951,9 @@ void TestTestPanel::testDirectoryRunScopesGoogleTestsToSelectedSubdir() {
   QVERIFY(dbFile.open(QIODevice::WriteOnly | QIODevice::Text));
   dbFile.write("#include <gtest/gtest.h>\n"
                "TEST(FrameProfileTest, ResetZeroes) {}\n"
-               "TEST(FrameProfileTest, DisabledProfileIgnoresWrites) {}\n");
+               "TEST(FrameProfileTest, DisabledProfileIgnoresWrites) {}\n"
+               "TEST_P(ParamTest, Works) {}\n"
+               "TYPED_TEST(TypedTest, Holds) {}\n");
   dbFile.close();
 
   QFile renderFile(QDir(renderDir).absoluteFilePath("render_profile_test.cpp"));
@@ -1000,6 +1006,13 @@ void TestTestPanel::testDirectoryRunScopesGoogleTestsToSelectedSubdir() {
   QVERIFY(pattern.contains("FrameProfileTest\\.ResetZeroes"));
   QVERIFY(pattern.contains("FrameProfileTest\\.DisabledProfileIgnoresWrites"));
   QVERIFY(!pattern.contains("RenderProfileTest\\.DrawsOverlay"));
+  // Names as CTest lists them after the tests were instantiated.
+  const QRegularExpression names(pattern);
+  for (const char *name :
+       {"FrameProfileTest.ResetZeroes", "Small/ParamTest.Works/0",
+        "TypedTest/1.Holds", "TypedTest.Holds<int>"})
+    QVERIFY2(names.match(name).hasMatch(), name);
+  QVERIFY(!names.match("OtherParamTest.Works").hasMatch());
 
   manager.removeConfiguration(config.id);
 }
@@ -2079,6 +2092,64 @@ void TestTestPanel::testNativeLanguageWorkflows() {
   QCOMPARE(panel.passedCount(), 0);
   QCOMPARE(panel.failedCount(), 1);
   QCOMPARE(leaves().size(), total);
+}
+
+void TestTestPanel::testAutoRunScopeSurvivesARestart() {
+  QTemporaryDir first, second;
+  {
+    TestPanel panel;
+    panel.setWorkspaceFolder(first.path());
+    panel.findChild<QAction *>("autoRunAction")->setChecked(true);
+    panel.findChild<QComboBox *>("autoRunModeCombo")->setCurrentIndex(1);
+  }
+  TestPanel panel;
+  auto *action = panel.findChild<QAction *>("autoRunAction");
+  auto *mode = panel.findChild<QComboBox *>("autoRunModeCombo");
+  panel.setWorkspaceFolder(first.path());
+  QVERIFY(action->isChecked() && mode->isEnabled());
+  QCOMPARE(mode->currentIndex(), 1);
+  // It is a choice for one project, and nothing is written into another.
+  panel.setWorkspaceFolder(second.path());
+  QVERIFY(!action->isChecked() && !mode->isEnabled());
+  QVERIFY(!QFile::exists(second.filePath(".lightpad/autotest.json")));
+  panel.setWorkspaceFolder(first.path());
+  QVERIFY(action->isChecked());
+  QCOMPARE(mode->currentIndex(), 1);
+}
+
+void TestTestPanel::testSelectedGoTestsRunInTheirPackages() {
+  TestPanel panel;
+  panel.setWorkspaceFolder(m_tempDir.path());
+  TestConfiguration config;
+  config.id = "panel_go";
+  config.name = "Panel Go";
+  config.command = "/bin/echo";
+  config.args = {"test", "-json", "./..."};
+  config.outputFormat = "go_json";
+  auto &manager = TestConfigurationManager::instance();
+  manager.addConfiguration(config);
+  QComboBox *combo = findConfigCombo(panel);
+  combo->setCurrentIndex(combo->findData(config.id));
+  auto *runner = findRunManager(panel);
+  for (const char *package : {"ex/a", "ex/b"}) {
+    TestResult result;
+    result.id = QString(package) + "/TestFoo";
+    result.name = "TestFoo";
+    result.suite = package;
+    result.status = TestStatus::Passed;
+    emit runner->testFinished(result);
+  }
+  auto *tree = panel.findChild<QTreeWidget *>();
+  QCOMPARE(tree->topLevelItemCount(), 2);
+  tree->topLevelItem(0)->child(0)->setSelected(true);
+  tree->topLevelItem(1)->child(0)->setSelected(true);
+  QSignalSpy started(runner, &TestRunManager::processStarted);
+  panel.runSelectedTests();
+  QCOMPARE(started.count(), 1);
+  QCOMPARE(
+      started.first().at(1).toStringList(),
+      (QStringList{"test", "-json", "-run", "^(TestFoo)$", "ex/a", "ex/b"}));
+  manager.removeConfiguration(config.id);
 }
 
 QTEST_MAIN(TestTestPanel)

@@ -2,6 +2,7 @@
 #define LATEXPREVIEWPANEL_H
 
 #include "../lsp/lspclient.h"
+#include <QAction>
 #include <QComboBox>
 #include <QLabel>
 #include <QProcess>
@@ -36,9 +37,15 @@ public slots:
 signals:
   void buildStarted();
   void buildFinished(bool success);
-  void diagnosticsReady(const QList<LspDiagnostic> &diagnostics);
+  // An empty list clears what an earlier build reported for the file.
+  void diagnosticsReady(const QString &filePath,
+                        const QList<LspDiagnostic> &diagnostics);
+  // Edits below this folder should reach the disk now.
+  void aboutToBuild(const QString &folder);
+  void openPdfRequested(const QString &filePath);
 
 private:
+  void updateMainFile();
   void setupUi();
   void setupToolbar();
   void onBuildProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
@@ -53,8 +60,12 @@ private:
   QLabel *m_statusLabel;
   QProcess *m_buildProcess;
   QTimer m_buildTimer;
-  QString m_filePath;
+  QString m_sourcePath; // the file the panel was opened for
+  QString m_filePath;   // the document it belongs to
   QString m_basePath;
+  QStringList m_reportedFiles;
+  QAction *m_openPdfAction = nullptr;
+  QString pdfPath() const;
   QString m_buildLog;
   bool m_autoBuild;
   bool m_building;

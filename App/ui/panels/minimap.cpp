@@ -118,15 +118,13 @@ void Minimap::paintEvent(QPaintEvent *event) {
     return;
   }
 
-  if (m_documentDirty && !m_updatePending) {
+  if ((m_documentDirty && !m_updatePending) ||
+      m_renderedOffset != m_scrollOffset) {
     renderDocument();
   }
 
   if (!m_documentImage.isNull()) {
-    int sourceY = scrollOffsetInPixels();
-    QRect sourceRect(0, sourceY, m_documentImage.width(), height());
-    QRect destRect(0, 0, width(), height());
-    painter.drawImage(destRect, m_documentImage, sourceRect);
+    painter.drawImage(0, 0, m_documentImage);
   }
 
   if (!m_viewportRect.isEmpty()) {
@@ -296,10 +294,10 @@ void Minimap::renderDocument() {
     return;
   }
 
-  int imageWidth = width();
-  int imageHeight = static_cast<int>(totalLines * m_lineHeight) + height();
-
-  imageHeight = qMin(imageHeight, 10000);
+  // Only the lines in view, so a long document costs no more than a short one.
+  const int imageWidth = width();
+  const int imageHeight = height();
+  m_renderedOffset = m_scrollOffset;
 
   m_documentImage = QImage(imageWidth, imageHeight, QImage::Format_RGB32);
   m_documentImage.fill(m_backgroundColor);
@@ -307,7 +305,7 @@ void Minimap::renderDocument() {
   QPainter painter(&m_documentImage);
   painter.setRenderHint(QPainter::Antialiasing, false);
 
-  QTextBlock block = doc->begin();
+  QTextBlock block = doc->findBlockByNumber(m_scrollOffset);
   int lineIndex = 0;
 
   while (block.isValid() && lineIndex * m_lineHeight < imageHeight) {

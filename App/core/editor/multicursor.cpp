@@ -1,4 +1,7 @@
 #include "multicursor.h"
+#include <QHash>
+#include <QKeyEvent>
+#include <QKeySequence>
 #include <QPlainTextEdit>
 #include <QTextBlock>
 #include <QTextDocument>
@@ -180,29 +183,111 @@ void MultiCursorHandler::applyToAllCursors(
   mergeOverlappingCursors();
 }
 
-void MultiCursorHandler::updateExtraSelections(const QColor &highlightColor) {
-  if (!m_editor)
+bool MultiCursorHandler::handleMoveKey(QKeyEvent *event) {
+  struct Move {
+    QKeySequence::StandardKey move;
+    QKeySequence::StandardKey select;
+    QTextCursor::MoveOperation operation;
+  };
+  static const Move moves[] = {
+      {QKeySequence::MoveToPreviousChar, QKeySequence::SelectPreviousChar,
+       QTextCursor::Left},
+      {QKeySequence::MoveToNextChar, QKeySequence::SelectNextChar,
+       QTextCursor::Right},
+      {QKeySequence::MoveToPreviousLine, QKeySequence::SelectPreviousLine,
+       QTextCursor::Up},
+      {QKeySequence::MoveToNextLine, QKeySequence::SelectNextLine,
+       QTextCursor::Down},
+      {QKeySequence::MoveToPreviousWord, QKeySequence::SelectPreviousWord,
+       QTextCursor::WordLeft},
+      {QKeySequence::MoveToNextWord, QKeySequence::SelectNextWord,
+       QTextCursor::WordRight},
+      {QKeySequence::MoveToStartOfLine, QKeySequence::SelectStartOfLine,
+       QTextCursor::StartOfLine},
+      {QKeySequence::MoveToEndOfLine, QKeySequence::SelectEndOfLine,
+       QTextCursor::EndOfLine},
+  };
+  for (const Move &move : moves) {
+    const bool select = event->matches(move.select);
+    if (!select && !event->matches(move.move))
+      continue;
+    const auto operation = move.operation;
+    applyToAllCursors([select, operation](QTextCursor &cursor) {
+      // As with one caret, an arrow key first leaves the selection.
+      if (!select && cursor.hasSelection() &&
+          (operation == QTextCursor::Left || operation == QTextCursor::Right)) {
+        cursor.setPosition(operation == QTextCursor::Left
+                               ? cursor.selectionStart()
+                               : cursor.selectionEnd());
+        return;
+      }
+      cursor.movePosition(operation, select ? QTextCursor::KeepAnchor
+                                            : QTextCursor::MoveAnchor);
+    });
+    return true;
+  }
+  return false;
+}
+
+QString MultiCursorHandler::selectedText() const {
+  QStringList texts;
+  for (const QTextCursor &cursor : sortedCursors()) {
+    if (cursor.hasSelection())
+      texts << cursor.selectedText().replace(QChar::ParagraphSeparator, '\n');
+  }
+  return texts.join('\n');
+}
+
+void MultiCursorHandler::insertText(const QString &text) {
+  QString normalized = text;
+  normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+  QStringList lines = normalized.split('\n');
+  if (lines.size() == cursorCount() + 1 && lines.last().isEmpty())
+    lines.removeLast();
+  if (lines.size() != cursorCount()) {
+    applyToAllCursors(
+        [&normalized](QTextCursor &cursor) { cursor.insertText(normalized); });
     return;
-
-  QList<QTextEdit::ExtraSelection> selections = m_editor->extraSelections();
-
-  for (const QTextCursor &cursor : m_extraCursors) {
-    QTextEdit::ExtraSelection selection;
-    selection.cursor = cursor;
-
-    if (cursor.hasSelection()) {
-
-      selection.format.setBackground(QColor(38, 79, 120));
-    } else {
-
-      selection.format.setBackground(highlightColor.lighter(110));
-      selection.format.setProperty(QTextFormat::FullWidthSelection, false);
-    }
-
-    selections.append(selection);
   }
 
-  m_editor->setExtraSelections(selections);
+  QHash<int, QString> byPosition;
+  const QList<QTextCursor> cursors = sortedCursors();
+  for (int i = 0; i < cursors.size(); ++i)
+    byPosition.insert(cursors.at(i).selectionStart(), lines.at(i));
+  // Insertions move the carets after them, so look up the texts beforehand.
+  QStringList texts{byPosition.value(m_editor->textCursor().selectionStart())};
+  for (const QTextCursor &cursor : std::as_const(m_extraCursors))
+    texts << byPosition.value(cursor.selectionStart());
+  int next = 0;
+  applyToAllCursors([&texts, &next](QTextCursor &cursor) {
+    cursor.insertText(texts.at(next++));
+  });
+}
+
+QList<QTextEdit::ExtraSelection>
+MultiCursorHandler::extraSelections(const QBrush &background,
+                                    const QBrush &foreground) const {
+  QList<QTextEdit::ExtraSelection> selections;
+  for (const QTextCursor &cursor : m_extraCursors) {
+    if (!cursor.hasSelection())
+      continue;
+    QTextEdit::ExtraSelection selection;
+    selection.cursor = cursor;
+    selection.format.setBackground(background);
+    selection.format.setForeground(foreground);
+    selections.append(selection);
+  }
+  return selections;
+}
+
+QList<QTextCursor> MultiCursorHandler::sortedCursors() const {
+  QList<QTextCursor> cursors = m_extraCursors;
+  cursors.append(m_editor->textCursor());
+  std::sort(cursors.begin(), cursors.end(),
+            [](const QTextCursor &a, const QTextCursor &b) {
+              return a.selectionStart() < b.selectionStart();
+            });
+  return cursors;
 }
 
 void MultiCursorHandler::mergeOverlappingCursors() {

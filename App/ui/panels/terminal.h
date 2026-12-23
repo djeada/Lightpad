@@ -47,7 +47,10 @@ public:
 
   bool runFile(const QString &filePath, const QString &languageId = QString());
 
+  // Ends the run at once.
   void stopProcess();
+  // Asks the run to end, as Ctrl+C does, and insists after a few seconds.
+  void interruptRun();
 
   bool startShell(const QString &workingDirectory = QString());
 
@@ -143,7 +146,6 @@ private slots:
 
 protected:
   bool eventFilter(QObject *obj, QEvent *event) override;
-  void mousePressEvent(QMouseEvent *event) override;
   void resizeEvent(QResizeEvent *event) override;
   void showEvent(QShowEvent *event) override;
 
@@ -191,6 +193,7 @@ private:
   void removeInputText(bool backwards);
   QString takePendingInput();
   QString getLinkAtPosition(const QPoint &pos);
+  QColor defaultForeground() const;
   void resetAnsiState();
   QTextCharFormat currentAnsiFormat() const;
   void ensureAnsiLineExists(int row);
@@ -234,6 +237,9 @@ private:
   TerminalPty *m_shellPty;
 #endif
   QProcess *m_runProcess;
+  bool m_runInterrupted = false;
+  qint64 m_runGroup = 0;
+  QColor m_defaultForeground; // while stderr is written
   QTimer *m_restartTimer;
   QString m_workingDirectory;
   // Output arrives in chunks that can end in the middle of a character.
@@ -263,7 +269,6 @@ private:
 
   bool m_linkDetectionEnabled;
   QRegularExpression m_urlRegex;
-  QRegularExpression m_filePathRegex;
 
   int m_inputStartPosition;
   QColor m_ansiForeground;

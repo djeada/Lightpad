@@ -242,7 +242,7 @@ bool VimMode::shouldOverrideShortcut(QKeyEvent *event) const {
     return QString("abdefgiloqruvwxy[]").contains(c);
   case VimEditMode::Insert:
   case VimEditMode::Replace:
-    return QString("adehnoprtuvwy[]").contains(c);
+    return QString("adehnopqrtuvwy[]").contains(c);
   case VimEditMode::Command:
     return QString("chruvw[").contains(c);
   }

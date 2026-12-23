@@ -59,7 +59,8 @@ private:
   ClipboardOperation clipboardOperation() const;
   void writeClipboard(const QStringList &paths, ClipboardOperation operation);
 
-  bool copyRecursively(const QString &srcPath, const QString &destPath);
+  bool copyRecursively(const QString &srcPath, const QString &destPath,
+                       const QString &copiedRoot = {});
   bool removeRecursively(const QString &path);
 
   static QDir::Filters entryFilters();

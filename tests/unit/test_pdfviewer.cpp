@@ -1,8 +1,13 @@
 #include "ui/viewers/pdfviewer.h"
 #include <QApplication>
 #include <QLabel>
+#include <QPainter>
+#include <QPdfDocument>
+#include <QPdfPageNavigator>
 #include <QPdfView>
+#include <QPdfWriter>
 #include <QSpinBox>
+#include <QTemporaryDir>
 #include <QTest>
 
 namespace {
@@ -25,12 +30,24 @@ QLabel *findLabelBySuffix(PdfViewer &viewer, const QString &suffix) {
   }
   return nullptr;
 }
+
+void writePdf(const QString &path, int pages) {
+  QPdfWriter writer(path);
+  QPainter painter(&writer);
+  for (int page = 1; page <= pages; ++page) {
+    painter.drawText(1000, 1000, QString("Page %1").arg(page));
+    if (page < pages)
+      writer.newPage();
+  }
+}
 } // namespace
 
 class TestPdfViewer : public QObject {
   Q_OBJECT
 
 private slots:
+  void testPageAndZoomFollowTheView();
+  void testReloadKeepsThePage();
   void testSupportedFormats();
   void testZoomFunctions();
   void testNavigationFunctions();
@@ -88,6 +105,57 @@ void TestPdfViewer::testNavigationFunctions() {
   QLabel *pageLabel = findLabelByPrefix(viewer, "Page ");
   QVERIFY(pageLabel != nullptr);
   QCOMPARE(pageLabel->text(), QString("Page 1 of 0"));
+}
+
+void TestPdfViewer::testPageAndZoomFollowTheView() {
+  QTemporaryDir dir;
+  const QString path = dir.filePath("a.pdf");
+  writePdf(path, 3);
+  PdfViewer viewer;
+  viewer.resize(500, 700);
+  viewer.show();
+  QVERIFY(viewer.loadPdf(path));
+  auto *view = viewer.findChild<QPdfView *>();
+  auto *spin = viewer.findChild<QSpinBox *>();
+  QVERIFY(view && spin);
+  view->pageNavigator()->jump(2, {});
+  QTRY_COMPARE(spin->value(), 3);
+
+  viewer.fitWidth();
+  QVERIFY(!findLabelBySuffix(viewer, "%"));
+  viewer.zoomIn();
+  const double wide = view->zoomFactor();
+  viewer.resize(300, 700);
+  QCoreApplication::processEvents();
+  viewer.fitWidth();
+  viewer.zoomIn();
+  // Zooming goes on from the size on screen, not from an old factor.
+  QVERIFY2(view->zoomFactor() < wide,
+           qPrintable(QString("%1 %2").arg(view->zoomFactor()).arg(wide)));
+}
+
+void TestPdfViewer::testReloadKeepsThePage() {
+  QTemporaryDir dir;
+  const QString path = dir.filePath("a.pdf");
+  writePdf(path, 3);
+  PdfViewer viewer;
+  viewer.resize(500, 700);
+  viewer.show();
+  QVERIFY(viewer.loadPdf(path));
+  auto *view = viewer.findChild<QPdfView *>();
+  view->pageNavigator()->jump(1, {});
+  writePdf(path, 5);
+  QTRY_COMPARE(view->document()->pageCount(), 5);
+  QTRY_COMPARE(view->pageNavigator()->currentPage(), 1);
+  QCOMPARE(viewer.findChild<QSpinBox *>()->value(), 2);
+
+  // A half-written file leaves the last good one on screen.
+  QFile file(path);
+  QVERIFY(file.open(QIODevice::WriteOnly));
+  file.write("%PDF-1.4 nothing else");
+  file.close();
+  QTest::qWait(700);
+  QCOMPARE(view->document()->pageCount(), 5);
 }
 
 QTEST_MAIN(TestPdfViewer)

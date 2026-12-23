@@ -46,6 +46,7 @@ GitLogDialog::GitLogDialog(GitIntegration *git, const Theme &theme,
   m_theme = theme;
   setWindowTitle(tr("Commit Graph"));
   setGitDescription(tr("Explore commit history, branches and merges."));
+  showGitErrors(git);
   setMinimumSize(480, 520);
   resize(1260, 900);
   buildUi();

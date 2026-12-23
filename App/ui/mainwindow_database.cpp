@@ -303,7 +303,7 @@ void MainWindow::showDatabasePanel(bool focusConsole) {
 
 void MainWindow::toggleDatabasePanel() {
   ensureDatabasePanel();
-  if (databaseDock->isVisible()) {
+  if (DockUtils::isInFront(databaseDock)) {
     databaseDock->hide();
   } else {
     showDatabasePanel(true);

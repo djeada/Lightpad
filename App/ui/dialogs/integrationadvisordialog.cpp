@@ -60,6 +60,7 @@ IntegrationAdvisorDialog::IntegrationAdvisorDialog(GitIntegration *git,
   setWindowTitle(tr("Bring changes over"));
   setGitDescription(
       tr("Choose how to bring another branch or commit into your work."));
+  showGitErrors(git);
   setMinimumSize(820, 620);
   resize(940, 700);
 

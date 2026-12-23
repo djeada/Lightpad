@@ -52,6 +52,62 @@ private slots:
     QCOMPARE(names(s), QStringList({"Point", "add", "main", "Foo::bar"}));
   }
 
+  void cppNamespacesAndLateBraces() {
+    const QString src = "namespace {\n"
+                        "int hidden(int a) {\n"
+                        "  return a;\n"
+                        "}\n"
+                        "} // namespace\n"
+                        "extern \"C\" {\n"
+                        "void exported(void) {\n"
+                        "}\n"
+                        "}\n"
+                        "class Late : public Base\n"
+                        "{\n"
+                        "public:\n"
+                        "  void method() {\n"
+                        "  }\n"
+                        "};\n"
+                        "class Forward;\n"
+                        "int last() {\n"
+                        "  call();\n"
+                        "}\n";
+    const auto found = names(scan(src, "cpp"));
+    for (const char *name : {"hidden", "exported", "Late", "method", "last"})
+      QVERIFY2(found.contains(QLatin1String(name)),
+               qPrintable(name + (": " + found.join(' '))));
+    QVERIFY(!found.contains("call"));
+  }
+
+  void functionsReturningAStruct() {
+    const QString src = "struct node *insert(struct node *root, int key)\n"
+                        "{\n"
+                        "  printf(\"%d\",\n"
+                        "         key);\n"
+                        "}\n"
+                        "struct point {\n"
+                        "  int x;\n"
+                        "};\n";
+    QCOMPARE(names(scan(src, "cpp")), QStringList({"insert", "point"}));
+  }
+
+  void rustImplBlocks() {
+    const QString src = "struct Stack<T> {\n"
+                        "    items: Vec<T>,\n"
+                        "}\n"
+                        "impl<T: Clone> Stack<T> {\n"
+                        "    pub fn push(&mut self, item: T) {\n"
+                        "    }\n"
+                        "}\n"
+                        "impl fmt::Display for Point {\n"
+                        "    fn fmt(&self) -> fmt::Result {\n"
+                        "    }\n"
+                        "}\n";
+    const auto found = names(scan(src, "rust"));
+    QCOMPARE(found, QStringList({"Stack<T>", "Stack<T>", "push",
+                                 "fmt::Display for Point", "fmt"}));
+  }
+
   void cppClassMethods() {
     const QString src = "class Widget {\n"
                         "public:\n"

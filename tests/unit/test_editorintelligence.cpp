@@ -232,7 +232,8 @@ void TestMainWindow::testParameterHints() {
   intelligence->showSignatureHelp();
   QTRY_VERIFY(popup());
   QTextCursor cursor = editor()->textCursor();
-  cursor.movePosition(QTextCursor::Down);
+  // Down could stay in the line, if it is wrapped.
+  QVERIFY(cursor.movePosition(QTextCursor::NextBlock));
   editor()->setTextCursor(cursor);
   QTRY_VERIFY(!popup());
 }

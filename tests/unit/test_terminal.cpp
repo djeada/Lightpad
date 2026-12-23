@@ -13,6 +13,8 @@
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QSignalSpy>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTextBlock>
 #include <QToolButton>
 #include <QtTest/QtTest>
@@ -60,6 +62,10 @@ private slots:
   void testSendText();
   void testInterruptActiveRunProcess();
   void testStopEndsTheWholeRun();
+  void testInterruptKeepsTheLastOutput();
+  void testRunShowsOutputBeforeItEnds();
+  void testErrorsHandleCarriageReturns();
+  void testControlClickOpensLocations();
   void testRunOutputKeepsSplitCharacters();
   void testExternalRunCrashDoesNotBreakTerminal();
   void testNoEmbeddedCloseButton();
@@ -477,6 +483,7 @@ void TestTerminal::testRunOutputKeepsSplitCharacters() {
 void TestTerminal::testInterruptActiveRunProcess() {
   Terminal terminal;
   QSignalSpy finishedSpy(&terminal, &Terminal::processFinished);
+  QSignalSpy errorSpy(&terminal, &Terminal::processError);
   QVERIFY(finishedSpy.isValid());
 
   terminal.executeCommand("sh", QStringList() << "-c" << "sleep 30",
@@ -488,6 +495,8 @@ void TestTerminal::testInterruptActiveRunProcess() {
   QTRY_VERIFY_WITH_TIMEOUT(!terminal.hasActiveRunProcess(), 5000);
   QCOMPARE(finishedSpy.count(), 1);
   QCOMPARE(finishedSpy.takeFirst().at(0).toInt(), 130);
+  // Stopping is not a crash.
+  QCOMPARE(errorSpy.count(), 0);
 
   terminal.stopShell();
   QTest::qWait(200);
@@ -1767,6 +1776,78 @@ void TestTerminal::testRunThatCannotStartReportsError() {
            qPrintable(errors.first().first().toString()));
 }
 #endif
+
+void TestTerminal::testInterruptKeepsTheLastOutput() {
+#ifdef Q_OS_UNIX
+  Terminal terminal;
+  QSignalSpy finished(&terminal, &Terminal::processFinished);
+  terminal.executeCommand("sh",
+                          {"-c", "trap 'echo saved; exit 0' INT; echo ready; "
+                                 "while :; do sleep 0.05; done"},
+                          QDir::tempPath());
+  QTRY_VERIFY(terminal.runTranscript().contains("ready"));
+  QVERIFY(terminal.interruptActiveProcess());
+  QTRY_COMPARE(finished.count(), 1);
+  QVERIFY(terminal.runTranscript().contains("saved"));
+  QCOMPARE(finished.first().first().toInt(), 130);
+  QVERIFY(!terminal.hasActiveRunProcess());
+#endif
+}
+
+void TestTerminal::testRunShowsOutputBeforeItEnds() {
+#ifdef Q_OS_UNIX
+  if (QStandardPaths::findExecutable("stdbuf").isEmpty())
+    QSKIP("stdbuf is not installed");
+  // Like every C program, tr keeps its output when it writes into a pipe.
+  Terminal terminal;
+  terminal.executeCommand("sh", {"-c", "(echo abc; sleep 30) | tr a-c x-z"},
+                          QDir::tempPath());
+  QTRY_VERIFY(terminal.runTranscript().contains("xyz"));
+  QVERIFY(terminal.hasActiveRunProcess());
+  terminal.stopProcess();
+#endif
+}
+
+void TestTerminal::testErrorsHandleCarriageReturns() {
+#ifdef Q_OS_UNIX
+  Terminal terminal;
+  terminal.stopShell();
+  terminal.clear();
+  QSignalSpy finished(&terminal, &Terminal::processFinished);
+  terminal.executeCommand(
+      "sh", {"-c", "printf '10%%\\r' >&2; sleep 0.2; printf '99%%\\n' >&2"},
+      QDir::tempPath());
+  QTRY_COMPARE(finished.count(), 1);
+  const QString text = terminal.findChild<QPlainTextEdit *>()->toPlainText();
+  // The first line repeats the command.
+  const QStringList lines = text.split('\n');
+  QVERIFY2(lines.contains("99%") && !lines.contains("10%"), qPrintable(text));
+#endif
+}
+
+void TestTerminal::testControlClickOpensLocations() {
+  QTemporaryDir dir;
+  QFile file(dir.filePath("main.cpp"));
+  QVERIFY(file.open(QIODevice::WriteOnly));
+  file.close();
+  Terminal terminal;
+  terminal.resize(900, 400);
+  terminal.show();
+  terminal.stopShell();
+  terminal.setWorkingDirectory(dir.path());
+  auto *text = terminal.findChild<QPlainTextEdit *>();
+  text->setPlainText("main.cpp:12:5: error: oops");
+  QSignalSpy clicked(&terminal, &Terminal::linkClicked);
+  QTextCursor cursor(text->document());
+  cursor.setPosition(4);
+  const QPoint at = text->cursorRect(cursor).center();
+  QTest::mouseClick(text->viewport(), Qt::LeftButton, {}, at);
+  QCOMPARE(clicked.count(), 0);
+  QTest::mouseClick(text->viewport(), Qt::LeftButton, Qt::ControlModifier, at);
+  QCOMPARE(clicked.count(), 1);
+  QCOMPARE(clicked.first().first().toString(),
+           QDir::cleanPath(file.fileName()) + ":12:5");
+}
 
 QTEST_MAIN(TestTerminal)
 #include "test_terminal.moc"

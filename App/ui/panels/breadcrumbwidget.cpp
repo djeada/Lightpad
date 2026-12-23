@@ -57,15 +57,8 @@ void BreadcrumbWidget::rebuildBreadcrumbs() {
     return;
   }
 
-  QString displayPath = m_filePath;
-  if (!m_projectRoot.isEmpty() && m_filePath.startsWith(m_projectRoot)) {
-    displayPath = m_filePath.mid(m_projectRoot.length());
-    if (displayPath.startsWith('/') || displayPath.startsWith('\\')) {
-      displayPath = displayPath.mid(1);
-    }
-  }
-
-  QStringList segments = getPathSegments(displayPath);
+  const QStringList segments = getPathSegments(
+      isInProject() ? m_filePath.mid(m_projectRoot.length()) : m_filePath);
 
   const QString buttonStyle =
       m_hasSemanticStyles ? m_buttonStyle
@@ -84,7 +77,8 @@ void BreadcrumbWidget::rebuildBreadcrumbs() {
 
   for (int i = 0; i < segments.size(); ++i) {
 
-    QPushButton *btn = new QPushButton(segments[i], this);
+    QPushButton *btn =
+        new QPushButton(QString(segments[i]).replace('&', "&&"), this);
     btn->setStyleSheet(buttonStyle);
     btn->setCursor(Qt::PointingHandCursor);
     btn->setProperty("segmentIndex", i);
@@ -113,6 +107,12 @@ void BreadcrumbWidget::rebuildBreadcrumbs() {
   m_layout->addStretch();
 }
 
+bool BreadcrumbWidget::isInProject() const {
+  return !m_projectRoot.isEmpty() &&
+         m_filePath.startsWith(
+             m_projectRoot.endsWith('/') ? m_projectRoot : m_projectRoot + '/');
+}
+
 QStringList BreadcrumbWidget::getPathSegments(const QString &path) const {
 
   QString normalizedPath = path;
@@ -125,19 +125,13 @@ QString BreadcrumbWidget::buildPathUpTo(int segmentIndex) const {
     return QString();
   }
 
-  QString basePath = m_projectRoot.isEmpty() ? QString() : m_projectRoot;
+  const bool inProject = isInProject();
+  const QStringList segments = getPathSegments(
+      inProject ? m_filePath.mid(m_projectRoot.length()) : m_filePath);
 
-  QString displayPath = m_filePath;
-  if (!m_projectRoot.isEmpty() && m_filePath.startsWith(m_projectRoot)) {
-    displayPath = m_filePath.mid(m_projectRoot.length());
-    if (displayPath.startsWith('/') || displayPath.startsWith('\\')) {
-      displayPath = displayPath.mid(1);
-    }
-  }
-
-  QStringList segments = getPathSegments(displayPath);
-
-  QString result = basePath;
+  QString result = inProject                    ? m_projectRoot
+                   : m_filePath.startsWith('/') ? QString('/')
+                                                : QString();
   for (int i = 0; i <= segmentIndex && i < segments.size(); ++i) {
     if (!result.isEmpty() && !result.endsWith('/') && !result.endsWith('\\')) {
       result += '/';
@@ -161,8 +155,6 @@ void BreadcrumbWidget::onSegmentClicked() {
     emit pathSegmentClicked(path);
   }
 }
-
-void BreadcrumbWidget::onDropdownClicked() {}
 
 void BreadcrumbWidget::applyTheme(const Theme &theme) {
   m_theme = theme;

@@ -40,23 +40,10 @@ int MainWindow::publishBuildDiagnostics(const QString &buildOutput,
   }
 
   showProblemsPanel();
-  if (m_problemsDock) {
-    m_problemsDock->show();
-    m_problemsDock->raise();
-  }
-  syncViewToggleActionStates();
 
   if (!firstErrorFile.isEmpty()) {
-    openFileAndAddToNewTab(firstErrorFile);
-    if (TextArea *textArea = getCurrentTextArea()) {
-      QTextCursor cursor = textArea->textCursor();
-      cursor.movePosition(QTextCursor::Start);
-      cursor.movePosition(QTextCursor::Down, QTextCursor::MoveAnchor,
-                          firstErrorLine);
-      cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor,
-                          firstErrorColumn);
-      textArea->setTextCursor(cursor);
-      textArea->centerCursor();
+    if (TextArea *textArea =
+            goToLocation(firstErrorFile, firstErrorLine, firstErrorColumn)) {
       textArea->setFocus();
     }
   }
@@ -348,70 +335,14 @@ void MainWindow::showDebugTerminal(const QString &sessionId) {
   terminalWidget->setCurrentTerminal(terminal);
 }
 
-void MainWindow::attachDebugSession(const QString &sessionId) {
-  if (sessionId.isEmpty()) {
+void MainWindow::hookRunInTerminal(DebugSession *session) {
+  static const char *const kHooked = "lightpadRunInTerminalHooked";
+  if (!session || !session->client() || session->property(kHooked).toBool()) {
     return;
   }
-
-  DebugSession *session = DebugSessionManager::instance().session(sessionId);
-  if (!session || !session->client()) {
-    return;
-  }
-
-  if (sessionId == m_activeDebugSessionId && debugPanel &&
-      debugPanel->dapClient() == session->client()) {
-    if (debugDock) {
-      debugDock->show();
-      debugDock->raise();
-    }
-    return;
-  }
-
-  m_activeDebugSessionId = sessionId;
-  hookInferiorTerminal(session);
-  DebugSessionManager::instance().setFocusedSession(sessionId);
-  debugPanel->setDapClient(session->client());
-  debugPanel->setProgramIoAvailable(m_debugTerminals.value(sessionId));
-  WatchManager::instance().setDapClient(session->client());
-  if (debugDock) {
-    debugDock->show();
-    debugDock->raise();
-  }
-  if (m_breakpointsSetConnection) {
-    disconnect(m_breakpointsSetConnection);
-  }
-  if (m_breakpointChangedConnection) {
-    disconnect(m_breakpointChangedConnection);
-  }
-  if (m_runInTerminalConnection) {
-    disconnect(m_runInTerminalConnection);
-  }
-  if (m_sessionTerminatedConnection) {
-    disconnect(m_sessionTerminatedConnection);
-  }
-  if (m_sessionErrorConnection) {
-    disconnect(m_sessionErrorConnection);
-  }
-  if (m_sessionStateConnection) {
-    disconnect(m_sessionStateConnection);
-  }
-  m_breakpointsSetConnection = connect(
-      session->client(), &DapClient::breakpointsSet, this,
-      [](const QString &sourcePath, const QList<DapBreakpoint> &breakpoints) {
-        if (!sourcePath.isEmpty()) {
-          BreakpointManager::instance().updateVerification(sourcePath,
-                                                           breakpoints);
-        }
-      });
-  m_breakpointChangedConnection =
-      connect(session->client(), &DapClient::breakpointChanged, this,
-              [](const DapBreakpoint &breakpoint, const QString &) {
-                if (!breakpoint.source.path.isEmpty()) {
-                  BreakpointManager::instance().updateVerification(
-                      breakpoint.source.path, {breakpoint});
-                }
-              });
-  m_runInTerminalConnection = connect(
+  session->setProperty(kHooked, true);
+  const QString sessionId = session->id();
+  connect(
       session->client(), &DapClient::runInTerminalRequested, this,
       [this, client = session->client(),
        sessionId](int requestSeq, const QString &kind, const QString &title,
@@ -505,11 +436,81 @@ void MainWindow::attachDebugSession(const QString &sessionId) {
         terminal->executeCommand(program, args, workingDirectory, env);
         showDebugTerminal(sessionId);
       });
+}
 
+void MainWindow::attachDebugSession(const QString &sessionId) {
+  if (sessionId.isEmpty()) {
+    return;
+  }
+
+  DebugSession *session = DebugSessionManager::instance().session(sessionId);
+  if (!session || !session->client()) {
+    return;
+  }
+
+  if (sessionId == m_activeDebugSessionId && debugPanel &&
+      debugPanel->dapClient() == session->client()) {
+    if (debugDock) {
+      debugDock->show();
+      debugDock->raise();
+    }
+    return;
+  }
+
+  m_activeDebugSessionId = sessionId;
+  hookInferiorTerminal(session);
+  hookRunInTerminal(session);
+  DebugSessionManager::instance().setFocusedSession(sessionId);
+  debugPanel->setDapClient(session->client());
+  debugPanel->setProgramIoAvailable(m_debugTerminals.value(sessionId));
+  WatchManager::instance().setDapClient(session->client());
+  if (debugDock) {
+    debugDock->show();
+    debugDock->raise();
+  }
+  if (m_breakpointsSetConnection) {
+    disconnect(m_breakpointsSetConnection);
+  }
+  if (m_breakpointChangedConnection) {
+    disconnect(m_breakpointChangedConnection);
+  }
+  if (m_sessionTerminatedConnection) {
+    disconnect(m_sessionTerminatedConnection);
+  }
+  if (m_sessionErrorConnection) {
+    disconnect(m_sessionErrorConnection);
+  }
+  if (m_sessionStateConnection) {
+    disconnect(m_sessionStateConnection);
+  }
+  m_breakpointsSetConnection = connect(
+      session->client(), &DapClient::breakpointsSet, this,
+      [](const QString &sourcePath, const QList<DapBreakpoint> &breakpoints) {
+        if (!sourcePath.isEmpty()) {
+          BreakpointManager::instance().updateVerification(sourcePath,
+                                                           breakpoints);
+        }
+      });
+  m_breakpointChangedConnection =
+      connect(session->client(), &DapClient::breakpointChanged, this,
+              [](const DapBreakpoint &breakpoint, const QString &) {
+                if (!breakpoint.source.path.isEmpty()) {
+                  BreakpointManager::instance().updateVerification(
+                      breakpoint.source.path, {breakpoint});
+                }
+              });
   m_sessionTerminatedConnection =
       connect(session, &DebugSession::terminated, this, [this, sessionId]() {
         if (sessionId == m_activeDebugSessionId) {
           clearDebugSession();
+          // Another program of the same launch may still be running.
+          for (auto *other : DebugSessionManager::instance().allSessions()) {
+            if (other->id() != sessionId &&
+                other->state() != DebugSession::State::Terminated) {
+              attachDebugSession(other->id());
+              break;
+            }
+          }
         }
       });
   m_sessionErrorConnection = connect(
@@ -548,10 +549,6 @@ void MainWindow::clearDebugSession() {
   if (m_breakpointChangedConnection) {
     disconnect(m_breakpointChangedConnection);
     m_breakpointChangedConnection = {};
-  }
-  if (m_runInTerminalConnection) {
-    disconnect(m_runInTerminalConnection);
-    m_runInTerminalConnection = {};
   }
   if (m_sessionTerminatedConnection) {
     disconnect(m_sessionTerminatedConnection);

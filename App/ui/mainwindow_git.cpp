@@ -240,6 +240,11 @@ void MainWindow::on_actionGit_Rebase_triggered() {
   }
 
   RebaseTimelineDialog dialog(m_gitIntegration, settings.theme, this);
+  connect(&dialog, &RebaseTimelineDialog::resolveConflictsRequested, this,
+          [this, &dialog]() {
+            dialog.accept();
+            showConflictCenter();
+          });
   connect(&dialog, &RebaseTimelineDialog::repositoryChanged, this, [this]() {
     if (sourceControlPanel) {
       sourceControlPanel->refresh();

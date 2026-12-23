@@ -1,6 +1,7 @@
 #include "gitintegration.h"
 #include "../core/io/fileopenguard.h"
 #include "../core/logging/logger.h"
+#include "gitconflictresolution.h"
 #include "gitworktreemap.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -13,6 +14,7 @@
 #include <QPointer>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QSettings>
 #include <QTemporaryFile>
@@ -109,6 +111,8 @@ QProcessEnvironment gitProcessEnvironment(
   // Paths come from file lists, never from typed patterns: "a[1].txt" or "*"
   // has to mean the file of that name.
   env.insert(QStringLiteral("GIT_LITERAL_PATHSPECS"), QStringLiteral("1"));
+  // Some answers can only be read as text, so keep them in English.
+  env.insert(QStringLiteral("LANGUAGE"), QStringLiteral("en"));
   for (auto it = extraEnv.constBegin(); it != extraEnv.constEnd(); ++it) {
     env.insert(it.key(), it.value());
   }
@@ -230,6 +234,17 @@ runGitProcess(const QString &workingDirectory, const QStringList &args,
               result.error);
   }
   return result;
+}
+
+// Options that keep a diff readable and appliable whatever the user configured.
+QStringList patchDiffArgs(const QStringList &args) {
+  return QStringList{QStringLiteral("diff"),
+                     QStringLiteral("--no-color"),
+                     QStringLiteral("--no-ext-diff"),
+                     QStringLiteral("-U3"),
+                     QStringLiteral("--src-prefix=a/"),
+                     QStringLiteral("--dst-prefix=b/")} +
+         args;
 }
 
 QString trimTrailingWhitespace(QString output) {
@@ -757,7 +772,7 @@ bool GitIntegration::stageFile(const QString &filePath) {
     emit operationCompleted("File staged: " + relativePath);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to stage file: " + relativePath);
+    reportFailure("Failed to stage file: " + relativePath);
   }
 
   return success;
@@ -776,7 +791,7 @@ bool GitIntegration::stageAll() {
     emit operationCompleted("All changes staged");
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to stage all changes");
+    reportFailure("Failed to stage all changes");
   }
 
   return success;
@@ -816,7 +831,7 @@ bool GitIntegration::unstageFile(const QString &filePath) {
     emit operationCompleted("File unstaged: " + relativePath);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to unstage file: " + relativePath);
+    reportFailure("Failed to unstage file: " + relativePath);
   }
 
   return success;
@@ -840,7 +855,7 @@ bool GitIntegration::commit(const QString &message) {
     emit operationCompleted("Changes committed");
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to commit changes");
+    reportFailure("Failed to commit changes");
   }
 
   return success;
@@ -863,7 +878,7 @@ bool GitIntegration::commitAmend(const QString &message) {
     emit operationCompleted("Last commit amended");
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to amend commit");
+    reportFailure("Failed to amend commit");
   }
 
   return success;
@@ -883,7 +898,7 @@ bool GitIntegration::checkoutBranch(const QString &branchName) {
     emit operationCompleted("Switched to branch: " + branchName);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to checkout branch: " + branchName);
+    reportFailure("Failed to checkout branch: " + branchName);
   }
 
   return success;
@@ -908,7 +923,7 @@ bool GitIntegration::checkoutCommit(const QString &commitHash) {
     emit operationCompleted("Checked out commit: " + commitHash.left(7));
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to checkout commit: " + commitHash.left(7));
+    reportFailure("Failed to checkout commit: " + commitHash.left(7));
   }
 
   return success;
@@ -935,7 +950,7 @@ bool GitIntegration::createBranch(const QString &branchName, bool checkout) {
     emit operationCompleted("Branch created: " + branchName);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to create branch: " + branchName);
+    reportFailure("Failed to create branch: " + branchName);
   }
 
   return success;
@@ -967,7 +982,7 @@ bool GitIntegration::createBranchFromCommit(const QString &branchName,
     emit operationCompleted("Branch created: " + branchName);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to create branch: " + branchName);
+    reportFailure("Failed to create branch: " + branchName);
   }
 
   return success;
@@ -987,7 +1002,7 @@ bool GitIntegration::deleteBranch(const QString &branchName, bool force) {
     emit operationCompleted("Branch deleted: " + branchName);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to delete branch: " + branchName);
+    reportFailure("Failed to delete branch: " + branchName);
   }
 
   return success;
@@ -1003,11 +1018,12 @@ QString GitIntegration::getFileDiff(const QString &filePath,
 
   bool success;
   if (staged) {
-    return executeGitCommandRaw({"diff", "--cached", "--", relativePath},
+    return executeGitCommandRaw(patchDiffArgs({"--cached", "--", relativePath}),
                                 &success);
   }
 
-  QString diff = executeGitCommandRaw({"diff", "--", relativePath}, &success);
+  QString diff =
+      executeGitCommandRaw(patchDiffArgs({"--", relativePath}), &success);
   if (!diff.isEmpty()) {
     return diff;
   }
@@ -1022,7 +1038,8 @@ QString GitIntegration::getFileDiff(const QString &filePath,
         "/dev/null";
 #endif
     return executeGitCommandRaw(
-        {"diff", "--no-index", "--", nullDevice, relativePath}, &success);
+        patchDiffArgs({"--no-index", "--", nullDevice, relativePath}),
+        &success);
   }
 
   return diff;
@@ -1043,7 +1060,7 @@ bool GitIntegration::discardChanges(const QString &filePath) {
     emit operationCompleted("Changes discarded: " + relativePath);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to discard changes: " + relativePath);
+    reportFailure("Failed to discard changes: " + relativePath);
   }
 
   return success;
@@ -1064,7 +1081,7 @@ bool GitIntegration::restoreFileFromHead(const QString &filePath) {
     emit operationCompleted("Restored from HEAD: " + relativePath);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to restore from HEAD: " + relativePath);
+    reportFailure("Failed to restore from HEAD: " + relativePath);
   }
 
   return success;
@@ -1085,7 +1102,7 @@ bool GitIntegration::discardAllChanges() {
     emit operationCompleted("All changes discarded");
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to discard all changes");
+    reportFailure("Failed to discard all changes");
   }
 
   return success;
@@ -1865,7 +1882,7 @@ bool GitIntegration::initRepository(const QString &path) {
 
     LOG_INFO("Git repository initialized at: " + m_repositoryPath);
   } else {
-    emit errorOccurred("Failed to initialize repository at: " + path);
+    reportFailure("Failed to initialize repository at: " + path);
   }
 
   return success;
@@ -1937,7 +1954,7 @@ bool GitIntegration::addRemote(const QString &name, const QString &url) {
   if (success) {
     emit operationCompleted("Remote added: " + name);
   } else {
-    emit errorOccurred("Failed to add remote: " + name);
+    reportFailure("Failed to add remote: " + name);
   }
 
   return success;
@@ -1955,7 +1972,7 @@ bool GitIntegration::removeRemote(const QString &name) {
   if (success) {
     emit operationCompleted("Remote removed: " + name);
   } else {
-    emit errorOccurred("Failed to remove remote: " + name);
+    reportFailure("Failed to remove remote: " + name);
   }
 
   return success;
@@ -1974,7 +1991,7 @@ bool GitIntegration::fetch(const QString &remoteName) {
     emit operationCompleted("Fetched from: " + remoteName);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to fetch from: " + remoteName);
+    reportFailure("Failed to fetch from: " + remoteName);
   }
 
   return success;
@@ -1987,7 +2004,18 @@ bool GitIntegration::pull(const QString &remoteName,
     return false;
   }
 
-  QStringList args = {"pull", remoteName};
+  // Without a choice in the settings, git refuses to pull diverged branches.
+  bool configured = false;
+  for (const QString &key :
+       {QStringLiteral("pull.rebase"), QStringLiteral("pull.ff"),
+        QStringLiteral("branch.%1.rebase").arg(m_currentBranch)}) {
+    if (!configured)
+      executeGitCommand({"config", "--get", key}, &configured);
+  }
+  QStringList args = {"pull"};
+  if (!configured)
+    args << "--no-rebase";
+  args << remoteName;
   QString branch = branchName.isEmpty() ? m_currentBranch : branchName;
   if (!branch.isEmpty()) {
     args << branch;
@@ -2013,7 +2041,7 @@ bool GitIntegration::pull(const QString &remoteName,
       emit mergeConflictsDetected(conflicts);
       emit errorOccurred("Pull resulted in merge conflicts");
     } else {
-      emit errorOccurred("Failed to pull from: " + remoteName);
+      reportFailure("Failed to pull from: " + remoteName);
     }
   }
 
@@ -2046,7 +2074,7 @@ bool GitIntegration::push(const QString &remoteName, const QString &branchName,
     emit operationCompleted("Pushed to: " + remoteName + "/" + branch);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to push to: " + remoteName);
+    reportFailure("Failed to push to: " + remoteName);
   }
 
   return success;
@@ -2057,6 +2085,8 @@ bool GitIntegration::hasMergeConflicts() const {
     return false;
   }
 
+  // Asked after a failure, whose reason must survive the question.
+  const QScopedValueRollback<QString> reason(m_lastError);
   return !getConflictedFiles().isEmpty();
 }
 
@@ -2139,6 +2169,52 @@ bool GitIntegration::resolveConflictTheirs(const QString &filePath) {
   return resolveConflictWithSide(filePath, false);
 }
 
+bool GitIntegration::settleConflicts(const QString &filePath, bool ours) {
+  if (!m_isValid) {
+    emit errorOccurred("Not in a git repository");
+    return false;
+  }
+  const QString relativePath = repositoryRelativePath(filePath);
+  bool success = false;
+  const QString stages = executeGitCommand(
+      {"ls-files", "--unmerged", "-z", "--", relativePath}, &success);
+  const bool bothSides = stages.contains(QStringLiteral(" 2\t")) &&
+                         stages.contains(QStringLiteral(" 3\t"));
+  const bool regular = !stages.contains(QStringLiteral("120000 ")) &&
+                       !stages.contains(QStringLiteral("160000 "));
+  const QString path = QDir(m_repositoryPath).filePath(relativePath);
+  QFile file(path);
+  if (!success || !bothSides || !regular || !file.open(QIODevice::ReadOnly))
+    return resolveConflictWithSide(filePath, ours);
+
+  // Latin-1 turns every byte into one character and back, so the text comes out
+  // unchanged whatever its real encoding is.
+  const QString content = QString::fromLatin1(file.readAll());
+  file.close();
+  ConflictFileResolver resolver;
+  if (resolver.load(content) && !resolver.isAmbiguous()) {
+    resolver.resolveAll(ours ? ConflictChoice::Ours : ConflictChoice::Theirs);
+    QString error;
+    if (!FileOpenGuard::writeFileAtomically(path, resolver.text().toLatin1(),
+                                            &error)) {
+      emit errorOccurred("Could not write " + relativePath + ": " + error);
+      return false;
+    }
+    return markConflictResolved(filePath);
+  }
+
+  // Git leaves a file it cannot merge as our version. Anything else without
+  // conflict markers was already decided by hand.
+  const QString current =
+      executeGitCommand({"hash-object", "--", relativePath}, &success)
+          .trimmed();
+  const bool undecided = !success || resolver.isAmbiguous() ||
+                         content.contains(QStringLiteral("<<<<<<<")) ||
+                         stages.contains(current + QStringLiteral(" 2\t"));
+  return undecided ? resolveConflictWithSide(filePath, ours)
+                   : markConflictResolved(filePath);
+}
+
 bool GitIntegration::resolveConflictWithSide(const QString &filePath,
                                              bool ours) {
   if (!m_isValid) {
@@ -2173,8 +2249,8 @@ bool GitIntegration::resolveConflictWithSide(const QString &filePath,
                  relativePath));
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to resolve conflict: " + relativePath + "\n" +
-                       error.trimmed());
+    reportFailure("Failed to resolve conflict: " + relativePath + "\n" +
+                  error.trimmed());
   }
   return success;
 }
@@ -2194,7 +2270,7 @@ bool GitIntegration::markConflictResolved(const QString &filePath) {
     emit operationCompleted("Marked as resolved: " + relativePath);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to mark as resolved: " + relativePath);
+    reportFailure("Failed to mark as resolved: " + relativePath);
   }
 
   return success;
@@ -2213,7 +2289,7 @@ bool GitIntegration::abortMerge() {
     emit operationCompleted("Merge aborted");
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to abort merge");
+    reportFailure("Failed to abort merge");
   }
 
   return success;
@@ -2237,7 +2313,7 @@ bool GitIntegration::continueMerge() {
     emit operationCompleted("Merge completed");
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to complete merge");
+    reportFailure("Failed to complete merge");
   }
 
   return success;
@@ -2339,7 +2415,7 @@ bool GitIntegration::abortCurrentOperation() {
   if (success) {
     emit operationCompleted(gitOperationName(operation) + " aborted");
   } else {
-    emit errorOccurred("Failed to abort: git " + args.join(' '));
+    reportFailure("Failed to abort: git " + args.join(' '));
   }
   emit statusChanged();
   return success;
@@ -2397,7 +2473,7 @@ bool GitIntegration::mergeBranchWithOptions(const QString &branchName,
     emit mergeConflictsDetected(getConflictedFiles());
     emit errorOccurred("Merge conflicts detected");
   } else {
-    emit errorOccurred("Failed to merge branch: " + branchName);
+    reportFailure("Failed to merge branch: " + branchName);
   }
 
   emit statusChanged();
@@ -2507,7 +2583,7 @@ bool GitIntegration::mergeBranch(const QString &branchName) {
       emit mergeConflictsDetected(conflicts);
       emit errorOccurred("Merge conflicts detected");
     } else {
-      emit errorOccurred("Failed to merge branch: " + branchName);
+      reportFailure("Failed to merge branch: " + branchName);
     }
   }
 
@@ -2597,7 +2673,7 @@ bool GitIntegration::stash(const QString &message, bool includeUntracked) {
                             (message.isEmpty() ? "" : ": " + message));
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to stash changes");
+    reportFailure("Failed to stash changes");
   }
 
   return success;
@@ -2627,7 +2703,7 @@ bool GitIntegration::stashPop(int index) {
       emit mergeConflictsDetected(conflicts);
       emit errorOccurred("Stash pop resulted in conflicts");
     } else {
-      emit errorOccurred("Failed to pop stash");
+      reportFailure("Failed to pop stash");
     }
   }
 
@@ -2698,7 +2774,7 @@ bool GitIntegration::stashClear() {
     emit operationCompleted("All stashes cleared");
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to clear stashes");
+    reportFailure("Failed to clear stashes");
   }
 
   return success;
@@ -2716,7 +2792,7 @@ bool GitIntegration::cherryPick(const QString &commitHash) {
         QString("Cherry-picked %1").arg(commitHash.left(7)));
     emit statusChanged();
   } else {
-    emit errorOccurred(QString("Cherry-pick failed: %1").arg(output.trimmed()));
+    reportFailure("Cherry-pick failed");
   }
 
   return success;
@@ -2742,7 +2818,7 @@ bool GitIntegration::revertCommit(const QString &commitHash) {
         QString("Reverted commit %1").arg(commitHash.left(7)));
     emit statusChanged();
   } else {
-    emit errorOccurred(QString("Revert failed: %1").arg(output.trimmed()));
+    reportFailure("Revert failed");
   }
 
   return success;
@@ -2777,7 +2853,7 @@ bool GitIntegration::resetToCommit(const QString &commitHash,
         QString("Reset (%1) to %2").arg(resetMode, commitHash.left(7)));
     emit statusChanged();
   } else {
-    emit errorOccurred(QString("Reset failed: %1").arg(output.trimmed()));
+    reportFailure("Reset failed");
   }
 
   return success;
@@ -2800,7 +2876,7 @@ bool GitIntegration::rewordCommit(const QString &commitHash,
       executeGitCommand({"rev-parse", "HEAD"}, &success).trimmed();
 
   if (!success) {
-    emit errorOccurred("Failed to determine HEAD commit");
+    reportFailure("Failed to determine HEAD commit");
     return false;
   }
 
@@ -2814,13 +2890,66 @@ bool GitIntegration::rewordCommit(const QString &commitHash,
           QString("Reworded commit %1").arg(commitHash.left(7)));
       emit statusChanged();
     } else {
-      emit errorOccurred("Failed to reword commit message");
+      reportFailure("Failed to reword commit message");
     }
     return success;
   }
 
-  emit errorOccurred("Can only reword the most recent (HEAD) commit. Use "
-                     "interactive rebase to reword older commits.");
+  if (!canRewriteHistory())
+    return false;
+
+  const QString fullHash =
+      executeGitCommand(
+          {"rev-parse", "--verify", "--quiet", commitHash + "^{commit}"},
+          &success)
+          .trimmed();
+  if (!success || fullHash.isEmpty()) {
+    emit errorOccurred(QString("Failed to resolve commit %1").arg(commitHash));
+    return false;
+  }
+  const QString problem = commitRewriteProblem(fullHash);
+  if (!problem.isEmpty()) {
+    emit errorOccurred(QString("Cannot reword commit: %1").arg(problem));
+    return false;
+  }
+
+  QString todo = QStringLiteral("reword %1\n").arg(fullHash);
+  const QStringList above =
+      executeGitCommand({"rev-list", "--reverse", fullHash + "..HEAD"},
+                        &success)
+          .split('\n', Qt::SkipEmptyParts);
+  for (const QString &hash : above) {
+    todo += QStringLiteral("pick %1\n").arg(hash.trimmed());
+  }
+  if (!success ||
+      prepareRebaseHelpers(todo, {{fullHash, newMessage}}).isEmpty()) {
+    emit errorOccurred("Could not prepare the rebase plan");
+    return false;
+  }
+
+  QString error;
+  success = runRebaseWithHelpers({"rebase", "-i", fullHash + "^"}, &error);
+  if (!success && isRebaseInProgress()) {
+    executeGitCommand({"rebase", "--abort"}, nullptr);
+  }
+  updateCurrentBranch();
+  emit statusChanged();
+  if (success) {
+    emit operationCompleted(
+        QString("Reworded commit %1").arg(commitHash.left(7)));
+  } else {
+    emit errorOccurred(QString("Failed to reword commit %1: %2")
+                           .arg(commitHash.left(7), error));
+  }
+  return success;
+}
+
+bool GitIntegration::canRewriteHistory() {
+  const GitOperation operation = repositoryState().operation;
+  if (operation == GitOperation::None)
+    return true;
+  emit errorOccurred(QString("%1 is in progress. Finish or abort it first.")
+                         .arg(gitOperationName(operation)));
   return false;
 }
 
@@ -2836,7 +2965,7 @@ QString GitIntegration::commitRewriteProblem(const QString &fullHash) const {
   executeGitCommand({"rev-parse", "--verify", "--quiet", fullHash + "^"},
                     &success);
   if (!success) {
-    return QStringLiteral("Commit %1 is the root commit and cannot be removed "
+    return QStringLiteral("Commit %1 is the root commit and cannot be changed "
                           "this way")
         .arg(fullHash.left(7));
   }
@@ -2865,13 +2994,15 @@ bool GitIntegration::dropCommit(const QString &commitHash) {
     emit errorOccurred("Commit hash cannot be empty");
     return false;
   }
+  if (!canRewriteHistory())
+    return false;
 
   bool success;
   QString headHash =
       executeGitCommand({"rev-parse", "HEAD"}, &success).trimmed();
 
   if (!success) {
-    emit errorOccurred("Failed to determine HEAD commit");
+    reportFailure("Failed to determine HEAD commit");
     return false;
   }
 
@@ -2966,6 +3097,8 @@ bool GitIntegration::squashCommits(const QStringList &commitHashes,
     emit errorOccurred("Squash message cannot be empty");
     return false;
   }
+  if (!canRewriteHistory())
+    return false;
 
   bool success;
   QSet<QString> selected;
@@ -2988,7 +3121,7 @@ bool GitIntegration::squashCommits(const QStringList &commitHashes,
                         &success)
           .split('\n', Qt::SkipEmptyParts);
   if (!success || firstParentHistory.isEmpty()) {
-    emit errorOccurred("Failed to determine HEAD commit");
+    reportFailure("Failed to determine HEAD commit");
     return false;
   }
 
@@ -3029,7 +3162,7 @@ bool GitIntegration::squashCommits(const QStringList &commitHashes,
 
   executeGitCommand({"reset", "--soft", newCommit}, &success);
   if (!success) {
-    emit errorOccurred("Failed to move the branch to the squashed commit");
+    reportFailure("Failed to move the branch to the squashed commit");
     return false;
   }
 
@@ -3081,7 +3214,7 @@ bool GitIntegration::moveCommitToBranch(const QString &commitHash,
   const QString headHash =
       executeGitCommand({"rev-parse", "HEAD"}, &success).trimmed();
   if (!success) {
-    emit errorOccurred("Failed to determine HEAD commit");
+    reportFailure("Failed to determine HEAD commit");
     return false;
   }
 
@@ -3131,7 +3264,7 @@ bool GitIntegration::moveCommitToBranch(const QString &commitHash,
   executeGitCommand({"checkout", currentBranch, "--"}, &success);
   if (!success) {
     updateCurrentBranch();
-    emit errorOccurred("Failed to return to original branch");
+    reportFailure("Failed to return to original branch");
     return false;
   }
 
@@ -3546,7 +3679,7 @@ QString GitIntegration::getWorkingVsHeadDiff(const QString &filePath) const {
 
   bool success = false;
   const QString output =
-      executeGitCommandRaw({"diff", "HEAD", "--", filePath}, &success);
+      executeGitCommandRaw(patchDiffArgs({"HEAD", "--", filePath}), &success);
   return success ? output : QString();
 }
 
@@ -3557,6 +3690,12 @@ bool GitIntegration::applyPatch(const QString &patch, bool cached,
     return false;
   }
   if (patch.trimmed().isEmpty()) {
+    return false;
+  }
+  if (patch.contains(QChar::ReplacementCharacter)) {
+    // Its bytes were lost on the way here, so git would store the wrong ones.
+    emit errorOccurred("This file is not UTF-8 text, so parts of it cannot be "
+                       "staged or discarded. Use the whole file instead.");
     return false;
   }
 
@@ -3696,7 +3835,7 @@ bool GitIntegration::createTag(const QString &name, const QString &commitHash,
     emit operationCompleted("Created tag: " + name);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to create tag: " + name);
+    reportFailure("Failed to create tag: " + name);
   }
   return success;
 }
@@ -3713,7 +3852,7 @@ bool GitIntegration::deleteTag(const QString &name) {
     emit operationCompleted("Deleted tag: " + name);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to delete tag: " + name);
+    reportFailure("Failed to delete tag: " + name);
   }
   return success;
 }
@@ -3750,12 +3889,29 @@ GitSyncState GitIntegration::syncState(int maxCommits) const {
   }
   state.branch = head;
 
+  state.remoteBranch = state.branch;
   const QString upstream = executeGitCommand(
       {"rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"},
       &success);
   if (!success || upstream.isEmpty()) {
+    const QList<GitRemoteInfo> remotes = getRemotes();
+    const bool hasOrigin = std::any_of(
+        remotes.cbegin(), remotes.cend(), [](const GitRemoteInfo &remote) {
+          return remote.name == QLatin1String("origin");
+        });
+    state.remote = hasOrigin || remotes.isEmpty() ? QStringLiteral("origin")
+                                                  : remotes.first().name;
     return state;
   }
+  // A remote's name can contain a slash, so do not cut the upstream's name.
+  state.remote = executeGitCommand(
+      {"config", "--get", QStringLiteral("branch.%1.remote").arg(head)},
+      &success);
+  const QString merge = executeGitCommand(
+      {"config", "--get", QStringLiteral("branch.%1.merge").arg(head)},
+      &success);
+  if (merge.startsWith(QLatin1String("refs/heads/")))
+    state.remoteBranch = merge.mid(11);
   state.upstream = upstream;
   state.hasUpstream = true;
 
@@ -3818,7 +3974,7 @@ bool GitIntegration::pullWithStrategy(const QString &remoteName,
     emit pullCompleted(remoteName, branchName);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to pull from " + remoteName);
+    reportFailure("Failed to pull from " + remoteName);
   }
   return success;
 }
@@ -3860,7 +4016,7 @@ bool GitIntegration::pushWithForce(const QString &remoteName,
     emit pushCompleted(remoteName, branchName);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to push to " + remoteName);
+    reportFailure("Failed to push to " + remoteName);
   }
   return success;
 }
@@ -3879,8 +4035,7 @@ bool GitIntegration::setUpstreamBranch(const QString &remoteName,
     emit operationCompleted("Upstream set to " + remoteName + "/" + branchName);
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to set upstream to " + remoteName + "/" +
-                       branchName);
+    reportFailure("Failed to set upstream to " + remoteName + "/" + branchName);
   }
   return success;
 }
@@ -4042,7 +4197,7 @@ bool GitIntegration::cherryPickNoCommit(const QString &commitHash) {
                             " without committing");
     emit statusChanged();
   } else {
-    emit errorOccurred("Failed to apply " + commitHash.left(7));
+    reportFailure("Failed to apply " + commitHash.left(7));
   }
   return success;
 }
@@ -4173,7 +4328,7 @@ GitIntegration::prepareRebaseHelpers(const QString &todoText,
                            "read_done() { while read -r c h r; do"
                            " cmd=$c; hash=$h; done; }\n"
                            "read_done < \"$d/../rebase-merge/done\"\n"
-                           "case \"$cmd\" in reword|squash) ;;"
+                           "case \"$cmd\" in reword|squash|fixup) ;;"
                            " *) exit 0 ;; esac\n"
                            "for f in \"$d\"/msg-*; do\n"
                            "  case \"${f##*/msg-}\" in\n"
@@ -4193,6 +4348,29 @@ QMap<QString, QString> GitIntegration::rebaseHelperEnvironment() const {
   if (QFileInfo::exists(dir + "/seq-editor.sh")) {
     env.insert("GIT_SEQUENCE_EDITOR", shellQuote(dir + "/seq-editor.sh"));
     env.insert("GIT_EDITOR", shellQuote(dir + "/msg-editor.sh"));
+
+    // Git removes lines that start with "#" from an edited message, and "#42"
+    // may well start one.
+    QString starts;
+    for (const QFileInfo &message : QDir(dir).entryInfoList({"msg-*"})) {
+      QFile file(message.filePath());
+      if (message.suffix() == QLatin1String("sh") ||
+          !file.open(QIODevice::ReadOnly))
+        continue;
+      for (const QByteArray &line : file.readAll().split('\n'))
+        starts += line.isEmpty() ? QString() : QString(QLatin1Char(line[0]));
+    }
+    if (starts.contains(QLatin1Char('#'))) {
+      for (const QChar mark : QStringLiteral(";@!$%^&|:~")) {
+        if (starts.contains(mark))
+          continue;
+        const int count = qEnvironmentVariableIntValue("GIT_CONFIG_COUNT");
+        env.insert("GIT_CONFIG_COUNT", QString::number(count + 1));
+        env.insert(QString("GIT_CONFIG_KEY_%1").arg(count), "core.commentChar");
+        env.insert(QString("GIT_CONFIG_VALUE_%1").arg(count), mark);
+        break;
+      }
+    }
   }
   return env;
 }
@@ -4203,7 +4381,7 @@ bool GitIntegration::startInteractiveRebase(const QString &onto,
     emit errorOccurred("Not in a git repository");
     return false;
   }
-  if (plan.isEmpty()) {
+  if (plan.isEmpty() || !canRewriteHistory()) {
     return false;
   }
 
@@ -4628,7 +4806,7 @@ bool GitIntegration::stashPaths(const QStringList &paths,
                             " path(s)");
     emit statusChanged();
   } else {
-    emit errorOccurred("Could not stash the selected paths");
+    reportFailure("Could not stash the selected paths");
   }
   return success;
 }
@@ -4648,7 +4826,7 @@ bool GitIntegration::restoreStashPaths(int index, const QStringList &paths) {
                             " path(s) from the stash");
     emit statusChanged();
   } else {
-    emit errorOccurred("Could not restore those paths from the stash");
+    reportFailure("Could not restore those paths from the stash");
   }
   return success;
 }
@@ -4667,7 +4845,7 @@ bool GitIntegration::stashBranch(const QString &branchName, int index) {
     emit operationCompleted("Created " + branchName + " from the stash");
     emit statusChanged();
   } else {
-    emit errorOccurred("Could not create a branch from the stash");
+    reportFailure("Could not create a branch from the stash");
   }
   return success;
 }
@@ -4677,6 +4855,18 @@ namespace {
 constexpr int MAX_COMMAND_HISTORY = 500;
 const char *MIRROR_MODE_KEY = "git/commandMirrorMode";
 } // namespace
+
+void GitIntegration::reportFailure(const QString &message) {
+  QStringList reason;
+  for (const QString &line : m_lastError.split('\n')) {
+    if (!line.trimmed().isEmpty() && !line.startsWith(QLatin1String("hint:")))
+      reason << line.trimmed();
+  }
+  const QString details = reason.join('\n');
+  emit errorOccurred(details.isEmpty() || message.contains(details)
+                         ? message
+                         : message + '\n' + details);
+}
 
 void GitIntegration::recordCommand(const QStringList &args,
                                    const QString &workingDirectory,
@@ -4691,6 +4881,8 @@ void GitIntegration::recordCommand(const QStringList &args,
   record.exitCode = exitCode;
   record.succeeded = exitCode == 0;
   record.when = QDateTime::currentDateTime();
+
+  m_lastError = record.succeeded ? QString() : record.error;
 
   {
     QMutexLocker locker(&m_commandHistoryMutex);
@@ -4798,7 +4990,7 @@ bool GitIntegration::unsetUpstream(const QString &branchName) {
     emit operationCompleted(branchName + " no longer tracks anything");
     emit statusChanged();
   } else {
-    emit errorOccurred("Could not clear the upstream of " + branchName);
+    reportFailure("Could not clear the upstream of " + branchName);
   }
   return success;
 }

@@ -763,6 +763,9 @@ void MainWindow::showVimStatusMessage(const QString &message) {
 }
 
 void MainWindow::setMainWindowTitle(QString title) {
+  const QString project = QFileInfo(m_projectRootPath).fileName();
+  if (!project.isEmpty() && project != title)
+    title += " - " + project;
   setWindowTitle(title + " - Lightpad");
 }
 

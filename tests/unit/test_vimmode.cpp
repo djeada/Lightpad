@@ -551,6 +551,9 @@ void TestVimMode::testShortcutOverride() {
   QVERIFY(!m_vim->shouldOverrideShortcut(&ctrlS));
   m_vim->feedKeys("i");
   QVERIFY(m_vim->shouldOverrideShortcut(&ctrlW));
+  // Inserts the next key as it is, and must not quit the editor.
+  QKeyEvent ctrlQ(QEvent::ShortcutOverride, Qt::Key_Q, Qt::ControlModifier);
+  QVERIFY(m_vim->shouldOverrideShortcut(&ctrlQ));
   m_vim->feedKeys("<Esc>");
   m_vim->setEnabled(false);
   QVERIFY(!m_vim->shouldOverrideShortcut(&ctrlR));

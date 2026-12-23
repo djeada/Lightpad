@@ -76,12 +76,14 @@ QVector<SyntaxRule> PythonSyntaxPlugin::syntaxRules() const {
       "[jJ]?)\\b",
       "number");
 
-  appendPatternRule(
-      rules, "(?<![A-Za-z0-9_])(?:[fF][rR]?|[rR][fF])\"(?:\\\\.|[^\"\\\\])*\"",
-      "interpolated_string");
-  appendPatternRule(
-      rules, "(?<![A-Za-z0-9_])(?:[fF][rR]?|[rR][fF])'(?:\\\\.|[^'\\\\])*'",
-      "interpolated_string");
+  appendPatternRule(rules,
+                    "(?<![A-Za-z0-9_])(?:[fF][rR]?|[rR][fF])\"[^\"\\\\]*+(?:"
+                    "\\\\.[^\"\\\\]*+)*+\"",
+                    "interpolated_string");
+  appendPatternRule(rules,
+                    "(?<![A-Za-z0-9_])(?:[fF][rR]?|[rR][fF])'[^'\\\\]*+(?:\\\\."
+                    "[^'\\\\]*+)*+'",
+                    "interpolated_string");
 
   appendPatternRule(rules,
                     "\\\\(?:[abfnrtv\\\\'\"]|[0-7]{1,3}|x[0-9a-fA-F]{2}|"
@@ -89,11 +91,13 @@ QVector<SyntaxRule> PythonSyntaxPlugin::syntaxRules() const {
                     "escape");
 
   appendPatternRule(
-      rules, "(?<![A-Za-z0-9_])(?:[rRuUbB]{0,2})\"(?:\\\\.|[^\"\\\\])*\"",
+      rules,
+      "(?<![A-Za-z0-9_])(?:[rRuUbB]{0,2})\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"",
       "string");
-  appendPatternRule(rules,
-                    "(?<![A-Za-z0-9_])(?:[rRuUbB]{0,2})'(?:\\\\.|[^'\\\\])*'",
-                    "string");
+  appendPatternRule(
+      rules,
+      "(?<![A-Za-z0-9_])(?:[rRuUbB]{0,2})'[^'\\\\]*+(?:\\\\.[^'\\\\]*+)*+'",
+      "string");
 
   appendPatternRule(rules,
                     "(?:\\*\\*|//|<<|>>|<=|>=|==|!=|:=|[+\\-*/%@&|^~<>=]=?|->)",

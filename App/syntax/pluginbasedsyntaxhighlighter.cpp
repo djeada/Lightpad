@@ -930,6 +930,9 @@ void PluginBasedSyntaxHighlighter::highlightRules(const QString &text,
         int blockStart = -1;
         int blockLength = 0;
         for (int i = 0; i < m_multiLineBlocks.size(); ++i) {
+          if (m_multiLineBlocks[i].firstLineOnly &&
+              currentBlock().blockNumber() > 0)
+            continue;
           nextMatch(m_multiLineBlocks[i].startPattern, 0, position,
                     blockStarts[i], false);
           if (blockStarts[i].start >= 0 &&

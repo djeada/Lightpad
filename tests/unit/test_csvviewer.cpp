@@ -36,6 +36,8 @@ class TestCsvViewer : public QObject {
   Q_OBJECT
 
 private slots:
+  void testAChangedFileKeepsTheReadersPlace();
+  void testChangedFileIsReloaded();
   void init();
 
   // Parser
@@ -638,6 +640,39 @@ void TestCsvViewer::testPaletteChangeRestyles() {
   viewer.setPalette(palette);
   QVERIFY(viewer.styleSheet() != before);
   QVERIFY(viewer.styleSheet().contains(QStringLiteral("#102030")));
+}
+
+void TestCsvViewer::testChangedFileIsReloaded() {
+  const QString path = write("live.csv", "a;b\n1;2\n");
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(path));
+  auto *table = viewer.findChild<QTableView *>();
+  QVERIFY(table);
+  const int before = table->model()->rowCount();
+  write("live.csv", "a;b\n1;2\n3;4\n5;6\n");
+  QTRY_COMPARE(table->model()->rowCount(), before + 2);
+}
+
+void TestCsvViewer::testAChangedFileKeepsTheReadersPlace() {
+  QByteArray data = "name,amount\n";
+  for (int i = 0; i < 2000; ++i)
+    data += "row" + QByteArray::number(i) + ',' + QByteArray::number(i) + '\n';
+  const QString path = write("log.csv", data);
+  CsvViewer viewer;
+  viewer.resize(500, 400);
+  viewer.show();
+  QVERIFY(viewer.loadFile(path));
+  auto *table = viewer.findChild<QTableView *>();
+  table->setColumnWidth(0, 333);
+  table->setCurrentIndex(table->model()->index(1500, 1));
+  const int top = table->rowAt(0);
+  QVERIFY(top > 1000);
+  write("log.csv", data + "last,1\n");
+  QTRY_COMPARE(table->model()->rowCount(), 2001);
+  QCOMPARE(table->currentIndex().row(), 1500);
+  QCOMPARE(table->currentIndex().column(), 1);
+  QCOMPARE(table->rowAt(0), top);
+  QCOMPARE(table->columnWidth(0), 333);
 }
 
 QTEST_MAIN(TestCsvViewer)

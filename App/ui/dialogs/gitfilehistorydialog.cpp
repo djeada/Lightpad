@@ -20,6 +20,7 @@ GitFileHistoryDialog::GitFileHistoryDialog(GitIntegration *git,
   setWindowTitle(tr("File History — %1").arg(QFileInfo(filePath).fileName()));
   setGitDescription(
       tr("Review revisions and inspect the changes to this file."));
+  showGitErrors(git);
   resize(750, 500);
 
   auto *layout = new QVBoxLayout(this);

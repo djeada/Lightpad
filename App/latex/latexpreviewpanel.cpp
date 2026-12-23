@@ -6,6 +6,7 @@
 #include <QCheckBox>
 #include <QDir>
 #include <QFileInfo>
+#include <QMap>
 #include <QScrollBar>
 
 LatexPreviewPanel::LatexPreviewPanel(QWidget *parent)
@@ -60,6 +61,13 @@ void LatexPreviewPanel::setupToolbar() {
   cleanAction->setToolTip("Clean Auxiliary Files");
   connect(cleanAction, &QAction::triggered, this, &LatexPreviewPanel::clean);
 
+  m_openPdfAction = m_toolbar->addAction("Open PDF");
+  m_openPdfAction->setObjectName("latexOpenPdf");
+  m_openPdfAction->setToolTip("Show the result; it follows later builds");
+  m_openPdfAction->setEnabled(false);
+  connect(m_openPdfAction, &QAction::triggered, this,
+          [this]() { emit openPdfRequested(pdfPath()); });
+
   m_toolbar->addSeparator();
 
   m_engineCombo = new QComboBox(this);
@@ -88,9 +96,19 @@ void LatexPreviewPanel::setupToolbar() {
 }
 
 void LatexPreviewPanel::setFilePath(const QString &filePath) {
-  m_filePath = filePath;
-  QFileInfo fi(filePath);
-  m_basePath = fi.absolutePath();
+  m_sourcePath = filePath;
+  updateMainFile();
+}
+
+void LatexPreviewPanel::updateMainFile() {
+  m_filePath = LatexTools::mainFileFor(m_sourcePath);
+  m_basePath = QFileInfo(m_filePath).absolutePath();
+  m_openPdfAction->setEnabled(QFileInfo::exists(pdfPath()));
+}
+
+QString LatexPreviewPanel::pdfPath() const {
+  return QDir(m_basePath)
+      .filePath(QFileInfo(m_filePath).completeBaseName() + ".pdf");
 }
 
 bool LatexPreviewPanel::isLatexFile(const QString &extension) {
@@ -111,6 +129,9 @@ void LatexPreviewPanel::build() {
   }
 
   m_building = true;
+  emit aboutToBuild(m_basePath);
+  // The text written since the panel opened may name another main file.
+  updateMainFile();
   m_buildLog.clear();
   m_logBrowser->clear();
 
@@ -129,6 +150,10 @@ void LatexPreviewPanel::build() {
   m_buildProcess = new QProcess(this);
   m_buildProcess->setWorkingDirectory(m_basePath);
   m_buildProcess->setProcessChannelMode(QProcess::MergedChannels);
+  // TeX breaks its lines at 79 characters otherwise, in the middle of names.
+  auto environment = QProcessEnvironment::systemEnvironment();
+  environment.insert("max_print_line", "10000");
+  m_buildProcess->setProcessEnvironment(environment);
 
   connect(m_buildProcess,
           QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
@@ -202,10 +227,21 @@ void LatexPreviewPanel::onBuildProcessFinished(
 
   QList<LatexLogEntry> entries = LatexTools::parseLatexLog(m_buildLog);
 
-  QList<LspDiagnostic> diagnostics;
+  QMap<QString, QList<LspDiagnostic>> diagnostics;
+  diagnostics[m_filePath] = {};
+  // Files of the TeX installation are nothing the user can fix.
+  const auto sourceOf = [this](const QString &name) {
+    const QString path =
+        QDir::cleanPath(QDir(m_basePath).absoluteFilePath(name));
+    return !name.isEmpty() && path.startsWith(m_basePath + '/') &&
+                   QFileInfo(path).isFile()
+               ? path
+               : m_filePath;
+  };
   bool hasErrors = false;
 
   for (const LatexLogEntry &entry : entries) {
+    const QString file = sourceOf(entry.file);
     LspDiagnostic diag;
     diag.range.start.line = qMax(0, entry.lineNumber - 1);
     diag.range.start.character = 0;
@@ -217,13 +253,15 @@ void LatexPreviewPanel::onBuildProcessFinished(
     if (entry.severity == 1) {
       diag.severity = LspDiagnosticSeverity::Error;
       hasErrors = true;
-      appendLog(QString("Error (line %1): %2")
+      appendLog(QString("Error (%1, line %2): %3")
+                    .arg(QDir(m_basePath).relativeFilePath(file))
                     .arg(entry.lineNumber)
                     .arg(entry.message),
                 "red");
     } else if (entry.severity == 2) {
       diag.severity = LspDiagnosticSeverity::Warning;
-      appendLog(QString("Warning (line %1): %2")
+      appendLog(QString("Warning (%1, line %2): %3")
+                    .arg(QDir(m_basePath).relativeFilePath(file))
                     .arg(entry.lineNumber)
                     .arg(entry.message),
                 "#DAA520");
@@ -231,11 +269,16 @@ void LatexPreviewPanel::onBuildProcessFinished(
       diag.severity = LspDiagnosticSeverity::Information;
     }
 
-    diagnostics.append(diag);
+    diagnostics[file].append(diag);
   }
 
-  // An empty list clears what the previous build reported.
-  emit diagnosticsReady(diagnostics);
+  for (const QString &file : std::as_const(m_reportedFiles))
+    if (!diagnostics.contains(file))
+      emit diagnosticsReady(file, {});
+  m_reportedFiles = diagnostics.keys();
+  for (auto it = diagnostics.cbegin(); it != diagnostics.cend(); ++it)
+    emit diagnosticsReady(it.key(), it.value());
+  m_openPdfAction->setEnabled(QFileInfo::exists(pdfPath()));
 
   if (success && !hasErrors) {
     m_statusLabel->setText("Build Succeeded");

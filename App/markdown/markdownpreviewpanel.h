@@ -65,6 +65,9 @@ private:
   QString m_filePath;
   QLabel *m_wordCountLabel;
   bool m_syncScrollEnabled;
+  double m_sourceRatio = 0;
+  double m_scrollTop = 0;
+  bool m_startAtTop = true; // the next page shows another document
   int m_zoomLevel;
 };
 

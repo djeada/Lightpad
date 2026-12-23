@@ -13,18 +13,9 @@ void MainWindow::showFindReplace(bool onlyFind) {
         findReplacePanel, &FindReplacePanel::navigateToFile, this,
         [this](const QString &filePath, int lineNumber, int columnNumber,
                int matchLength) {
-          if (!filePath.isEmpty()) {
-            openFileAndAddToNewTab(filePath);
-          }
-          TextArea *textArea = getCurrentTextArea();
-          if (textArea) {
-            const QTextBlock block = textArea->document()->findBlockByNumber(
-                qMax(0, lineNumber - 1));
-            if (!block.isValid())
-              return;
-            QTextCursor cursor(textArea->document());
-            cursor.setPosition(block.position() +
-                               qBound(0, columnNumber - 1, block.length() - 1));
+          if (TextArea *textArea =
+                  goToLocation(filePath, lineNumber - 1, columnNumber - 1)) {
+            QTextCursor cursor = textArea->textCursor();
             cursor.setPosition(qMin(cursor.position() + matchLength,
                                     textArea->document()->characterCount() - 1),
                                QTextCursor::KeepAnchor);
@@ -143,6 +134,21 @@ TerminalTabWidget *MainWindow::ensureTerminalWidget() {
       terminalWidget->resetForWorkspace(m_projectRootPath);
     }
 
+    connect(terminalWidget, &TerminalTabWidget::linkClicked, this,
+            [this](const QString &link) {
+              static const QRegularExpression place(
+                  QStringLiteral("^(.+?)(?::(\\d+))?(?::(\\d+))?$"));
+              const auto match = place.match(link);
+              const QString path = match.captured(1);
+              if (!QFileInfo(path).isFile())
+                return;
+              const int line = match.captured(2).toInt();
+              if (line > 0)
+                goToLocation(path, line - 1,
+                             qMax(0, match.captured(3).toInt() - 1));
+              else
+                openFileAndAddToNewTab(path);
+            });
     connect(terminalWidget, &TerminalTabWidget::closeRequested, this, [this]() {
       if (m_terminalDock) {
         m_terminalDock->hide();

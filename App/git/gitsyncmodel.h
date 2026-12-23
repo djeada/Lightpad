@@ -21,6 +21,9 @@ struct GitSyncState {
   bool valid = false;
   QString branch;
   QString upstream;
+  // Where to push: the branch the upstream names, or else one of the same name.
+  QString remote;
+  QString remoteBranch;
   bool hasUpstream = false;
   bool detachedHead = false;
 

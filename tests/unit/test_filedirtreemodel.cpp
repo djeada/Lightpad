@@ -12,10 +12,15 @@
 
 #include "filetree/filedirtreemodel.h"
 
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
+
 class TestFileDirTreeModel : public QObject {
   Q_OBJECT
 
 private slots:
+  void testCopyKeepsLinksInsideTheFolder();
   void init();
 
   void testCreateFileWithNestedPath();
@@ -433,6 +438,32 @@ void TestFileDirTreeModel::testFailedCopyRollsBackPartialDirectory() {
               .entryList(QDir::NoDotAndDotDot | QDir::AllEntries)
               .isEmpty());
   QVERIFY(QFileInfo::exists(source + "/a-first.txt"));
+#endif
+}
+
+void TestFileDirTreeModel::testCopyKeepsLinksInsideTheFolder() {
+#ifndef Q_OS_UNIX
+  QSKIP("Uses POSIX symbolic links");
+#else
+  FileDirTreeModel model;
+  const QString source = makeDir("lib-src");
+  makeFile("lib-src/lib.so.1", "original");
+  makeDir("lib-src/sub");
+  QVERIFY(::symlink("lib.so.1", qPrintable(source + "/lib.so")) == 0);
+  QVERIFY(::symlink("../lib.so.1", qPrintable(source + "/sub/up")) == 0);
+
+  QString created;
+  QVERIFY(model.copyInto(source, makeDir("lib-dest"), &created));
+  QVERIFY(QDir(source).removeRecursively());
+
+  // The copy stands on its own.
+  for (const QString &name :
+       {QStringLiteral("/lib.so"), QStringLiteral("/sub/up")}) {
+    QFile file(created + name);
+    QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(name));
+    QCOMPARE(file.readAll(), QByteArray("original"));
+    QVERIFY(QFileInfo(created + name).isSymLink());
+  }
 #endif
 }
 

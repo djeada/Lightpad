@@ -5,19 +5,27 @@
 #include "core/lightpadpage.h"
 #include "core/lightpadtabwidget.h"
 #include "core/textarea.h"
+#include "latex/latexpreviewpanel.h"
 #include "settings/settingsmanager.h"
 #include "theme/themeengine.h"
 #include "ui/dialogs/shortcuts.h"
 #include "ui/dialogs/themedmessagebox.h"
+#include "ui/dockutils.h"
 #include "ui/mainwindow.h"
+#include "ui/panels/breadcrumbwidget.h"
 #include "ui/panels/problemspanel.h"
 #include "ui/panels/spliteditorcontainer.h"
 
+#include "dap/breakpointmanager.h"
 #include <QAction>
+#include <QApplication>
+#include <QClipboard>
 #include <QDateTime>
 #include <QFile>
 #include <QScopeGuard>
 #include <QTemporaryDir>
+#include <QTextBlock>
+#include <QTreeView>
 #include <QTreeWidget>
 #include <QtTest>
 
@@ -27,6 +35,14 @@ class TestMainWindow : public QObject {
   Q_OBJECT
 
 private slots:
+  void testFirstStartUsesTheDefaults();
+  void testPreviewOpensBesideSourceControl();
+  void testPanelsKeepTheirTabsAndHeight();
+  void testDiscardedEditsDoNotMoveBreakpoints();
+  void testCuttingWithSeveralCaretsCopiesFirst();
+  void testBackPassesPlacesThatAreGone();
+  void testLatexBuildPanelOpens();
+  void testBracketKeysIndentLines();
   void init();
   void cleanup();
 
@@ -64,6 +80,25 @@ private slots:
   void testThemeReachesEveryWindow();
   void testEditedThemeSurvivesARestart();
   void testShortcutsComeFromTheMenus();
+  void testWindowShortcuts();
+  void testJumpsCountLinesNotRows();
+  void testFailedJumpLeavesTheCaretAlone();
+  void testFoldsNeverHideTheCaret();
+  void testBackReturnsToTheExactPlace();
+  void testReopeningAClosedTab();
+  void testExplorerCanBeHidden();
+  void testBreadcrumbFolderIsRevealed();
+  void testToggleBringsACoveredPanelForward();
+  void testProblemsPanelSurvivesARestart();
+  void testSortingLinesKeepsThemWhole();
+  void testCommentingKeepsTheCaretInPlace();
+  void testApostrophesDoNotStopBracketPairing();
+  void testLineSeparatorsSurviveASave();
+  void testEveryCaretMovesAndPastes();
+  void testEnterOnAFoldedLineShowsItsBody();
+  void testAutosaveLeavesTheLineBeingTyped();
+  void testUntitledTabKeepsItsLanguage();
+  void testBreakpointsStayOnTheirCode();
 
 private:
   QString write(const QString &name, const QByteArray &data);
@@ -718,6 +753,557 @@ void TestMainWindow::testShortcutsComeFromTheMenus() {
   QCOMPARE(editor()->toPlainText(), QString("a"));
   QTest::keyClick(search, Qt::Key_Return);
   QTRY_COMPARE(editor()->toPlainText(), QString("ba"));
+}
+
+void TestMainWindow::testWindowShortcuts() {
+  for (const char *name : {"a.txt", "b.txt", "c.txt"})
+    m_window->openFileAndAddToNewTab(write(name, name));
+  auto *tabs = m_window->currentTabWidget();
+  QCOMPARE(tabs->currentIndex(), 2);
+  QTest::keyClick(editor(), Qt::Key_1, Qt::ControlModifier);
+  QCOMPARE(tabs->currentIndex(), 0);
+  // The tab after the last file only holds the button that adds one.
+  QTest::keyClick(editor(), Qt::Key_4, Qt::ControlModifier);
+  QCOMPARE(tabs->currentIndex(), 0);
+  QTest::keyClick(editor(), Qt::Key_Tab, Qt::ControlModifier);
+  QCOMPARE(tabs->currentIndex(), 1);
+  QCOMPARE(editor()->toPlainText(), QString("b.txt"));
+
+  QVERIFY(!m_window->isFullScreen());
+  QTest::keyClick(editor(), Qt::Key_F11);
+  QVERIFY(m_window->isFullScreen());
+  QTest::keyClick(editor(), Qt::Key_F11);
+  QVERIFY(!m_window->isFullScreen());
+
+  const auto keys = [this](const char *action) {
+    return m_window->findChild<QAction *>(action)->shortcut().toString();
+  };
+  QCOMPARE(keys("actionOpen_File"), QString("Ctrl+O"));
+  QCOMPARE(keys("actionQuit"), QString("Ctrl+Q"));
+  QCOMPARE(keys("actionReset_Font_Size"), QString("Ctrl+0"));
+}
+
+void TestMainWindow::testJumpsCountLinesNotRows() {
+  QByteArray text;
+  for (int i = 0; i < 40; ++i)
+    text += QByteArray(600, 'x') + '\n';
+  const QString path = write("wrapped.txt", text);
+  m_window->openFileAndAddToNewTab(path);
+  editor()->setWordWrapEnabled(true);
+  m_window->showProblemsPanel();
+  emit m_window->problemsPanel->problemClicked(path, 20, 3);
+  QCOMPARE(editor()->textCursor().blockNumber(), 20);
+  QCOMPARE(editor()->textCursor().positionInBlock(), 3);
+}
+
+void TestMainWindow::testFailedJumpLeavesTheCaretAlone() {
+  const QString path = write("here.txt", "one\ntwo\nthree\n");
+  m_window->openFileAndAddToNewTab(path);
+  QVERIFY(!m_window->goToLocation(m_dir->filePath("gone.txt"), 2, 0));
+  QCOMPARE(editor()->textCursor().position(), 0);
+}
+
+void TestMainWindow::testFoldsNeverHideTheCaret() {
+  m_window->openFileAndAddToNewTab(
+      write("fold.cpp", "int main() {\n  if (1) {\n    a();\n  }\n}\n"));
+  const auto caretIsVisible = [this]() {
+    return editor()->textCursor().block().isVisible();
+  };
+  QVERIFY(m_window->goToLocation({}, 2, 4));
+  editor()->foldAll();
+  QVERIFY(caretIsVisible());
+  QCOMPARE(editor()->textCursor().blockNumber(), 0);
+
+  // Nested folds open too.
+  QVERIFY(m_window->goToLocation({}, 2, 4));
+  QCOMPARE(editor()->textCursor().blockNumber(), 2);
+  QVERIFY(caretIsVisible());
+
+  editor()->foldAll();
+  QVERIFY(editor()->find("a()"));
+  QVERIFY(caretIsVisible());
+
+  editor()->foldAll();
+  editor()->selectAll();
+  QVERIFY(!editor()->document()->findBlockByNumber(2).isVisible());
+}
+
+void TestMainWindow::testBackReturnsToTheExactPlace() {
+  const QString first = write("first.txt", QByteArray("line\n").repeated(50));
+  const QString second = write("second.txt", QByteArray("line\n").repeated(50));
+  m_window->openFileAndAddToNewTab(first);
+  QVERIFY(m_window->goToLocation({}, 10, 2));
+  QVERIFY(m_window->goToLocation({}, 12, 1)); // near, but still a jump
+  m_window->openFileAndAddToNewTab(second);
+  QVERIFY(m_window->goToLocation({}, 30, 0));
+
+  const auto place = [this]() {
+    return QStringLiteral("%1:%2")
+        .arg(QFileInfo(m_window->activeEditorFilePath()).baseName())
+        .arg(editor()->textCursor().blockNumber());
+  };
+  m_window->navigateBack();
+  QCOMPARE(place(), QString("second:0"));
+  m_window->navigateBack();
+  QCOMPARE(place(), QString("first:12"));
+  m_window->navigateBack();
+  QCOMPARE(place(), QString("first:10"));
+  m_window->navigateForward();
+  m_window->navigateForward();
+  m_window->navigateForward();
+  QCOMPARE(place(), QString("second:30"));
+}
+
+void TestMainWindow::testReopeningAClosedTab() {
+  auto *reopen = m_window->findChild<QAction *>("actionReopen_Closed_Tab");
+  QVERIFY(reopen && !reopen->isEnabled());
+  const QString kept = write("kept.txt", "a\nb\nc\n");
+  const QString removed = write("removed.txt", "x\n");
+  m_window->openFileAndAddToNewTab(kept);
+  QVERIFY(m_window->goToLocation({}, 2, 1));
+  m_window->closeCurrentTab();
+  m_window->openFileAndAddToNewTab(removed);
+  m_window->closeCurrentTab();
+  QVERIFY(QFile::remove(removed));
+
+  QVERIFY(reopen->isEnabled());
+  reopen->trigger();
+  QCOMPARE(m_window->activeEditorFilePath(), kept);
+  QCOMPARE(editor()->textCursor().blockNumber(), 2);
+  QCOMPARE(editor()->textCursor().positionInBlock(), 1);
+  QVERIFY(!reopen->isEnabled());
+}
+
+void TestMainWindow::testExplorerCanBeHidden() {
+  m_window->show();
+  m_window->openFileAndAddToNewTab(write("one.txt", "1"));
+  auto *toggle = m_window->findChild<QAction *>("actionToggle_Explorer");
+  auto *tabs = m_window->currentTabWidget();
+  const auto explorer = [tabs]() {
+    return tabs->getCurrentPage()->getTreeView();
+  };
+  const auto restore =
+      qScopeGuard([this]() { m_window->setExplorerVisible(true); });
+  QVERIFY(toggle->isEnabled() && toggle->isChecked());
+  // The first layout of a new window waits for the event loop.
+  QTRY_VERIFY(explorer()->isVisible());
+  toggle->trigger();
+  QVERIFY(!explorer()->isVisible() && !toggle->isChecked());
+  m_window->openFileAndAddToNewTab(write("two.txt", "2"));
+  QVERIFY(!explorer()->isVisible());
+
+  MainWindow second;
+  QVERIFY(!second.isExplorerVisible());
+  toggle->trigger();
+  QVERIFY(explorer()->isVisible());
+}
+
+void TestMainWindow::testBreadcrumbFolderIsRevealed() {
+  QVERIFY(QDir(m_dir->path()).mkpath("src/deep"));
+  m_window->openFileAndAddToNewTab(write("src/deep/x.txt", "x"));
+  QPushButton *folder = nullptr;
+  for (auto *button : m_window->breadcrumbWidget->findChildren<QPushButton *>())
+    if (!button->isHidden() && button->text() == "src")
+      folder = button;
+  QVERIFY(folder);
+  folder->click();
+  auto *tree = m_window->currentTabWidget()->getCurrentPage()->getTreeView();
+  QCOMPARE(tree->currentIndex().data().toString(), QString("src"));
+
+  // A folder that only starts with the project's name is not part of it.
+  BreadcrumbWidget crumbs;
+  QSignalSpy clicked(&crumbs, &BreadcrumbWidget::pathSegmentClicked);
+  crumbs.setProjectRoot("/work/app");
+  crumbs.setFilePath("/work/app-old/a&b.txt");
+  const auto buttons = crumbs.findChildren<QPushButton *>();
+  QCOMPARE(buttons.size(), 3);
+  QCOMPARE(buttons.last()->text(), QString("a&&b.txt"));
+  buttons.at(1)->click();
+  QCOMPARE(clicked.takeFirst().first().toString(), QString("/work/app-old"));
+}
+
+void TestMainWindow::testToggleBringsACoveredPanelForward() {
+  m_window->show();
+  m_window->showTerminalPanel();
+  m_window->showProblemsPanel();
+  auto *terminal = m_window->m_terminalDock;
+  QTRY_VERIFY(DockUtils::isInFront(m_window->m_problemsDock));
+  QTRY_VERIFY(!DockUtils::isInFront(terminal));
+  QVERIFY(terminal->isVisible());
+
+  auto *toggle = m_window->findChild<QAction *>("actionToggle_Terminal");
+  toggle->trigger();
+  QTRY_VERIFY(DockUtils::isInFront(terminal));
+  toggle->trigger();
+  QVERIFY(!terminal->isVisible());
+  m_window->m_problemsDock->hide();
+}
+
+void TestMainWindow::testProblemsPanelSurvivesARestart() {
+  m_window->showProblemsPanel();
+  QVERIFY(m_window->m_problemsDock->isVisible());
+  m_window->saveSettings();
+  {
+    MainWindow second;
+    QVERIFY(second.m_problemsDock && second.m_problemsDock->isVisible());
+  }
+  m_window->m_problemsDock->hide();
+  m_window->saveSettings();
+}
+
+void TestMainWindow::testSortingLinesKeepsThemWhole() {
+  m_window->openFileAndAddToNewTab(write("sort.txt", "pear\nfig\napple\n"));
+  editor()->sortLinesAscending();
+  QCOMPARE(editor()->toPlainText(), QString("apple\nfig\npear\n"));
+
+  // From the middle of the first line to the middle of the second.
+  QTextCursor cursor = editor()->textCursor();
+  cursor.setPosition(2);
+  cursor.setPosition(7, QTextCursor::KeepAnchor);
+  editor()->setTextCursor(cursor);
+  editor()->sortLinesDescending();
+  QCOMPARE(editor()->toPlainText(), QString("fig\napple\npear\n"));
+}
+
+void TestMainWindow::testCommentingKeepsTheCaretInPlace() {
+  m_window->openFileAndAddToNewTab(write("c.cpp", "  int value = 1;\n"));
+  QTextCursor cursor = editor()->textCursor();
+  cursor.setPosition(6);
+  editor()->setTextCursor(cursor);
+  editor()->toggleLineComment();
+  QCOMPARE(editor()->toPlainText(), QString("  // int value = 1;\n"));
+  QCOMPARE(editor()->textCursor().position(), 9);
+  editor()->toggleLineComment();
+  QCOMPARE(editor()->toPlainText(), QString("  int value = 1;\n"));
+  QCOMPARE(editor()->textCursor().position(), 6);
+}
+
+void TestMainWindow::testApostrophesDoNotStopBracketPairing() {
+  const auto typed = [this](const QString &name, const QString &before) {
+    m_window->openFileAndAddToNewTab(write(name, before.toUtf8()));
+    editor()->moveCursor(QTextCursor::End);
+    QTest::keyClicks(editor(), "(");
+    return editor()->toPlainText().mid(before.size());
+  };
+  QCOMPARE(typed("a.cpp", "int n = 10'000;\nf"), QString("()"));
+  QCOMPARE(typed("b.cpp", "#error don't\nf"), QString("()"));
+  QCOMPARE(typed("c.rs", "fn f<'a>(x: &'a str) {}\nf"), QString("()"));
+  QCOMPARE(typed("d.py", "s = 'open\nf"), QString("()"));
+  // Still inside a string.
+  QCOMPARE(typed("e.cpp", "s = \"text"), QString("("));
+  QCOMPARE(typed("f.py", "s = b'text"), QString("("));
+  QCOMPARE(typed("g.js", "s = `one\ntwo"), QString("("));
+}
+
+void TestMainWindow::testLineSeparatorsSurviveASave() {
+  const QByteArray text = "one\xE2\x80\xA8still one\ntwo\n";
+  const QString path = write("separator.txt", text);
+  m_window->openFileAndAddToNewTab(path);
+  editor()->moveCursor(QTextCursor::End);
+  editor()->insertPlainText("three\n");
+  QVERIFY(m_window->save(path, true));
+  QCOMPARE(read(path), text + "three\n");
+}
+
+void TestMainWindow::testEveryCaretMovesAndPastes() {
+  m_window->openFileAndAddToNewTab(write("multi.txt", "one\ntwo\nsix\n"));
+  editor()->moveCursor(QTextCursor::Start);
+  editor()->addCursorBelow();
+  editor()->addCursorBelow();
+  QTest::keyClick(editor(), Qt::Key_End);
+  QTest::keyClicks(editor(), ";");
+  QCOMPARE(editor()->toPlainText(), QString("one;\ntwo;\nsix;\n"));
+
+  QTest::keyClick(editor(), Qt::Key_Home, Qt::ShiftModifier);
+  QTest::keySequence(editor(), QKeySequence::Cut);
+  QCOMPARE(editor()->toPlainText(), QString("\n\n\n"));
+  QCOMPARE(QApplication::clipboard()->text(), QString("one;\ntwo;\nsix;"));
+  QTest::keySequence(editor(), QKeySequence::Paste);
+  QCOMPARE(editor()->toPlainText(), QString("one;\ntwo;\nsix;\n"));
+
+  // Selections of the other carets stay visible after the delayed refresh.
+  QTest::keyClick(editor(), Qt::Key_Home, Qt::ShiftModifier);
+  QTest::qWait(60);
+  int selected = 0;
+  for (const auto &selection : editor()->extraSelections())
+    selected += selection.cursor.selectedText().size() == 4;
+  QCOMPARE(selected, 2);
+
+  QTest::keyClick(editor(), Qt::Key_PageDown);
+  QCOMPARE(editor()->cursorCount(), 1);
+}
+
+void TestMainWindow::testEnterOnAFoldedLineShowsItsBody() {
+  m_window->openFileAndAddToNewTab(
+      write("split.cpp", "int main() {\n  a();\n  b();\n}\nint x;\n"));
+  editor()->foldAll();
+  QVERIFY(!editor()->document()->findBlockByNumber(1).isVisible());
+  editor()->moveCursor(QTextCursor::EndOfBlock);
+  QTest::keyClick(editor(), Qt::Key_Return);
+  QCoreApplication::processEvents();
+  for (QTextBlock block = editor()->document()->begin(); block.isValid();
+       block = block.next())
+    QVERIFY2(block.isVisible(), qPrintable(block.text()));
+}
+
+void TestMainWindow::testAutosaveLeavesTheLineBeingTyped() {
+  auto &settings = SettingsManager::instance();
+  const QVariant before = settings.getValue("trimTrailingWhitespace", false);
+  settings.setValue("trimTrailingWhitespace", true);
+  const auto restore = qScopeGuard(
+      [&]() { settings.setValue("trimTrailingWhitespace", before); });
+  const QString path = write("typing.txt", "");
+  m_window->openFileAndAddToNewTab(path);
+  editor()->insertPlainText("word ");
+  QVERIFY(m_window->save(path, true));
+  QCOMPARE(editor()->toPlainText(), QString("word "));
+  QVERIFY(m_window->save(path, false));
+  QCOMPARE(read(path), QByteArray("word"));
+}
+
+void TestMainWindow::testUntitledTabKeepsItsLanguage() {
+  m_window->currentTabWidget()->addNewTab();
+  TextArea *untitled = editor();
+  untitled->insertPlainText("x = 1"); // an empty tab would be reused
+  m_window->applyLanguageOverride("python");
+  const QString language = untitled->language();
+  m_window->openFileAndAddToNewTab(write("other.txt", "x"));
+  auto *tabs = m_window->currentTabWidget();
+  for (int i = 0; i < tabs->count() - 1; ++i) {
+    tabs->setCurrentIndex(i);
+    if (editor() == untitled)
+      break;
+  }
+  QCOMPARE(editor(), untitled);
+  QCOMPARE(untitled->language(), language);
+  QVERIFY(language != QLatin1String("plaintext"));
+}
+
+void TestMainWindow::testBreakpointsStayOnTheirCode() {
+  auto &breakpoints = BreakpointManager::instance();
+  const QString path = write("code.cpp", "a\nb\nc\nd\ne\n");
+  m_window->openFileAndAddToNewTab(path);
+  Breakpoint breakpoint;
+  breakpoint.filePath = path;
+  breakpoint.line = 3;
+  breakpoints.addBreakpoint(breakpoint);
+  const auto clear =
+      qScopeGuard([&]() { BreakpointManager::instance().clearAll(); });
+
+  QTextCursor cursor(editor()->document());
+  cursor.insertText("one\ntwo\n");
+  QVERIFY(breakpoints.hasBreakpoint(path, 5));
+  editor()->undo();
+  QVERIFY(breakpoints.hasBreakpoint(path, 3));
+  // Enter at the end of the line leaves it where it is.
+  cursor.setPosition(5);
+  cursor.insertText("\n");
+  QVERIFY(breakpoints.hasBreakpoint(path, 3));
+  editor()->undo();
+  // A newline before its text takes it along.
+  cursor.setPosition(4);
+  cursor.insertText("\n");
+  QVERIFY(breakpoints.hasBreakpoint(path, 4));
+
+  QVERIFY(m_window->save(path, false));
+  const QString renamed = m_dir->filePath("renamed.cpp");
+  QVERIFY(QFile::rename(path, renamed));
+  m_window->retargetOpenPaths(path, renamed);
+  QVERIFY(breakpoints.hasBreakpoint(renamed, 4));
+}
+
+void TestMainWindow::testBracketKeysIndentLines() {
+  m_window->openFileAndAddToNewTab(write("a.cpp", "one\n\ntwo\n"));
+  auto *editor = m_window->getCurrentTextArea();
+  QVERIFY(editor);
+  const auto text = [editor]() { return editor->toPlainText(); };
+  auto cursor = editor->textCursor();
+  cursor.setPosition(2);
+  editor->setTextCursor(cursor);
+  QTest::keyClick(editor, Qt::Key_BracketRight, Qt::ControlModifier);
+  QCOMPARE(text(), QString("    one\n\ntwo\n"));
+  QCOMPARE(editor->textCursor().positionInBlock(), 6);
+  QTest::keyClick(editor, Qt::Key_BracketLeft, Qt::ControlModifier);
+  QCOMPARE(text(), QString("one\n\ntwo\n"));
+  QCOMPARE(editor->textCursor().positionInBlock(), 2);
+  QTest::keyClick(editor, Qt::Key_BracketLeft, Qt::ControlModifier);
+  QCOMPARE(text(), QString("one\n\ntwo\n"));
+
+  editor->selectAll();
+  QTest::keyClick(editor, Qt::Key_BracketRight, Qt::ControlModifier);
+  QVERIFY(text().startsWith("    one\n") && text().contains("\n    two"));
+}
+
+void TestMainWindow::testLatexBuildPanelOpens() {
+  auto *action = m_window->findChild<QAction *>("actionLaTeX_Build");
+  QVERIFY(action);
+  m_window->openFileAndAddToNewTab(write("a.txt", "x"));
+  action->trigger();
+  QVERIFY(!m_window->m_latexPreviewDock);
+
+  const QString main =
+      write("main.tex", "\\documentclass{article}\n\\input{one}\n");
+  m_window->openFileAndAddToNewTab(write("one.tex", "One\n"));
+  action->trigger();
+  QVERIFY(m_window->m_latexPreviewDock);
+  QCOMPARE(m_window->m_latexPreviewPanel->filePath(), main);
+
+  // A build uses what is in the editor.
+  m_window->getCurrentTextArea()->insertPlainText("New ");
+  emit m_window->m_latexPreviewPanel->aboutToBuild(m_dir->path());
+  QFile chapter(m_dir->filePath("one.tex"));
+  QVERIFY(chapter.open(QIODevice::ReadOnly));
+  QCOMPARE(chapter.readAll(), QByteArray("New One\n"));
+  m_window->m_latexPreviewDock->hide();
+}
+
+void TestMainWindow::testBackPassesPlacesThatAreGone() {
+  const QByteArray text = QByteArray("line\n").repeated(200);
+  const QString first = write("first.txt", text);
+  const QString gone = write("gone.txt", text);
+  const QString shorter = write("shorter.txt", text);
+  const QString last = write("last.txt", text);
+  m_window->openFileAndAddToNewTab(first);
+  QVERIFY(m_window->goToLocation({}, 20, 0));
+  m_window->openFileAndAddToNewTab(gone);
+  QVERIFY(m_window->goToLocation({}, 30, 0));
+  m_window->openFileAndAddToNewTab(shorter);
+  QVERIFY(m_window->goToLocation({}, 150, 0));
+  m_window->openFileAndAddToNewTab(last);
+  QVERIFY(m_window->goToLocation({}, 40, 0));
+  m_window->closeTabPage(gone);
+  QVERIFY(QFile::remove(gone));
+  write("shorter.txt", QByteArray("line\n").repeated(60));
+  QVERIFY(m_window->reloadOpenFileFromDisk(shorter));
+
+  int steps = 0;
+  while (m_window->navigationHistory->canGoBack() && ++steps < 20)
+    m_window->navigateBack();
+  QVERIFY2(steps < 20, "Back never arrives");
+  QCOMPARE(m_window->activeEditorFilePath(), first);
+}
+
+void TestMainWindow::testCuttingWithSeveralCaretsCopiesFirst() {
+  editor()->setPlainText("\nabc\nxyz");
+  QApplication::clipboard()->setText("old");
+  QTest::keyClick(editor(), Qt::Key_Down,
+                  Qt::ControlModifier | Qt::AltModifier);
+  QTest::keyClick(editor(), Qt::Key_End, Qt::ShiftModifier);
+  QTest::keyClick(editor(), Qt::Key_C, Qt::ControlModifier);
+  QCOMPARE(QApplication::clipboard()->text(), QString("abc"));
+  QApplication::clipboard()->setText("old");
+  QTest::keyClick(editor(), Qt::Key_X, Qt::ControlModifier);
+  QCOMPARE(editor()->toPlainText(), QString("\n\nxyz"));
+  QCOMPARE(QApplication::clipboard()->text(), QString("abc"));
+  // Nothing is selected any more.
+  QTest::keyClick(editor(), Qt::Key_C, Qt::ControlModifier);
+  QCOMPARE(QApplication::clipboard()->text(), QString("abc"));
+}
+
+void TestMainWindow::testDiscardedEditsDoNotMoveBreakpoints() {
+  BreakpointManager &manager = BreakpointManager::instance();
+  const QString path = write("bp.cpp", QByteArray("int a;\n").repeated(20));
+  const auto line = [&]() {
+    const auto all = manager.breakpointsForFile(path);
+    return all.size() == 1 ? all.first().line : -1;
+  };
+  Breakpoint breakpoint;
+  breakpoint.filePath = path;
+  breakpoint.line = 10;
+  manager.addBreakpoint(breakpoint);
+
+  m_window->openFileAndAddToNewTab(path);
+  editor()->insertPlainText("\n\n\n");
+  QCOMPARE(line(), 13);
+  auto *tabs = m_window->currentTabWidget();
+  answerNextPrompt(ThemedMessageBox::No);
+  QVERIFY(tabs->requestCloseTab(tabs->currentIndex()));
+  QCOMPARE(line(), 10);
+
+  m_window->openFileAndAddToNewTab(path);
+  editor()->insertPlainText("\n\n");
+  QVERIFY(m_window->save(path));
+  QCOMPARE(line(), 12);
+  editor()->insertPlainText("\n");
+  QCOMPARE(line(), 13);
+  QVERIFY(m_window->reloadOpenFileFromDisk(path, editor()));
+  QCOMPARE(line(), 12);
+  manager.clearFile(path);
+}
+
+void TestMainWindow::testPanelsKeepTheirTabsAndHeight() {
+  // The first window saves a layout without the terminal and the problems.
+  SettingsManager::instance().setValue("mainWindowDockState", "");
+  for (const char *key : {"showTerminalDock", "showProblemsDock",
+                          "showTestDock", "showDebugDock", "showDatabaseDock"})
+    SettingsManager::instance().setValue(key, false);
+  SettingsManager::instance().saveSettings();
+  QScopedPointer<MainWindow> window(new MainWindow);
+  window->saveSettings();
+  window.reset(new MainWindow);
+  // Until then, the window puts back the layout it was closed with.
+  QTRY_VERIFY(window->m_panelSizes.isEmpty());
+  window->showTerminalPanel();
+  window->showProblemsPanel();
+  QVERIFY(window->tabifiedDockWidgets(window->m_terminalDock)
+              .contains(window->m_problemsDock));
+  window->m_terminalDock->raise();
+  QTRY_VERIFY(DockUtils::isInFront(window->m_terminalDock));
+  const int before = window->m_terminalDock->height();
+  window->resizeDocks({window->m_terminalDock}, {before + 100}, Qt::Vertical);
+  QTRY_VERIFY(window->m_terminalDock->height() > before + 30);
+  const int height = window->m_terminalDock->height();
+  window->saveSettings();
+
+  window.reset(new MainWindow);
+  QTRY_VERIFY(DockUtils::isInFront(window->m_terminalDock));
+  QVERIFY(window->tabifiedDockWidgets(window->m_terminalDock)
+              .contains(window->m_problemsDock));
+  QTRY_VERIFY(window->m_panelSizes.isEmpty());
+  QCOMPARE(window->m_terminalDock->height(), height);
+  window->m_terminalDock->hide();
+  window->m_problemsDock->hide();
+  window->saveSettings();
+}
+
+void TestMainWindow::testPreviewOpensBesideSourceControl() {
+  QScopedPointer<MainWindow> window(new MainWindow);
+  window->ensureSourceControlPanel();
+  window->revealRightDock(window->sourceControlDock, 340);
+  window->openFileAndAddToNewTab(write("README.md", "# Title\n"));
+  window->on_actionPreview_Markdown_triggered();
+  QDockWidget *preview = window->m_markdownPreviewDock;
+  QVERIFY(preview);
+  QVERIFY(
+      window->tabifiedDockWidgets(window->sourceControlDock).contains(preview));
+  QTRY_VERIFY(DockUtils::isInFront(preview));
+  QVERIFY2(preview->height() > window->height() / 2,
+           qPrintable(QString::number(preview->height())));
+  preview->hide();
+  window->saveSettings();
+}
+
+void TestMainWindow::testFirstStartUsesTheDefaults() {
+  SettingsManager &manager = SettingsManager::instance();
+  const QString editorSettings = m_window->textAreaSettingsPath();
+  const QString theme = ThemeEngine::instance().activeThemeSource().name;
+  const auto restore = qScopeGuard([&]() {
+    ThemeEngine::instance().setActiveTheme(theme);
+    manager.resetToDefaults();
+    manager.saveSettings();
+  });
+  // Away from any settings.json that would be taken over.
+  QVERIFY(QDir::setCurrent(m_dir->path()));
+  ThemeEngine::instance().setActiveTheme(QStringLiteral("Hacker Dark"));
+  QFile::remove(editorSettings);
+  QFile::remove(manager.getSettingsFilePath());
+
+  MainWindow window;
+  QVERIFY(window.sourceControlDock);
+  QTRY_VERIFY(window.sourceControlDock->isVisible());
+  QCOMPARE(window.settings.tabWidth, defaultTabWidth);
+  QCOMPARE(ThemeEngine::instance().activeThemeSource().name,
+           QString("Hacker Dark"));
 }
 
 QTEST_MAIN(TestMainWindow)

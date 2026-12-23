@@ -43,6 +43,7 @@ TimeTravelDialog::TimeTravelDialog(GitIntegration *git,
   setWindowTitle(tr("Time travel"));
   setGitDescription(
       tr("Choose how to inspect or continue from an earlier commit."));
+  showGitErrors(git);
   setMinimumSize(720, 520);
   resize(820, 580);
 

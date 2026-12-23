@@ -1,29 +1,15 @@
 #include "deferredrestyle.h"
 #include "mainwindow_internal.h"
 
-void MainWindow::showProblemsPanel() {
-  if (m_vimCommandPanelActive) {
-    ensureStatusLabels();
-    return;
-  }
+void MainWindow::ensureProblemsPanel() {
   if (!problemsPanel) {
     problemsPanel = new ProblemsPanel(this);
     problemsPanel->applyTheme(getTheme());
 
     connect(problemsPanel, &ProblemsPanel::problemClicked, this,
             [this](const QString &filePath, int line, int column) {
-              openFileAndAddToNewTab(filePath);
-              TextArea *textArea = getCurrentTextArea();
-              if (textArea) {
-                QTextCursor cursor = textArea->textCursor();
-                cursor.movePosition(QTextCursor::Start);
-                cursor.movePosition(QTextCursor::Down, QTextCursor::MoveAnchor,
-                                    line);
-                cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor,
-                                    column);
-                textArea->setTextCursor(cursor);
+              if (TextArea *textArea = goToLocation(filePath, line, column))
                 textArea->setFocus();
-              }
             });
 
     connect(problemsPanel, &ProblemsPanel::countsChanged, this,
@@ -72,16 +58,17 @@ void MainWindow::showProblemsPanel() {
               syncViewToggleActionStates();
             });
   }
+}
 
-  if (!m_vimCommandPanelActive && m_problemsDock) {
-    bool visible = m_problemsDock->isVisible();
-    if (!visible) {
-      m_problemsDock->show();
-      m_problemsDock->raise();
-    } else {
-      m_problemsDock->hide();
-    }
+void MainWindow::showProblemsPanel() {
+  if (m_vimCommandPanelActive) {
+    ensureStatusLabels();
+    return;
   }
+  ensureProblemsPanel();
+  m_problemsDock->show();
+  m_problemsDock->raise();
+  syncViewToggleActionStates();
 }
 
 void MainWindow::ensureStatusLabels() {
@@ -247,6 +234,24 @@ void MainWindow::ensureConflictCenterPanel() {
 
   connect(conflictCenterDock, &QDockWidget::visibilityChanged, this,
           [this](bool) { syncViewToggleActionStates(); });
+}
+
+void MainWindow::addPreviewDock(QDockWidget *dock) {
+  addDockWidget(Qt::RightDockWidgetArea, dock);
+  // Below a tall panel, only a strip would be left for the preview.
+  const QList<QDockWidget *> others = {
+      sourceControlDock, aiDock, conflictCenterDock, m_markdownPreviewDock,
+      m_latexPreviewDock};
+  for (QDockWidget *other : others) {
+    if (other && other != dock && !other->isHidden() && !other->isFloating() &&
+        dockWidgetArea(other) == Qt::RightDockWidgetArea) {
+      tabifyDockWidget(other, dock);
+      break;
+    }
+  }
+  polishDockTabBars();
+  trackDockLayoutChanges(dock);
+  revealRightDock(dock, 520);
 }
 
 void MainWindow::revealRightDock(QDockWidget *dock, int preferredWidth) {
@@ -522,17 +527,8 @@ void MainWindow::ensureDebugPanel() {
               }
             }
 
-            if (!targetPath.isEmpty()) {
-              openFileAndAddToNewTab(targetPath);
-            }
-            TextArea *textArea = getCurrentTextArea();
-            if (textArea) {
-              int targetLine = line > 0 ? line - 1 : 0;
-              int targetColumn = column > 0 ? column - 1 : 0;
-              const QTextCursor cursor = cursorAtLineColumn(
-                  textArea->document(), targetLine, targetColumn);
-              textArea->setTextCursor(cursor);
-              textArea->centerCursor();
+            if (TextArea *textArea = goToLocation(targetPath, qMax(0, line - 1),
+                                                  qMax(0, column - 1))) {
               if (terminalFocus) {
                 terminalFocus->setFocus(Qt::OtherFocusReason);
               } else {
@@ -678,13 +674,10 @@ void MainWindow::ensureTestPanel() {
                 targetPath =
                     QDir(m_projectRootPath).absoluteFilePath(targetPath);
               }
-              openFileAndAddToNewTab(targetPath);
-              TextArea *textArea = getCurrentTextArea();
-              if (textArea && line > 0) {
-                const QTextCursor cursor =
-                    cursorAtLineColumn(textArea->document(), line - 1, column);
-                textArea->setTextCursor(cursor);
-                textArea->centerCursor();
+              if (line <= 0) {
+                openFileAndAddToNewTab(targetPath);
+              } else if (TextArea *textArea =
+                             goToLocation(targetPath, line - 1, column)) {
                 textArea->setFocus();
               }
             }
@@ -807,16 +800,20 @@ void MainWindow::polishDockTabBars() {
 void MainWindow::on_actionToggle_Test_Panel_triggered() {
   ensureTestPanel();
 
-  if (!testDock->isVisible()) {
-    revealTestDock();
-  } else {
+  if (DockUtils::isInFront(testDock)) {
     testDock->hide();
+  } else {
+    revealTestDock();
   }
 }
 
 void MainWindow::on_actionToggle_Problems_triggered() {
-  showProblemsPanel();
-  syncViewToggleActionStates();
+  if (DockUtils::isInFront(m_problemsDock)) {
+    m_problemsDock->hide();
+    syncViewToggleActionStates();
+  } else {
+    showProblemsPanel();
+  }
 }
 
 void MainWindow::on_actionPreview_Markdown_triggered() {
@@ -850,6 +847,16 @@ void MainWindow::on_actionPreview_Markdown_triggered() {
           if (m_markdownPreviewPanel)
             m_markdownPreviewPanel->setMarkdown(textArea->toPlainText());
         });
+    disconnect(m_markdownPreviewScrollConnection);
+    const auto follow = [bar = textArea->verticalScrollBar(), this]() {
+      if (m_markdownPreviewPanel)
+        m_markdownPreviewPanel->setSourceScrollRatio(
+            bar->maximum() > 0 ? double(bar->value()) / bar->maximum() : 0);
+    };
+    m_markdownPreviewScrollConnection =
+        connect(textArea->verticalScrollBar(), &QScrollBar::valueChanged,
+                m_markdownPreviewPanel, follow);
+    follow();
   };
 
   if (m_markdownPreviewDock) {
@@ -871,8 +878,7 @@ void MainWindow::on_actionPreview_Markdown_triggered() {
   m_markdownPreviewDock->setWidget(m_markdownPreviewPanel);
   DockUtils::configureToolPanelDock(m_markdownPreviewDock);
   m_markdownPreviewDock->setMinimumWidth(350);
-  addDockWidget(Qt::RightDockWidgetArea, m_markdownPreviewDock);
-  trackDockLayoutChanges(m_markdownPreviewDock);
+  addPreviewDock(m_markdownPreviewDock);
 
   QTimer::singleShot(100, m_markdownPreviewPanel,
                      &MarkdownPreviewPanel::updatePreview);
@@ -883,13 +889,6 @@ void MainWindow::on_actionPreview_Markdown_triggered() {
           [this](const QString &path) {
             if (QFileInfo::exists(path)) {
               openFileAndAddToNewTab(path);
-            }
-          });
-
-  connect(m_markdownPreviewDock, &QDockWidget::visibilityChanged, this,
-          [this](bool visible) {
-            if (!visible && m_markdownPreviewDock) {
-              m_markdownPreviewDock->hide();
             }
           });
 
@@ -934,16 +933,32 @@ void MainWindow::previewLatexDocument() {
   m_latexPreviewDock->setWidget(m_latexPreviewPanel);
   DockUtils::configureToolPanelDock(m_latexPreviewDock);
   m_latexPreviewDock->setMinimumWidth(350);
-  addDockWidget(Qt::RightDockWidgetArea, m_latexPreviewDock);
-  trackDockLayoutChanges(m_latexPreviewDock);
+  addPreviewDock(m_latexPreviewDock);
 
   connect(m_latexPreviewPanel, &LatexPreviewPanel::diagnosticsReady, this,
-          [this](const QList<LspDiagnostic> &diags) {
-            if (m_diagnosticsManager && m_latexPreviewPanel) {
-              QString uri = DiagnosticUtils::filePathToUri(
-                  m_latexPreviewPanel->filePath());
-              m_diagnosticsManager->upsertDiagnostics(uri, diags, "latex");
+          [this](const QString &path, const QList<LspDiagnostic> &diags) {
+            if (m_diagnosticsManager)
+              m_diagnosticsManager->upsertDiagnostics(
+                  DiagnosticUtils::filePathToUri(path), diags, "latex");
+          });
+  connect(m_latexPreviewPanel, &LatexPreviewPanel::openPdfRequested, this,
+          [this](const QString &path) { openFileAndAddToNewTab(path); });
+  connect(m_latexPreviewPanel, &LatexPreviewPanel::aboutToBuild, this,
+          [this](const QString &folder) {
+            QStringList paths;
+            for (auto *tabs : allTabWidgets()) {
+              for (int i = 0; i < tabs->count(); ++i) {
+                auto *page = tabs->getPage(i);
+                const QString path = page ? page->getFilePath() : QString();
+                if (path.startsWith(folder + '/') && page->getTextArea() &&
+                    page->getTextArea()->changesUnsaved() &&
+                    LatexPreviewPanel::isLatexFile(QFileInfo(path).suffix()))
+                  paths << path;
+              }
             }
+            paths.removeDuplicates();
+            for (const QString &path : std::as_const(paths))
+              save(path);
           });
   LOG_INFO(QString("Opened LaTeX build panel for: %1").arg(filePath));
 }

@@ -2486,11 +2486,6 @@ void GitWorkbenchDialog::onApplyRebase() {
     planEntry.action = entry.action == "drop-keep"
                            ? GitRebaseAction::Fixup
                            : gitRebaseActionFromKeyword(entry.action);
-    if (planEntry.action != GitRebaseAction::Squash &&
-        planEntry.action != GitRebaseAction::Fixup &&
-        planEntry.action != GitRebaseAction::Drop) {
-      planEntry.newMessage = m_git->getCommitMessage(entry.hash);
-    }
     planEntries.append(planEntry);
   }
 
@@ -2538,6 +2533,10 @@ void GitWorkbenchDialog::onApplyRebase() {
          "All descendant commits will receive new hashes.")
           .arg(tr("%1 commit(s)").arg(limit), m_currentBranch,
                consequences.join("\n• "));
+
+  if (!GitUi::askRebaseMessages(this, *m_git, planEntries))
+    return;
+  plan.setEntries(planEntries);
 
   if (!confirmOperation(tr("Apply Rewrite"), description, risk,
                         m_backupCheckbox->isChecked()))

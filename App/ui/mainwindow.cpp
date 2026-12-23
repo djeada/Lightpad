@@ -5,6 +5,7 @@
 #include "mainwindow_internal.h"
 #include "panels/databasepanel.h"
 #include <QCryptographicHash>
+#include <QDataStream>
 
 namespace {
 QString normalizeEditorTextForSave(const QString &filePath,
@@ -87,6 +88,11 @@ MainWindow::MainWindow(QWidget *parent)
           [this]() { saveModifiedFiles(SaveScope::AllEditors); });
   ui->actionFind_in_project->setShortcut(QKeySequence("Ctrl+Alt+F"));
   ui->actionReplace_in_project->setShortcut(QKeySequence("Ctrl+Shift+H"));
+  ui->actionOpen_File->setShortcut(QKeySequence::Open);
+  ui->actionQuit->setShortcut(QKeySequence("Ctrl+Q"));
+  ui->actionReset_Font_Size->setShortcut(QKeySequence("Ctrl+0"));
+  connect(ui->actionLaTeX_Build, &QAction::triggered, this,
+          &MainWindow::previewLatexDocument);
   if (ui->actionEdit_Test_Configurations) {
     connect(ui->actionEdit_Test_Configurations, &QAction::triggered, this,
             &MainWindow::openTestConfigurationDialog);
@@ -110,7 +116,8 @@ MainWindow::MainWindow(QWidget *parent)
           &RunTemplateManager::assignmentChanged, this,
           [this](const QString &) { updatePythonEnvironmentLabel(); });
 
-  showMaximized();
+  // Shown when the panels are in place, see restoreSessionUiState().
+  setWindowState(windowState() | Qt::WindowMaximized);
 
   auto layout = qobject_cast<QVBoxLayout *>(ui->centralwidget->layout());
   if (layout) {
@@ -160,6 +167,7 @@ MainWindow::MainWindow(QWidget *parent)
   setupCompletionSystem();
 
   setupTabWidget();
+  setupNavigationMenus();
   setupDatabaseMenu();
   setupAiMenu();
   setupBackendMenu();
@@ -262,6 +270,11 @@ MainWindow::MainWindow(QWidget *parent)
   connect(&BreakpointManager::instance(),
           &BreakpointManager::allBreakpointsCleared, this,
           [saveBreakpoints]() { saveBreakpoints(); });
+  m_breakpointSaveTimer.setSingleShot(true);
+  m_breakpointSaveTimer.setInterval(500);
+  connect(&m_breakpointSaveTimer, &QTimer::timeout, this, saveBreakpoints);
+  connect(&BreakpointManager::instance(), &BreakpointManager::breakpointsMoved,
+          &m_breakpointSaveTimer, [this]() { m_breakpointSaveTimer.start(); });
   connect(&BreakpointManager::instance(),
           &BreakpointManager::dataBreakpointsChanged, this,
           [saveBreakpoints]() { saveBreakpoints(); });
@@ -287,8 +300,9 @@ MainWindow::MainWindow(QWidget *parent)
   connect(&ThemeEngine::instance(), &ThemeEngine::themeChanged, this,
           &MainWindow::applyActiveTheme);
   setupWorkspaceChrome();
+  // A restored tab replaces this title.
+  setWindowTitle("Lightpad");
   loadSettings();
-  setWindowTitle("LightPad");
   setupDocumentRecovery();
 }
 
@@ -569,6 +583,21 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     }
   }
 
+  // Whatever is still unsaved now is given up.
+  for (LightpadTabWidget *tabWidget : allTabWidgets()) {
+    for (int i = 0; tabWidget && i < tabWidget->count(); ++i) {
+      LightpadPage *page = tabWidget->getPage(i);
+      if (page && page->getTextArea() && page->getTextArea()->changesUnsaved())
+        BreakpointManager::instance().restoreMovedLines(
+            tabWidget->getFilePath(i));
+    }
+  }
+  if (m_breakpointSaveTimer.isActive()) {
+    m_breakpointSaveTimer.stop();
+    if (!BreakpointManager::instance().lightpadBreakpointsPath().isEmpty())
+      BreakpointManager::instance().saveToLightpadDir();
+  }
+
   LOG_INFO("closeEvent: saving settings before close");
   saveSettings();
 
@@ -609,11 +638,15 @@ void MainWindow::loadSettings() {
     LOG_INFO(QString("Migrated editor settings to global path: %1")
                  .arg(editorSettingsPath));
   } else {
-    setTabWidth(defaultTabWidth);
+    // Without saving: no panel is open yet, and that would become the choice.
+    settings.tabWidth = defaultTabWidth;
+    updateAllTextAreas(&TextArea::setTabWidth, defaultTabWidth);
   }
 
   SettingsManager &globalSettings = SettingsManager::instance();
   globalSettings.loadSettings();
+  const bool firstStart =
+      !QFileInfo::exists(globalSettings.getSettingsFilePath());
   AiService::instance().loadSettings();
   m_restoringSession = true;
   setInlineBlameEnabled(
@@ -663,6 +696,8 @@ void MainWindow::loadSettings() {
     setTheme(ThemeEngine::instance().themeByName(savedThemeName));
   } else if (hasSavedThemeDefinition) {
     setTheme(savedThemeDefinition);
+  } else if (firstStart) {
+    setTheme(ThemeEngine::instance().activeThemeSource());
   } else {
     setTheme(settings.theme);
   }
@@ -670,6 +705,7 @@ void MainWindow::loadSettings() {
     ui->actionToggle_Vim_Mode->setChecked(settings.vimModeEnabled);
   }
 
+  m_explorerVisible = globalSettings.getValue("showExplorer", true).toBool();
   QString lastProject =
       globalSettings.getValue("lastProjectPath", "").toString();
   if (!lastProject.isEmpty() && QDir(lastProject).exists()) {
@@ -784,6 +820,15 @@ void MainWindow::saveSettings() {
                           fileQuickOpen && fileQuickOpen->isVisible());
   globalSettings.setValue("showRecentFilesDialog",
                           recentFilesDialog && recentFilesDialog->isVisible());
+  // Not while the window is still growing to its full size.
+  if (m_panelSizes.isEmpty()) {
+    QJsonObject sizes = settingsObject(globalSettings, "panelSizes");
+    const auto panels = frontPanels();
+    for (auto it = panels.begin(); it != panels.end(); ++it)
+      sizes[it.key()->objectName()] =
+          DockUtils::areaSize(this, it.key(), it.value());
+    globalSettings.setValue("panelSizes", sizes);
+  }
   globalSettings.setValue(
       "mainWindowDockState",
       QString::fromLatin1(QMainWindow::saveState().toBase64()));
@@ -845,6 +890,35 @@ void MainWindow::saveSettings() {
   globalSettings.saveSettings();
 }
 
+QHash<QDockWidget *, Qt::Orientation> MainWindow::frontPanels() const {
+  QHash<QDockWidget *, Qt::Orientation> panels;
+  for (auto *dock : findChildren<QDockWidget *>()) {
+    if (!dock->isFloating() && DockUtils::isInFront(dock)) {
+      const auto area = dockWidgetArea(dock);
+      panels.insert(dock, area == Qt::BottomDockWidgetArea ||
+                                  area == Qt::TopDockWidgetArea
+                              ? Qt::Vertical
+                              : Qt::Horizontal);
+    }
+  }
+  return panels;
+}
+
+void MainWindow::resizeEvent(QResizeEvent *event) {
+  QMainWindow::resizeEvent(event);
+  if (!m_panelSizes.isEmpty())
+    QTimer::singleShot(0, this, &MainWindow::restorePanelSizes);
+}
+
+void MainWindow::restorePanelSizes() {
+  const auto panels = frontPanels();
+  for (auto it = panels.begin(); it != panels.end(); ++it) {
+    const int size = m_panelSizes.value(it.key()->objectName()).toInt();
+    if (size > 0)
+      resizeDocks({it.key()}, {size}, it.value());
+  }
+}
+
 void MainWindow::restoreSessionUiState() {
   SettingsManager &globalSettings = SettingsManager::instance();
   const QString currentFilePath =
@@ -861,60 +935,32 @@ void MainWindow::restoreSessionUiState() {
       globalSettings.getValue("showTestDock", false).toBool();
   const bool showDatabaseDock =
       globalSettings.getValue("showDatabaseDock", false).toBool();
-  const QString dockStateBase64 =
-      globalSettings.getValue("mainWindowDockState", "").toString();
+  const bool showAiDock = globalSettings.getValue("showAiDock", false).toBool();
+  const QByteArray dockState = QByteArray::fromBase64(
+      globalSettings.getValue("mainWindowDockState", "").toString().toLatin1());
 
-  if (!dockStateBase64.isEmpty()) {
+  // Qt places a panel the saved layout does not know next to the others, not
+  // among their tabs. Such a panel is created when it is first opened.
+  const auto known = [&dockState](const char *dock) {
+    QByteArray name;
+    QDataStream stream(&name, QIODevice::WriteOnly);
+    stream << QString::fromLatin1(dock);
+    return dockState.contains(name);
+  };
+  if (known("terminalDock"))
     ensureTerminalWidget();
-    if (!m_problemsDock) {
-      showProblemsPanel();
-      if (m_problemsDock) {
-        m_problemsDock->hide();
-      }
-    }
+  if (known("problemsDock"))
+    ensureProblemsPanel();
+  if (known("sourceControlDock"))
     ensureSourceControlPanel();
+  if (known("debugDock"))
     ensureDebugPanel();
+  if (known("testDock"))
     ensureTestPanel();
+  if (known("databaseDock"))
     ensureDatabasePanel();
+  if (known("aiDock"))
     ensureAiPanel();
-  }
-
-  if (showSourceControlDock) {
-    ensureSourceControlPanel();
-    revealRightDock(sourceControlDock, 340);
-  }
-
-  if (showDebugDock) {
-    ensureDebugPanel();
-    if (debugDock) {
-      debugDock->show();
-    }
-  }
-
-  if (showTerminalDock) {
-    showTerminalPanel();
-  }
-
-  if (showProblemsDock) {
-    showProblemsPanel();
-  }
-
-  if (showTestDock) {
-    ensureTestPanel();
-    if (testDock) {
-      testDock->show();
-      testDock->raise();
-    }
-  }
-
-  if (showDatabaseDock) {
-    showDatabasePanel();
-  }
-
-  if (globalSettings.getValue("showAiDock", false).toBool()) {
-    ensureAiPanel();
-    revealRightDock(aiDock, 420);
-  }
 
   const QString markdownPreviewFilePath =
       globalSettings.getValue("markdownPreviewFilePath", "").toString();
@@ -934,39 +980,50 @@ void MainWindow::restoreSessionUiState() {
     previewLatexDocument();
   }
 
-  if (!dockStateBase64.isEmpty()) {
-    const bool restored = QMainWindow::restoreState(
-        QByteArray::fromBase64(dockStateBase64.toLatin1()));
-    if (restored && testDock)
-      testDock->setProperty("initialLayoutPending", false);
-    polishDockTabBars();
-  }
+  // The window is hidden, and gets its full size a little later. Until then,
+  // Qt squeezes the layout to fit, so set the sizes again after each step.
+  const bool restored =
+      !dockState.isEmpty() && QMainWindow::restoreState(dockState);
   setCorner(Qt::BottomLeftCorner, Qt::BottomDockWidgetArea);
   setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
+  if (restored && testDock)
+    testDock->setProperty("initialLayoutPending", false);
+  polishDockTabBars();
+  if (restored) {
+    m_panelSizes = settingsObject(globalSettings, "panelSizes");
+    // Qt puts the layout back for up to 150 ms after the last resize.
+    QTimer::singleShot(300, this, &MainWindow::restorePanelSizes);
+    QTimer::singleShot(1000, this, [this]() { m_panelSizes = {}; });
+  }
+  show();
 
-  if (showTerminalDock) {
-    ensureTerminalWidget();
-    if (m_terminalDock) {
-      m_terminalDock->show();
-      m_terminalDock->raise();
-    }
+  // The layout also says which panels are visible, and which tab is in front.
+  const auto open = [&](const char *dock, bool wanted) {
+    return wanted && !(restored && known(dock));
+  };
+  if (open("sourceControlDock", showSourceControlDock)) {
+    ensureSourceControlPanel();
+    revealRightDock(sourceControlDock, 340);
   }
-  if (showProblemsDock) {
+  if (open("aiDock", showAiDock)) {
+    ensureAiPanel();
+    revealRightDock(aiDock, 420);
+  }
+  if (open("databaseDock", showDatabaseDock))
+    showDatabasePanel();
+  if (open("terminalDock", showTerminalDock))
+    showTerminalPanel();
+  if (open("problemsDock", showProblemsDock))
     showProblemsPanel();
-  }
-  if (showDebugDock) {
+  if (open("debugDock", showDebugDock)) {
     ensureDebugPanel();
-    if (debugDock) {
-      debugDock->show();
-      debugDock->raise();
-    }
+    debugDock->show();
+    debugDock->raise();
   }
-  if (showTestDock) {
+  if (open("testDock", showTestDock)) {
     ensureTestPanel();
-    if (testDock) {
-      testDock->show();
-      testDock->raise();
-    }
+    testDock->show();
+    testDock->raise();
   }
   if (ui->actionToggle_Merge_Conflicts) {
     ui->actionToggle_Merge_Conflicts->setChecked(
@@ -1044,6 +1101,9 @@ bool MainWindow::isCurrentMinimapVisible() const {
 }
 
 void MainWindow::syncViewToggleActionStates() {
+  ui->actionToggle_Explorer->setEnabled(!m_projectRootPath.isEmpty());
+  ui->actionToggle_Explorer->setChecked(m_explorerVisible &&
+                                        !m_projectRootPath.isEmpty());
   if (ui->actionToggle_Source_Control) {
     ui->actionToggle_Source_Control->setChecked(sourceControlDock &&
                                                 sourceControlDock->isVisible());
@@ -1715,7 +1775,7 @@ void MainWindow::updateAllTextAreas(void (TextArea::*f)(const Theme &),
 bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
   if (watched == problemsStatusLabel &&
       event->type() == QEvent::MouseButtonPress) {
-    showProblemsPanel();
+    on_actionToggle_Problems_triggered();
     return true;
   }
 
@@ -1837,6 +1897,23 @@ void MainWindow::keyPressEvent(QKeyEvent *keyEvent) {
     goToDefinitionAtCursor();
   }
 
+  else if (keyEvent->key() == Qt::Key_F11 &&
+           keyEvent->modifiers() == Qt::NoModifier) {
+    // Not a shortcut of the action: while debugging, F11 steps into a call. It
+    // also comes here when the program is still on its way to the next line.
+    if (!DebugSessionManager::instance().hasActiveSessions())
+      on_actionToggle_Full_Screen_triggered();
+  }
+
+  else if (keyEvent->modifiers() == Qt::ControlModifier &&
+           keyEvent->key() >= Qt::Key_1 && keyEvent->key() <= Qt::Key_9) {
+    // The last tab is the button that adds one.
+    LightpadTabWidget *tabs = currentTabWidget();
+    const int index = keyEvent->key() - Qt::Key_1;
+    if (index < tabs->count() - 1)
+      tabs->setCurrentIndex(index);
+  }
+
   else if (keyEvent->modifiers() == Qt::AltModifier &&
            keyEvent->key() == Qt::Key_Left) {
     navigateBack();
@@ -1860,6 +1937,8 @@ void MainWindow::openFileAndAddToNewTab(QString filePath, bool reuseAnyGroup) {
     return;
   // Selecting a project root may change the process working directory.
   filePath = fileInfo.absoluteFilePath();
+  if (!m_restoringSession && !m_followingHistory)
+    recordNavigationLocation();
 
   QFile sqliteFile(filePath);
   if (sqliteFile.open(QIODevice::ReadOnly)) {
@@ -2098,15 +2177,9 @@ void MainWindow::retargetOpenPaths(const QString &oldPath,
   }
   if (navigationHistory)
     navigationHistory->retargetPaths(oldPath, newPath);
-  if (recentFilesManager) {
-    for (const QString &recent : recentFilesManager->recentFiles()) {
-      const QString updated = retarget(recent);
-      if (updated != recent) {
-        recentFilesManager->removeFile(recent);
-        recentFilesManager->addFile(updated);
-      }
-    }
-  }
+  if (recentFilesManager)
+    recentFilesManager->retargetPaths(oldPath, newPath);
+  BreakpointManager::instance().retargetPaths(oldPath, newPath);
 
   for (LightpadTabWidget *tabWidget : allTabWidgets()) {
     for (int i = 0; i < tabWidget->count(); ++i) {
@@ -2358,17 +2431,27 @@ void MainWindow::on_actionNew_File_triggered() {
 }
 
 void MainWindow::on_actionOpen_File_triggered() {
-  auto filePath =
-      QFileDialog::getOpenFileName(this, tr("Open Document"), QDir::homePath());
-
-  openFileAndAddToNewTab(filePath);
+  QString folder = m_projectRootPath;
+  if (const QString current = activeEditorFilePath(); !current.isEmpty())
+    folder = QFileInfo(current).absolutePath();
+  if (folder.isEmpty())
+    folder = QDir::homePath();
+  const QStringList filePaths =
+      QFileDialog::getOpenFileNames(this, tr("Open Files"), folder);
+  for (const QString &filePath : filePaths)
+    openFileAndAddToNewTab(filePath);
 }
 
 void MainWindow::on_actionOpen_Project_triggered() {
   QString folderPath = QFileDialog::getExistingDirectory(
-      this, tr("Open Project"), QDir::homePath(),
+      this, tr("Open Project"),
+      m_projectRootPath.isEmpty() ? QDir::homePath()
+                                  : QFileInfo(m_projectRootPath).absolutePath(),
       QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+  openProject(folderPath);
+}
 
+void MainWindow::openProject(const QString &folderPath) {
   if (folderPath.isEmpty()) {
     return;
   }
@@ -2652,8 +2735,14 @@ bool MainWindow::writeEditor(const EditorTab &target, const QString &filePath,
   const bool saveAs = QDir::cleanPath(previousPath) != normalizedPath;
 
   const QString original = documentText(textArea->document());
-  const QString textToSave = normalizeEditorTextForSave(
-      filePath, effectiveLanguageIdForFile(filePath), original, getTabWidth());
+  // An automatic save can come in the middle of a line. Cleaning up then would
+  // remove the space or indentation that was just typed.
+  const QString textToSave =
+      isAutoSave
+          ? original
+          : normalizeEditorTextForSave(filePath,
+                                       effectiveLanguageIdForFile(filePath),
+                                       original, getTabWidth());
   auto format = editorFormat(textArea, previousPath);
   bool encodingChanged = false;
   const QByteArray bytes =
@@ -2980,6 +3069,8 @@ bool MainWindow::reloadOpenFileFromDisk(const QString &filePath,
     m_fileFormats.insert(QDir::cleanPath(filePath), format);
   }
 
+  if (discardEdits && discardEdits->changesUnsaved())
+    BreakpointManager::instance().restoreMovedLines(filePath);
   for (const EditorTab &tab : tabs) {
     if (tab.editor->isFilePreview()) {
       tab.editor->setFilePreview(file->bytes, file->truncated);
@@ -3262,9 +3353,26 @@ void MainWindow::setupTabWidgetConnections(LightpadTabWidget *tabWidget) {
   }
   tabWidget->setProperty("mainWindowConnected", true);
   connect(tabWidget, &LightpadTabWidget::editorClosed, this,
-          [this](QPlainTextEdit *editor) {
+          [this, tabWidget](QPlainTextEdit *editor) {
             if (m_documentRecovery)
               m_documentRecovery->forget(editor);
+            // Another pane may still hold the edits.
+            QString path;
+            for (int i = 0; i < tabWidget->count(); ++i) {
+              LightpadPage *page = tabWidget->getPage(i);
+              if (page && page->getTextArea() == editor)
+                path = tabWidget->getFilePath(i);
+            }
+            const auto panes = editorTabs(path);
+            if (editor->document()->isModified() &&
+                std::none_of(panes.begin(), panes.end(),
+                             [editor](const EditorTab &pane) {
+                               return pane.editor != editor &&
+                                      pane.editor->changesUnsaved();
+                             }))
+              BreakpointManager::instance().restoreMovedLines(path);
+            m_closingTab.line = editor->textCursor().blockNumber();
+            m_closingTab.column = editor->textCursor().positionInBlock();
           });
 
   tabWidget->setCloseGuard([this](LightpadTabWidget *owner, int index) {
@@ -3285,6 +3393,7 @@ void MainWindow::setupTabWidgetConnections(LightpadTabWidget *tabWidget) {
                    });
   QObject::connect(tabWidget, &LightpadTabWidget::tabClosed, this,
                    [this](const QString &filePath) {
+                     rememberClosedTab(filePath);
                      unwatchOpenFileIfUnused(filePath);
                      if (findReplacePanel) {
                        findReplacePanel->setTextArea(getCurrentTextArea());
@@ -3450,9 +3559,11 @@ void MainWindow::setupTextArea() {
         m_lspCompletionProvider->setClient(client);
       }
       if (filePath.isEmpty()) {
-        textArea->setLanguage("plaintext");
-        textArea->updateSyntaxHighlightTags("", "plaintext");
-        QString displayName = LanguageCatalog::displayName("plaintext");
+        // Keep a language that was chosen for this unsaved document.
+        const QString languageId = textArea->language();
+        textArea->setLanguage(languageId);
+        textArea->updateSyntaxHighlightTags("", languageId);
+        QString displayName = LanguageCatalog::displayName(languageId);
         setLanguageHighlightLabel(displayName.isEmpty() ? "Normal Text"
                                                         : displayName);
       } else {

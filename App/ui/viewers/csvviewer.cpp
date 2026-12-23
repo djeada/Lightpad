@@ -1,6 +1,7 @@
 #include "csvviewer.h"
 #include "../../theme/colorcontrast.h"
 #include "../widgets/flowlayout.h"
+#include "viewerreload.h"
 
 #include <QCheckBox>
 #include <QClipboard>
@@ -15,6 +16,7 @@
 #include <QLineEdit>
 #include <QLocale>
 #include <QMap>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSplitter>
@@ -285,22 +287,9 @@ bool CsvViewer::loadFile(const QString &filePath, qint64 maxBytes) {
     m_lastError = file.errorString();
     return false;
   }
-  const qint64 fileSize = file.size();
-  QByteArray bytes = maxBytes > 0 ? file.read(maxBytes) : file.readAll();
-  const bool cut = maxBytes > 0 && fileSize > maxBytes;
-  if (cut) {
-    // Drop the partial record at the cut, and any split multibyte character.
-    const int lastBreak = bytes.lastIndexOf('\n');
-    if (lastBreak > 0) {
-      bytes.truncate(lastBreak + 1);
-    }
-  }
-
+  readText(file, maxBytes);
   m_lastError.clear();
   m_filePath = filePath;
-  m_fileSize = fileSize;
-  m_previewCut = cut;
-  m_text = Csv::decode(bytes, &m_utf8);
   m_headerUserSet = false;
   m_delimiterChoice = QChar();
   {
@@ -308,6 +297,13 @@ bool CsvViewer::loadFile(const QString &filePath, qint64 maxBytes) {
     m_delimiterCombo->setCurrentIndex(0);
   }
   reload();
+  reloadViewerOnChange(this, filePath, [this, maxBytes]() {
+    QFile changed(m_filePath);
+    if (changed.open(QIODevice::ReadOnly)) {
+      readText(changed, maxBytes);
+      reload(true);
+    }
+  });
 
   bool longText = false;
   const int sample = qMin(m_model->rowCount(), kWidthSampleRows);
@@ -320,7 +316,33 @@ bool CsvViewer::loadFile(const QString &filePath, qint64 maxBytes) {
   return true;
 }
 
-void CsvViewer::reload() {
+void CsvViewer::readText(QFile &file, qint64 maxBytes) {
+  const qint64 fileSize = file.size();
+  QByteArray bytes = maxBytes > 0 ? file.read(maxBytes) : file.readAll();
+  const bool cut = maxBytes > 0 && fileSize > maxBytes;
+  if (cut) {
+    // Drop the partial record at the cut, and any split multibyte character.
+    const int lastBreak = bytes.lastIndexOf('\n');
+    if (lastBreak > 0) {
+      bytes.truncate(lastBreak + 1);
+    }
+  }
+
+  m_fileSize = fileSize;
+  m_previewCut = cut;
+  m_text = Csv::decode(bytes, &m_utf8);
+}
+
+void CsvViewer::reload(bool keepPlace) {
+  const QModelIndex current = m_proxy->mapToSource(m_table->currentIndex());
+  const int row = current.row();
+  const int column = current.column();
+  const int top = m_table->verticalScrollBar()->value();
+  const int left = m_table->horizontalScrollBar()->value();
+  QList<int> widths;
+  for (int c = 0; c < m_model->columnCount(); ++c)
+    widths << m_table->columnWidth(c);
+
   m_delimiter = m_delimiterChoice.isNull() ? Csv::detectDelimiter(m_text)
                                            : m_delimiterChoice;
   Csv::Table table = Csv::parse(m_text, m_delimiter, kMaxRows);
@@ -332,13 +354,28 @@ void CsvViewer::reload() {
     const QSignalBlocker blocker(m_headerCheck);
     m_headerCheck->setChecked(m_model->firstRowIsHeader());
   }
-  fitColumns();
+  keepPlace = keepPlace && widths.size() == m_model->columnCount();
+  if (keepPlace) {
+    for (int c = 0; c < widths.size(); ++c)
+      m_table->setColumnWidth(c, widths.at(c));
+  } else {
+    fitColumns();
+  }
   if (m_wrapEnabled && m_model->rowCount() > kWrapRowLimit) {
     setWrapText(false);
   }
   refreshRowHeights();
-  if (m_proxy->rowCount() > 0) {
+  const QModelIndex kept =
+      keepPlace ? m_proxy->mapFromSource(m_model->index(row, column))
+                : QModelIndex();
+  if (kept.isValid()) {
+    m_table->setCurrentIndex(kept);
+  } else if (m_proxy->rowCount() > 0) {
     m_table->setCurrentIndex(m_proxy->index(0, 0));
+  }
+  if (keepPlace) {
+    m_table->verticalScrollBar()->setValue(top);
+    m_table->horizontalScrollBar()->setValue(left);
   }
   updateInfo();
   updateDetails();

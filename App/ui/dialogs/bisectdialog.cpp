@@ -25,6 +25,7 @@ BisectDialog::BisectDialog(GitIntegration *git, const Theme &theme,
       m_resetButton(nullptr), m_closeButton(nullptr) {
   setWindowTitle(tr("Guided bisect"));
   setGitDescription(tr("Find the commit that introduced a regression."));
+  showGitErrors(git);
   setMinimumSize(860, 620);
   resize(980, 700);
 

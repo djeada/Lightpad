@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QHash>
+#include <QJsonObject>
 #include <QListView>
 #include <QMainWindow>
 #include <QMap>
@@ -13,6 +14,7 @@
 #include <memory>
 
 #include "../core/io/fileopenguard.h"
+#include "../core/navigationhistory.h"
 #include "../filetree/projectsearch.h"
 #include "../run_templates/launchplanner.h"
 #include "../run_templates/runtargetresolver.h"
@@ -197,6 +199,7 @@ private slots:
   void on_actionNew_File_triggered();
   void on_actionOpen_File_triggered();
   void on_actionOpen_Project_triggered();
+  void openProject(const QString &folderPath);
   void on_actionSave_triggered();
   void on_actionSave_as_triggered();
   void on_actionReplace_in_file_triggered();
@@ -226,6 +229,7 @@ private slots:
   void on_actionFocus_Next_Group_triggered();
   void on_actionFocus_Previous_Group_triggered();
   void on_actionUnsplit_All_triggered();
+  void on_actionToggle_Explorer_triggered();
   void on_actionToggle_Terminal_triggered();
   void on_actionToggle_Source_Control_triggered();
   void on_actionToggle_Merge_Conflicts_triggered();
@@ -348,6 +352,10 @@ private:
   QMenu *m_debugTargetMenu = nullptr;
   QMenu *m_runTargetMenu = nullptr;
   QTimer m_gitStatusBarTimer;
+  // Typing can move breakpoints many times a second.
+  QTimer m_breakpointSaveTimer;
+  // Sizes to restore while the window grows to its full size.
+  QJsonObject m_panelSizes;
   DebugPanel *debugPanel = nullptr;
   QDockWidget *debugDock = nullptr;
   TestPanel *testPanel = nullptr;
@@ -408,12 +416,12 @@ private:
   void showLocations(const QString &title, const QList<LspLocation> &locations);
   QMetaObject::Connection m_breakpointsSetConnection;
   QMetaObject::Connection m_breakpointChangedConnection;
-  QMetaObject::Connection m_runInTerminalConnection;
   QHash<QString, QPointer<Terminal>> m_debugTerminals;
   QMetaObject::Connection m_sessionTerminatedConnection;
   QMetaObject::Connection m_sessionErrorConnection;
   QMetaObject::Connection m_sessionStateConnection;
   QMetaObject::Connection m_markdownPreviewTextConnection;
+  QMetaObject::Connection m_markdownPreviewScrollConnection;
   QMetaObject::Connection m_formatProcessFinishedConnection;
   QMetaObject::Connection m_formatProcessErrorConnection;
 
@@ -470,6 +478,7 @@ private:
   void openShortcutsDialog();
   TerminalTabWidget *ensureTerminalWidget();
   void showTerminalPanel();
+  void ensureProblemsPanel();
   void showProblemsPanel();
   void showCommandPalette();
   void showGoToLineDialog();
@@ -481,13 +490,21 @@ private:
   void setupFileQuickOpen();
   void showRecentFilesDialog();
   void setupRecentFilesDialog();
+  void setupNavigationMenus();
+  void populateRecentMenu(QMenu *menu);
+  void rememberClosedTab(const QString &filePath);
+  void reopenClosedTab();
+  bool isOpenInTab(const QString &filePath) const;
   void setupBreadcrumb();
   void updateBreadcrumb(const QString &filePath);
   void toggleShowWhitespace();
   void toggleShowIndentGuides();
   void navigateBack();
   void navigateForward();
-  void recordNavigationLocation();
+  void followHistory(const NavigationLocation &location);
+  NavigationLocation currentNavigationLocation();
+  void recordNavigationLocation(
+      int lineThreshold = NavigationHistory::kSignificantLines);
   void setupNavigationHistory();
   void setupSymbolNavigation();
   void handleDefinitionResults(const QList<DefinitionTarget> &targets);
@@ -521,12 +538,16 @@ private:
   void loadTreeStateFromSettings(const QString &rootPath);
   void persistTreeStateToSettings();
   void restoreSessionUiState();
+  // The panels that are not behind a tab, and the way their size goes.
+  QHash<QDockWidget *, Qt::Orientation> frontPanels() const;
+  void restorePanelSizes();
   QList<LightpadTreeView *> allTreeViews() const;
   void expandIndexInView(QTreeView *treeView, const QModelIndex &index);
   void ensureSourceControlPanel();
   void ensureConflictCenterPanel();
   void showConflictCenter();
 
+  void addPreviewDock(QDockWidget *dock);
   void revealRightDock(QDockWidget *dock, int preferredWidth);
 
   bool openConflictResolver(const QString &filePath);
@@ -709,11 +730,13 @@ private:
 
   void attachDebugSession(const QString &sessionId);
   void hookInferiorTerminal(DebugSession *session);
+  void hookRunInTerminal(DebugSession *session);
   void registerDebugTerminal(const QString &sessionId, Terminal *terminal);
   void showDebugTerminal(const QString &sessionId);
   void clearDebugSession();
   QList<LightpadTabWidget *> allTabWidgets() const;
   void closeEvent(QCloseEvent *event) override;
+  void resizeEvent(QResizeEvent *event) override;
   void loadSettings();
   void saveSettings();
   QString textAreaSettingsPath() const;
@@ -753,6 +776,19 @@ private:
   QString m_treeFilterText;
   ProjectSearch::Options m_treeSearchOptions;
   int m_explorerWidth = 300;
+  bool m_explorerVisible = true;
+
+  struct ClosedTab {
+    QString filePath;
+    int line = 0;
+    int column = 0;
+  };
+  QList<ClosedTab> m_closedTabs;
+  ClosedTab m_closingTab;
+  QAction *m_reopenTabAction = nullptr;
+  bool m_followingHistory = false;
+  // Where the last step through the history really led.
+  NavigationLocation m_followedTo;
   QString m_treeCurrentPath;
   bool m_treeSelectionSyncing = false;
 
@@ -767,6 +803,11 @@ public:
   ProjectSearch::Options getTreeSearchOptions() const;
   void setExplorerWidth(int width);
   int getExplorerWidth() const;
+  void setExplorerVisible(bool visible);
+  bool isExplorerVisible() const { return m_explorerVisible; }
+  // Moves the caret to a zero-based position, in the current editor or in the
+  // given file. Returns null, and moves nothing, if the file did not open.
+  TextArea *goToLocation(const QString &filePath, int line, int column);
   void registerTreeView(LightpadTreeView *treeView);
 };
 

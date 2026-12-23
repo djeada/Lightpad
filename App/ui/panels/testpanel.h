@@ -96,6 +96,7 @@ private slots:
   void onDiscoveryError(const QString &message);
   void onAutoRunModeChanged(int index);
   void onAutoRunToggled(bool checked);
+  void showAutoRunState();
   void onSearchTextChanged(const QString &text);
 
 private:
@@ -131,8 +132,8 @@ private:
   bool supportsGoogleTestPathScoping(const TestConfiguration &config) const;
   bool runGoogleTestScopedPath(const TestConfiguration &config,
                                const QString &path);
-  QStringList googleTestNamesForPath(const TestConfiguration &config,
-                                     const QString &path) const;
+  QStringList googleTestPatternsForPath(const TestConfiguration &config,
+                                        const QString &path) const;
   void resetRunContext();
   void recordRunRequest(const TestConfiguration &config, const QString &scope,
                         const QString &targetPath = QString());

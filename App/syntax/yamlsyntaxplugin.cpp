@@ -42,7 +42,8 @@ QVector<SyntaxRule> YamlSyntaxPlugin::syntaxRules() const {
   rules.append(tagRule);
 
   SyntaxRule stringRule;
-  stringRule.pattern = QRegularExpression("\"[^\"]*\"");
+  stringRule.pattern =
+      QRegularExpression("\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"");
   stringRule.name = "string";
   rules.append(stringRule);
 

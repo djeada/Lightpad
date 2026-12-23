@@ -42,6 +42,7 @@ BranchHygieneDialog::BranchHygieneDialog(GitIntegration *git,
   setWindowTitle(tr("Branch hygiene"));
   setGitDescription(
       tr("Review merged, stale and untracked branches before cleanup."));
+  showGitErrors(git);
   setMinimumSize(900, 600);
   resize(1040, 700);
 
@@ -383,8 +384,14 @@ void BranchHygieneDialog::onCleanupMerged() {
     return;
   }
 
-  for (const QString &name : names) {
-    m_git->deleteBranch(name, false);
+  // Git compares with the branch that is checked out, not with the base, and
+  // would refuse these. Look again whether they are merged before insisting.
+  reload();
+  const QList<GitBranchHealth> stillMerged = m_report.cleanupCandidates();
+  for (const GitBranchHealth &branch : stillMerged) {
+    if (names.contains(branch.name)) {
+      m_git->deleteBranch(branch.name, true);
+    }
   }
   emit repositoryChanged();
   reload();

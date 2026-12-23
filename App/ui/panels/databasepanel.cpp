@@ -2,6 +2,7 @@
 #include "../../ai/aidatabase.h"
 #include "../paneltypography.h"
 #include "../tabnavigation.h"
+#include "../viewers/csvdocument.h"
 
 #include "../../database/csvimport.h"
 #include "../../database/dbcatalog.h"
@@ -434,9 +435,8 @@ void DatabasePanel::buildUi() {
     }
     m_historyCursor =
         qBound(-1, m_historyCursor - direction, int(entries.size()) - 1);
-    m_console->setPlainText(m_historyCursor < 0 ? m_historyDraft
-                                                : entries[m_historyCursor].sql);
-    m_console->moveCursor(QTextCursor::End);
+    setConsoleText(m_historyCursor < 0 ? m_historyDraft
+                                       : entries[m_historyCursor].sql);
   });
   connect(m_console, &QPlainTextEdit::textChanged, this, [this]() {
     if (m_console->hasFocus() && m_historyCursor != -1 &&
@@ -2463,8 +2463,7 @@ void DatabasePanel::importCsv(DbConnection *conn) {
     setStatus(tr("Cannot read %1").arg(path));
     return;
   }
-  const CsvImport::Table table =
-      CsvImport::parse(QString::fromUtf8(f.readAll()));
+  const CsvImport::Table table = CsvImport::parse(Csv::decode(f.readAll()));
   if (!table.ok) {
     setStatus(tr("Import failed: %1").arg(table.error));
     return;
@@ -2496,7 +2495,10 @@ void DatabasePanel::importCsv(DbConnection *conn) {
 }
 
 void DatabasePanel::setConsoleText(const QString &sql, bool focus) {
-  m_console->setPlainText(sql);
+  // An edit, unlike setPlainText(), can be undone.
+  QTextCursor cursor(m_console->document());
+  cursor.select(QTextCursor::Document);
+  cursor.insertText(sql);
   m_console->moveCursor(QTextCursor::End);
   if (focus) {
     m_console->setFocus();
@@ -2511,19 +2513,22 @@ void DatabasePanel::showHistory() {
     PanelTypography::apply(m_historyDialog, PanelTypography::contentFont(this));
     m_historyDialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(m_historyDialog, &QueryHistoryDialog::insertRequested, this,
-            [this](const QString &sql) { setConsoleText(sql); });
+            [this](const QString &sql) {
+              m_console->insertPlainText(sql);
+              m_console->setFocus();
+            });
     connect(m_historyDialog, &QueryHistoryDialog::runRequested, this,
             [this](const QString &sql, const QString &connectionName) {
               DbConnection *c = m_manager->connectionByName(connectionName);
               if (!c) {
-                c = activeConnection();
+                setStatus(tr("Not run: there is no connection named %1 now.")
+                              .arg(connectionName));
+                return;
               }
-              if (c) {
-                m_manager->setActive(c->profile().id);
-              }
+              m_manager->setActive(c->profile().id);
               QStringList statements;
-              for (const SqlStatement &s : SqlStatementSplitter::split(
-                       sql, c ? c->profile().engine : DbEngine::PostgreSql)) {
+              for (const SqlStatement &s :
+                   SqlStatementSplitter::split(sql, c->profile().engine)) {
                 statements << s.text;
               }
               setConsoleText(sql, false);

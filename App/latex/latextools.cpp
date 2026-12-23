@@ -269,13 +269,83 @@ QString LatexTools::detectMainFile(const QString &dirPath) {
   return QString();
 }
 
+QString LatexTools::mainFileFor(const QString &filePath) {
+  const auto contents = [](const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll())
+                                          : QString();
+  };
+  const QString text = contents(filePath);
+  // A new, empty file is probably going to be a document of its own.
+  if (text.trimmed().isEmpty() || !detectDocumentClass(text).isEmpty())
+    return filePath;
+
+  static const QRegularExpression root(
+      R"(^\s*%\s*!\s*TEX\s+root\s*=\s*(.+?)\s*$)",
+      QRegularExpression::MultilineOption |
+          QRegularExpression::CaseInsensitiveOption);
+  QDir dir = QFileInfo(filePath).absoluteDir();
+  if (const auto match = root.match(text); match.hasMatch()) {
+    const QFileInfo named(dir, match.captured(1));
+    if (named.isFile())
+      return QDir::cleanPath(named.absoluteFilePath());
+  }
+
+  const QString wanted =
+      QDir::cleanPath(QFileInfo(filePath).absoluteFilePath());
+  constexpr int kLevels = 3;
+  for (int level = 0; level < kLevels; ++level) {
+    for (const QFileInfo &entry : dir.entryInfoList({"*.tex"}, QDir::Files)) {
+      const QString candidate = contents(entry.absoluteFilePath());
+      if (detectDocumentClass(candidate).isEmpty())
+        continue;
+      for (const LatexInclude &include : extractIncludes(candidate)) {
+        const QString path =
+            QDir::cleanPath(dir.absoluteFilePath(include.path));
+        if (path == wanted || path + ".tex" == wanted ||
+            path + ".bib" == wanted)
+          return entry.absoluteFilePath();
+      }
+    }
+    if (!dir.cdUp())
+      break;
+  }
+  const QString nearby = detectMainFile(QFileInfo(filePath).absolutePath());
+  return nearby.isEmpty() ? filePath : nearby;
+}
+
 QList<LatexLogEntry> LatexTools::parseLatexLog(const QString &logContent) {
   QList<LatexLogEntry> entries;
   const QStringList lines = logContent.split('\n');
+  // LaTeX prints "(file" when it opens one, and ")" when it is done with it.
+  static const QRegularExpression parenthesis(R"(\(([^\s()]+\.\w+)?|\))");
+  static const QRegularExpression sourceQuote(R"(^(?:l\.\d+ |.+:\d+: ))");
+  QStringList openFiles;
   QString currentFile;
+  bool quotesSource = false; // text of the document may hold any parenthesis
 
   for (int i = 0; i < lines.size(); ++i) {
     const QString &line = lines[i];
+    const bool box =
+        line.startsWith("Overfull") || line.startsWith("Underfull");
+    const bool quote = sourceQuote.match(line).hasMatch();
+    const bool skip = quotesSource || box || quote || line.startsWith('!') ||
+                      line.contains("Warning:");
+    quotesSource = box || line.startsWith("l.");
+    if (!skip) {
+      auto files = parenthesis.globalMatch(line);
+      while (files.hasNext()) {
+        const auto match = files.next();
+        if (match.captured() != ")")
+          openFiles << match.captured(1);
+        else if (!openFiles.isEmpty())
+          openFiles.removeLast();
+      }
+      currentFile.clear();
+      for (const QString &file : std::as_const(openFiles))
+        if (!file.isEmpty())
+          currentFile = file;
+    }
 
     int lineNum = 0;
     QRegularExpressionMatch lineMatch = s_logLineNumberRe.match(line);

@@ -25,7 +25,9 @@
 #include <QProcessEnvironment>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QSet>
 #include <QSizePolicy>
+#include <QStandardPaths>
 #include <QTextBlock>
 #include <QTextCharFormat>
 #include <QTextCursor>
@@ -179,7 +181,6 @@ Terminal::Terminal(QWidget *parent, const QString &workingDirectory)
       m_textColor("#e6edf3"), m_errorColor("#f44336"), m_linkColor("#58a6ff"),
       m_scrollbackLines(kDefaultScrollbackLines), m_linkDetectionEnabled(true),
       m_urlRegex(R"((https?://|ftp://|file://)[^\s<>\"\'\]\)]+)"),
-      m_filePathRegex(R"((?:^|[\s:])(/[^\s:]+|[A-Za-z]:\\[^\s:]+))"),
       m_inputStartPosition(0), m_ansiForeground(m_textColor), m_ansiRow(0),
       m_ansiColumn(0), m_ansiBold(false), m_ansiDim(false), m_ansiItalic(false),
       m_ansiUnderline(false), m_ansiInverse(false), m_ansiStrikeOut(false),
@@ -263,6 +264,11 @@ void Terminal::setupTerminal() {
   updateStyleSheet();
 
   startShell();
+}
+
+QColor Terminal::defaultForeground() const {
+  return m_defaultForeground.isValid() ? m_defaultForeground
+                                       : QColor(m_textColor);
 }
 
 void Terminal::resetAnsiState() {
@@ -1382,7 +1388,7 @@ bool Terminal::canInterruptActiveProcess() const {
 
 bool Terminal::interruptActiveProcess() {
   if (hasActiveRunProcess()) {
-    stopProcess();
+    interruptRun();
     return true;
   }
 
@@ -1540,7 +1546,26 @@ void Terminal::executeCommand(const QString &command, const QStringList &args,
   // start() can report a failure before it returns, and the error handler
   // then discards the process.
   QProcess *process = m_runProcess;
-  process->start(command, args);
+#ifdef Q_OS_UNIX
+  // Into a pipe, C programs write their output only when a buffer is full. A
+  // prompt would stay invisible, and a crash would lose the last lines.
+  static const QString stdbuf =
+      QStandardPaths::findExecutable(QStringLiteral("stdbuf"));
+  const bool exists =
+      !QStandardPaths::findExecutable(command).isEmpty() ||
+      (command.contains('/') &&
+       QFileInfo(QDir(workingDirectory), command).isExecutable());
+  if (!stdbuf.isEmpty() && exists) {
+    // AddressSanitizer refuses to start after the library stdbuf loads.
+    const QString option = QStringLiteral("verify_asan_link_order=0");
+    const QString name = QStringLiteral("ASAN_OPTIONS");
+    const QString own = processEnv.value(name);
+    processEnv.insert(name, own.isEmpty() ? option : option + ':' + own);
+    process->setProcessEnvironment(processEnv);
+    process->start(stdbuf, QStringList{"-i0", "-oL", command} + args);
+  } else
+#endif
+    process->start(command, args);
   if (m_runProcess == process && process->state() == QProcess::NotRunning) {
     const QString error = process->errorString();
     appendOutput(QString("\nError: Failed to start process '%1': %2\n")
@@ -1593,6 +1618,30 @@ bool Terminal::runFile(const QString &filePath, const QString &languageId) {
   return true;
 }
 
+void Terminal::interruptRun() {
+  if (!hasActiveRunProcess()) {
+    return;
+  }
+#ifdef Q_OS_UNIX
+  const auto group = static_cast<pid_t>(m_runProcess->processId());
+  if (group <= 0 || m_runInterrupted) {
+    stopProcess(); // asked twice
+    return;
+  }
+  // Like Ctrl+C in a shell: the program can clean up and say goodbye.
+  m_runInterrupted = true;
+  m_runGroup = group;
+  appendOutput("^C\n");
+  ::kill(-group, SIGINT);
+  QTimer::singleShot(3000, m_runProcess,
+                     [group]() { ::kill(-group, SIGTERM); });
+  QTimer::singleShot(5000, m_runProcess,
+                     [group]() { ::kill(-group, SIGKILL); });
+#else
+  stopProcess();
+#endif
+}
+
 void Terminal::stopProcess() {
   if (!hasActiveRunProcess()) {
     return;
@@ -1605,6 +1654,7 @@ void Terminal::stopProcess() {
 
 void Terminal::cleanupRunProcess(bool restartShell) {
   setRunInputIndicatorActive(false);
+  m_runInterrupted = false;
 
   if (m_inputIndicatorDebounceTimer) {
     m_inputIndicatorDebounceTimer->stop();
@@ -1818,7 +1868,18 @@ void Terminal::onRunProcessReadyReadStderr() {
     recordRunOutput(output);
     QString pending = takePendingInput();
 
-    appendOutput(output, true);
+    // Progress bars and colours are common on stderr. Only text without a
+    // colour of its own gets the one for errors.
+    const QColor plain(m_textColor);
+    m_defaultForeground = QColor(m_errorColor);
+    if (m_ansiForeground == plain) {
+      m_ansiForeground = m_defaultForeground;
+    }
+    appendOutput(output);
+    if (m_ansiForeground == m_defaultForeground) {
+      m_ansiForeground = plain;
+    }
+    m_defaultForeground = QColor();
     if (!pending.isEmpty()) {
       insertInputText(pending);
     }
@@ -1827,6 +1888,13 @@ void Terminal::onRunProcessReadyReadStderr() {
 
 void Terminal::onRunProcessFinished(int exitCode,
                                     QProcess::ExitStatus exitStatus) {
+  const bool interrupted = std::exchange(m_runInterrupted, false);
+#ifdef Q_OS_UNIX
+  if (interrupted) {
+    // Children in the background ignore the interrupt.
+    ::kill(-m_runGroup, SIGKILL);
+  }
+#endif
   qint64 elapsedMs = m_runProcessTimer.elapsed();
   QString elapsed;
   if (elapsedMs < 1000) {
@@ -1842,7 +1910,10 @@ void Terminal::onRunProcessFinished(int exitCode,
   cursor.insertText(cursor.block().text().isEmpty() ? "\n" : "\n\n");
 
   QTextCharFormat codeFmt;
-  if (exitStatus == QProcess::CrashExit) {
+  if (interrupted) {
+    exitCode = 130;
+    cursor.insertText("Process stopped by user.", codeFmt);
+  } else if (exitStatus == QProcess::CrashExit) {
     codeFmt.setForeground(QColor(m_errorColor));
     cursor.insertText(QString("Process crashed (exit code: %1)").arg(exitCode),
                       codeFmt);
@@ -1872,6 +1943,10 @@ void Terminal::onRunProcessFinished(int exitCode,
 }
 
 void Terminal::onRunProcessError(QProcess::ProcessError error) {
+  // The user stopped it, and finished() is about to say so.
+  if (error == QProcess::Crashed && m_runInterrupted) {
+    return;
+  }
   QString errorMessage;
   switch (error) {
   case QProcess::FailedToStart: {
@@ -2048,9 +2123,27 @@ bool Terminal::eventFilter(QObject *obj, QEvent *event) {
   if (terminalTextObject && event->type() == QEvent::ShortcutOverride) {
 
     QKeyEvent *keyEvent = static_cast<QKeyEvent *>(event);
-    if (ptyInput && shouldTerminalConsumeShortcut(keyEvent)) {
+    // The window has shortcuts for these too, for the editor's font.
+    static const QSet<int> zoomKeys{Qt::Key_Plus, Qt::Key_Equal, Qt::Key_Minus,
+                                    Qt::Key_0};
+    const bool zooms = keyEvent->modifiers() == Qt::ControlModifier &&
+                       zoomKeys.contains(keyEvent->key());
+    if (zooms || (ptyInput && shouldTerminalConsumeShortcut(keyEvent))) {
       event->accept();
       return true;
+    }
+  }
+
+  if (obj == ui->textEdit->viewport() &&
+      event->type() == QEvent::MouseButtonPress) {
+    auto *mouseEvent = static_cast<QMouseEvent *>(event);
+    if (mouseEvent->button() == Qt::LeftButton &&
+        mouseEvent->modifiers() == Qt::ControlModifier) {
+      const QString link = getLinkAtPosition(mouseEvent->position().toPoint());
+      if (!link.isEmpty()) {
+        onLinkActivated(link);
+        return true;
+      }
     }
   }
 
@@ -2147,7 +2240,7 @@ bool Terminal::eventFilter(QObject *obj, QEvent *event) {
       }
       case Qt::Key_C:
         if (keyEvent->modifiers() & Qt::ControlModifier) {
-          stopProcess();
+          interruptRun();
           return true;
         }
         break;
@@ -2979,23 +3072,7 @@ void Terminal::onLinkActivated(const QString &link) {
   if (link.startsWith("http://") || link.startsWith("https://") ||
       link.startsWith("ftp://") || link.startsWith("file://")) {
     QDesktopServices::openUrl(QUrl(link));
-  } else if (QFile::exists(link)) {
-
-    emit linkClicked(link);
   }
-}
-
-void Terminal::mousePressEvent(QMouseEvent *event) {
-  if (event->button() == Qt::LeftButton &&
-      (event->modifiers() & Qt::ControlModifier)) {
-    QString link = getLinkAtPosition(event->pos());
-    if (!link.isEmpty()) {
-      onLinkActivated(link);
-      event->accept();
-      return;
-    }
-  }
-  QWidget::mousePressEvent(event);
 }
 
 void Terminal::resizeEvent(QResizeEvent *event) {
@@ -3034,16 +3111,29 @@ QString Terminal::getLinkAtPosition(const QPoint &pos) {
     }
   }
 
-  QRegularExpressionMatchIterator pathMatches =
-      m_filePathRegex.globalMatch(lineText);
+  // "src/main.cpp:12:5: error", "(main.cpp:12)", 'File "main.py", line 12'.
+  static const QRegularExpression paths(QStringLiteral(
+      R"re(((?:[A-Za-z]:[\\/])?[^\s:"'`()<>\[\],]+)(?::(\d+)(?::(\d+))?|", line (\d+))?)re"));
+  QRegularExpressionMatchIterator pathMatches = paths.globalMatch(lineText);
   while (pathMatches.hasNext()) {
-    QRegularExpressionMatch match = pathMatches.next();
-    QString path = match.captured(1);
-    int start = match.capturedStart(1);
-    int end = match.capturedEnd(1);
-    if (posInLine >= start && posInLine <= end && QFile::exists(path)) {
-      return path;
+    const QRegularExpressionMatch match = pathMatches.next();
+    if (posInLine < match.capturedStart() || posInLine > match.capturedEnd()) {
+      continue;
     }
+    const QFileInfo file(QDir(m_workingDirectory), match.captured(1));
+    if (!file.isFile()) {
+      continue;
+    }
+    QString link = QDir::cleanPath(file.absoluteFilePath());
+    const QString line =
+        match.captured(2).isEmpty() ? match.captured(4) : match.captured(2);
+    if (!line.isEmpty()) {
+      link += ':' + line;
+      if (!match.captured(3).isEmpty()) {
+        link += ':' + match.captured(3);
+      }
+    }
+    return link;
   }
 
   return QString();
@@ -3513,7 +3603,7 @@ void Terminal::applySgr(const QString &params) {
   };
 
   auto resetAttributes = [this]() {
-    m_ansiForeground = QColor(m_textColor);
+    m_ansiForeground = defaultForeground();
     m_ansiBackground = QColor();
     m_ansiBold = m_ansiDim = m_ansiItalic = m_ansiUnderline = false;
     m_ansiInverse = m_ansiStrikeOut = m_ansiHidden = false;
@@ -3609,7 +3699,7 @@ void Terminal::applySgr(const QString &params) {
       }
       i += qMin(consumed, 4);
     } else if (n == 39) {
-      m_ansiForeground = QColor(m_textColor);
+      m_ansiForeground = defaultForeground();
     } else if (n >= 40 && n <= 47) {
       m_ansiBackground = ansi256Color(n - 40);
     } else if (n == 49) {

@@ -37,6 +37,7 @@ protected:
   void changeEvent(QEvent *event) override;
 
 private:
+  void showImage(const QImage &image);
   void setupUi();
   void setupToolbar();
   void updateZoomLabel();

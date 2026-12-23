@@ -330,6 +330,7 @@ set(project_headers
     test_templates/testsource.h
     test_templates/testoutputparser.h
     test_templates/testrunmanager.h
+    test_templates/testscope.h
     test_templates/autotestrunner.h
     test_templates/testfileclassifier.h
     settings/theme.h
@@ -345,6 +346,7 @@ set(project_headers
     ui/viewers/csvmodel.h
     ui/viewers/csvviewer.h
     ui/viewers/imageviewer.h
+    ui/viewers/viewerreload.h
     markdown/markdowntools.h
     markdown/markdownpreviewpanel.h
     latex/latextools.h
@@ -666,6 +668,7 @@ set(project_sources
     test_templates/testdiscovery.cpp
     test_templates/testoutputparser.cpp
     test_templates/testrunmanager.cpp
+    test_templates/testscope.cpp
     test_templates/autotestrunner.cpp
     test_templates/testfileclassifier.cpp
     settings/theme.cpp

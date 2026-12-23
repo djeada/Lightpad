@@ -27,6 +27,12 @@ void MainWindow::setProjectRootPath(const QString &path) {
     aiPanel->setProject(normalizedPath);
 
   if (previousRoot != normalizedPath) {
+    if (!previousRoot.isEmpty() && m_reopenTabAction) {
+      m_closedTabs.clear();
+      m_reopenTabAction->setEnabled(false);
+    }
+    if (recentFilesManager)
+      recentFilesManager->addProject(normalizedPath);
     m_treeExpandedPaths.clear();
     loadTreeStateFromSettings(normalizedPath);
     if (m_globalSettingsLoaded) {
@@ -98,6 +104,7 @@ void MainWindow::setProjectRootPath(const QString &path) {
   }
 
   applyTreeExpandedStateToViews();
+  syncViewToggleActionStates();
 }
 
 QString MainWindow::getProjectRootPath() const { return m_projectRootPath; }
@@ -317,6 +324,21 @@ void MainWindow::setExplorerWidth(int width) {
 }
 
 int MainWindow::getExplorerWidth() const { return m_explorerWidth; }
+
+void MainWindow::setExplorerVisible(bool visible) {
+  if (m_explorerVisible == visible)
+    return;
+  m_explorerVisible = visible;
+  for (LightpadTabWidget *tabs : allTabWidgets()) {
+    for (int i = 0; i < tabs->count(); ++i) {
+      if (auto *page = tabs->getPage(i))
+        page->refreshTreeVisibility();
+    }
+  }
+  SettingsManager::instance().setValue("showExplorer", visible);
+  SettingsManager::instance().saveSettings();
+  syncViewToggleActionStates();
+}
 
 QString MainWindow::getTreeFilterText() const { return m_treeFilterText; }
 

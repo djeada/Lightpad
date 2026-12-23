@@ -3,23 +3,74 @@
 #include "../core/logging/logger.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
+#include <QHash>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 #include <QThread>
 
 namespace {
 
 constexpr int CMAKE_PROCESS_TIMEOUT_MS = 600000;
 
-// (line-comment stripping is applied inline in parseTargetsInFile)
+using Variables = QHash<QString, QString>;
 
-QList<CMakeTargetInfo> parseTargetsInFile(const QString &filePath,
-                                          bool allowLibraries,
-                                          const QString &relativeDir = {}) {
+struct Subdirectory {
+  QString relativeDir;
+  Variables variables;
+};
+
+QString expanded(QString text, const Variables &variables) {
+  static const QRegularExpression reference(
+      QStringLiteral("\\$\\{([^${}]+)\\}"));
+  constexpr qsizetype kMaxLength = 200000;
+  qsizetype from = 0;
+  // Bounded, as values can name each other and double with every step.
+  for (int i = 0; i < 1000 && text.size() < kMaxLength; ++i) {
+    const QRegularExpressionMatch match = reference.match(text, from);
+    if (!match.hasMatch()) {
+      break;
+    }
+    const auto value = variables.constFind(match.captured(1));
+    if (value == variables.constEnd()) {
+      from = match.capturedEnd();
+      continue;
+    }
+    text.replace(match.capturedStart(), match.capturedLength(), *value);
+    from = match.capturedStart();
+  }
+  return text;
+}
+
+// The arguments of a command; a list variable becomes several.
+QStringList argumentsOf(const QString &text, const Variables &variables) {
+  static const QRegularExpression argument(
+      QStringLiteral("\"((?:[^\"\\\\]|\\\\.)*)\"|([^\\s\"]+)"));
+  QStringList arguments;
+  auto it = argument.globalMatch(text);
+  while (it.hasNext()) {
+    const QRegularExpressionMatch match = it.next();
+    if (match.hasCaptured(1)) {
+      arguments << expanded(match.captured(1), variables);
+    } else {
+      arguments << expanded(match.captured(2), variables)
+                       .split(QLatin1Char(';'), Qt::SkipEmptyParts);
+    }
+  }
+  return arguments;
+}
+
+QList<CMakeTargetInfo> parseTargetsInFile(const QString &projectRoot,
+                                          const QString &relativeDir,
+                                          Variables variables,
+                                          QList<Subdirectory> *subdirectories) {
   QList<CMakeTargetInfo> targets;
+  const QString directory =
+      relativeDir.isEmpty() ? projectRoot : projectRoot + "/" + relativeDir;
 
-  QFile file(filePath);
+  QFile file(directory + "/CMakeLists.txt");
   if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
     return targets;
   }
@@ -27,60 +78,132 @@ QList<CMakeTargetInfo> parseTargetsInFile(const QString &filePath,
   // Join continued lines so multi-line add_executable() calls parse fully,
   // and strip line comments so disabled commands are ignored.
   QString contents = QString::fromUtf8(file.readAll());
-  QRegularExpression continuationRegex("\\\\\n");
-  contents.replace(continuationRegex, QStringLiteral(" "));
-
+  contents.replace(QLatin1String("\\\n"), QLatin1String(" "));
   QStringList activeLines;
-  const QStringList rawLines = contents.split(QLatin1Char('\n'));
-  activeLines.reserve(rawLines.size());
-  for (const QString &rawLine : rawLines) {
+  for (const QString &rawLine : contents.split(QLatin1Char('\n'))) {
     const int hashAt = rawLine.indexOf(QLatin1Char('#'));
     activeLines.append(hashAt >= 0 ? rawLine.left(hashAt) : rawLine);
   }
   contents = activeLines.join(QLatin1Char('\n'));
 
-  static const QRegularExpression commandRegex(
-      QStringLiteral(
-          "\\b(add_executable|add_library)\\s*\\(\\s*([^\\s)]+)([^)]*)\\)"),
-      QRegularExpression::DotMatchesEverythingOption);
+  const QString binaryRoot = QStringLiteral("${CMAKE_BINARY_DIR}");
+  variables[QStringLiteral("CMAKE_CURRENT_SOURCE_DIR")] = directory;
+  variables[QStringLiteral("CMAKE_CURRENT_LIST_DIR")] = directory;
+  variables[QStringLiteral("CMAKE_CURRENT_BINARY_DIR")] =
+      relativeDir.isEmpty() ? binaryRoot : binaryRoot + "/" + relativeDir;
 
+  static const QRegularExpression commandRegex(
+      QStringLiteral("\\b(project|set|list|add_executable|add_library|"
+                     "target_sources|set_target_properties|add_subdirectory)"
+                     "\\s*\\(([^)]*)\\)"),
+      QRegularExpression::CaseInsensitiveOption);
   static const QStringList ignoredKeywords = {
       "WIN32",     "MACOSX_BUNDLE", "EXCLUDE_FROM_ALL", "SHARED",
       "STATIC",    "MODULE",        "OBJECT",           "UNKNOWN",
-      "INTERFACE", "IMPORTED",      "GLOBAL",           "ALIAS"};
+      "INTERFACE", "GLOBAL",        "PUBLIC",           "PRIVATE"};
+  const auto addSources = [](CMakeTargetInfo &target,
+                             const QStringList &arguments) {
+    for (const QString &source : arguments) {
+      if (!ignoredKeywords.contains(source)) {
+        target.sources.append(source);
+      }
+    }
+  };
 
+  // A variable that was not known yet expands to nothing in its own value.
+  const auto store = [&variables](const QString &name, QString value) {
+    const QString itself = "${" + name + "}";
+    value.remove(itself + ';').remove(itself);
+    variables[name] = value;
+  };
+
+  QSet<QString> ambiguous;
   auto it = commandRegex.globalMatch(contents);
   while (it.hasNext()) {
     const QRegularExpressionMatch match = it.next();
-    const bool isExecutable = match.captured(1) == "add_executable";
-    if (!isExecutable && !allowLibraries) {
+    const QString command = match.captured(1).toLower();
+    QStringList arguments = argumentsOf(match.captured(2), variables);
+    if (arguments.isEmpty()) {
       continue;
     }
+    const QString name = arguments.takeFirst();
 
-    // Skip imported/alias declarations: they carry no buildable source list.
-    const QString tail = match.captured(3);
-    const QStringList tokens =
-        tail.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
-    if (tokens.contains("IMPORTED") || tokens.contains("ALIAS")) {
-      continue;
-    }
-
-    CMakeTargetInfo target;
-    target.name = match.captured(2);
-    target.isExecutable = isExecutable;
-    target.relativeDir = relativeDir;
-    for (const QString &token : tokens) {
-      const QString trimmed = token.trimmed();
-      if (trimmed.isEmpty() || ignoredKeywords.contains(trimmed)) {
+    if (command == "project") {
+      variables[QStringLiteral("PROJECT_NAME")] = name;
+      variables[QStringLiteral("PROJECT_SOURCE_DIR")] = directory;
+      variables[QStringLiteral("PROJECT_BINARY_DIR")] =
+          variables.value(QStringLiteral("CMAKE_CURRENT_BINARY_DIR"));
+      if (relativeDir.isEmpty()) {
+        variables[QStringLiteral("CMAKE_PROJECT_NAME")] = name;
+      }
+    } else if (command == "set") {
+      if (const qsizetype cache = arguments.indexOf("CACHE"); cache >= 0) {
+        arguments = arguments.first(cache);
+      }
+      arguments.removeAll(QStringLiteral("PARENT_SCOPE"));
+      const QString value = arguments.join(QLatin1Char(';'));
+      const QString before = variables.value(name);
+      // Set again, probably in another branch: this parser cannot tell which
+      // one counts. A value that extends the previous one is fine.
+      if (!before.isEmpty() && before != value && !value.startsWith(before)) {
+        ambiguous.insert(name);
+      }
+      if (ambiguous.contains(name)) {
+        variables.remove(name);
+      } else {
+        store(name, value);
+      }
+    } else if (command == "list") {
+      if (name.compare("APPEND", Qt::CaseInsensitive) == 0 &&
+          arguments.size() > 1 && !ambiguous.contains(arguments.first())) {
+        const QString list = arguments.takeFirst();
+        const QString before = variables.value(list);
+        store(list, (before.isEmpty() ? QString() : before + ";") +
+                        arguments.join(QLatin1Char(';')));
+      }
+    } else if (command == "add_subdirectory") {
+      if (!name.contains(QLatin1String("${"))) {
+        const QString path =
+            QDir::cleanPath(QDir(directory).absoluteFilePath(name));
+        subdirectories->append(
+            {QDir(projectRoot).relativeFilePath(path), variables});
+      }
+    } else if (command == "target_sources") {
+      for (CMakeTargetInfo &target : targets) {
+        if (target.name == name) {
+          addSources(target, arguments);
+        }
+      }
+    } else if (command == "set_target_properties") {
+      arguments.prepend(name);
+      const qsizetype properties = arguments.indexOf("PROPERTIES");
+      if (properties < 0) {
         continue;
       }
-      target.sources.append(trimmed);
+      for (CMakeTargetInfo &target : targets) {
+        if (!arguments.first(properties).contains(target.name)) {
+          continue;
+        }
+        for (qsizetype i = properties + 1; i + 1 < arguments.size(); i += 2) {
+          if (arguments.at(i) == "RUNTIME_OUTPUT_DIRECTORY") {
+            target.runtimeDir = arguments.at(i + 1);
+          } else if (arguments.at(i) == "OUTPUT_NAME") {
+            target.outputName = arguments.at(i + 1);
+          }
+        }
+      }
+    } else if (!arguments.contains("IMPORTED") &&
+               !arguments.contains("ALIAS")) {
+      // Imported and alias targets have no sources to build.
+      CMakeTargetInfo target;
+      target.name = name;
+      target.isExecutable = command == "add_executable";
+      target.relativeDir = relativeDir;
+      target.runtimeDir =
+          variables.value(QStringLiteral("CMAKE_RUNTIME_OUTPUT_DIRECTORY"));
+      addSources(target, arguments);
+      targets.append(target);
     }
-    if (target.name.isEmpty()) {
-      continue;
-    }
-
-    targets.append(target);
   }
 
   return targets;
@@ -115,39 +238,20 @@ QString CMakeProject::findProjectRoot(const QString &startPath) {
 
 QList<CMakeTargetInfo>
 CMakeProject::parseTargets(const QString &projectRoot) const {
-  QList<CMakeTargetInfo> targets =
-      parseTargetsInFile(projectRoot + "/CMakeLists.txt", true);
-
-  // Follow simple `add_subdirectory(dir)` references one level deep so the
-  // common src/-style layout resolves without a full CMake language parse.
-  QFile topFile(projectRoot + "/CMakeLists.txt");
-  if (topFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-    const QString topContents =
-        QString::fromUtf8(topFile.readAll()).replace("\\\n", " ");
-    static const QRegularExpression subdirectoryRegex(
-        QStringLiteral("\\badd_subdirectory\\s*\\(\\s*([^\\s)]+)"),
-        QRegularExpression::CaseInsensitiveOption);
-    auto it = subdirectoryRegex.globalMatch(topContents);
-    QSet<QString> visited;
-    while (it.hasNext()) {
-      const QRegularExpressionMatch match = it.next();
-      const QString ref = match.captured(1).trimmed();
-      if (ref.startsWith("${") || ref.isEmpty()) {
-        continue;
-      }
-      QDir subDir(ref);
-      if (subDir.isRelative()) {
-        subDir = QDir(projectRoot + "/" + ref);
-      }
-      const QString listsPath = subDir.absoluteFilePath("CMakeLists.txt");
-      if (visited.contains(listsPath) || !QFileInfo::exists(listsPath)) {
-        continue;
-      }
-      visited.insert(listsPath);
-      targets.append(parseTargetsInFile(listsPath, true, ref));
+  Variables variables;
+  variables[QStringLiteral("CMAKE_SOURCE_DIR")] = projectRoot;
+  QList<Subdirectory> pending{{QString(), variables}};
+  QList<CMakeTargetInfo> targets;
+  QSet<QString> visited;
+  while (!pending.isEmpty() && visited.size() < 200) {
+    const Subdirectory next = pending.takeFirst();
+    if (visited.contains(next.relativeDir)) {
+      continue;
     }
+    visited.insert(next.relativeDir);
+    targets.append(parseTargetsInFile(projectRoot, next.relativeDir,
+                                      next.variables, &pending));
   }
-
   return targets;
 }
 
@@ -167,15 +271,42 @@ QString CMakeProject::executablePathFor(const CMakeTargetInfo &target,
   if (target.name.isEmpty() || binaryDir.isEmpty()) {
     return QString();
   }
+  QString fileName =
+      target.outputName.isEmpty() ? target.name : target.outputName;
 #ifdef Q_OS_WIN
-  const QString fileName = target.name + ".exe";
-#else
-  const QString fileName = target.name;
+  fileName += ".exe";
 #endif
-  if (target.relativeDir.isEmpty()) {
-    return binaryDir + "/" + fileName;
+  const QString directory = target.relativeDir.isEmpty()
+                                ? binaryDir
+                                : binaryDir + "/" + target.relativeDir;
+  QString runtimeDir = target.runtimeDir;
+  runtimeDir.replace(QLatin1String("${CMAKE_BINARY_DIR}"), binaryDir);
+  if (runtimeDir.isEmpty() || runtimeDir.contains(QLatin1Char('$'))) {
+    return directory + "/" + fileName;
   }
-  return binaryDir + "/" + target.relativeDir + "/" + fileName;
+  return QDir::cleanPath(QDir(directory).absoluteFilePath(runtimeDir)) + "/" +
+         fileName;
+}
+
+QString CMakeProject::findBuiltExecutable(const QString &fileName,
+                                          const QString &binaryDir) {
+  if (fileName.isEmpty() || binaryDir.isEmpty()) {
+    return QString();
+  }
+  QString found;
+  QDirIterator it(binaryDir, {fileName}, QDir::Files | QDir::Executable,
+                  QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    const QString path = it.next();
+    if (path.contains(QLatin1String("/CMakeFiles/"))) {
+      continue;
+    }
+    if (!found.isEmpty()) {
+      return QString();
+    }
+    found = path;
+  }
+  return found;
 }
 
 QString CMakeProject::targetForSource(const QList<CMakeTargetInfo> &targets,

@@ -53,7 +53,8 @@ QVector<SyntaxRule> GoSyntaxPlugin::syntaxRules() const {
   rules.append(numberRule);
 
   SyntaxRule stringRule;
-  stringRule.pattern = QRegularExpression("\"[^\"]*\"");
+  stringRule.pattern =
+      QRegularExpression("\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"");
   stringRule.name = "string";
   rules.append(stringRule);
 
@@ -63,7 +64,7 @@ QVector<SyntaxRule> GoSyntaxPlugin::syntaxRules() const {
   rules.append(rawStringRule);
 
   SyntaxRule charRule;
-  charRule.pattern = QRegularExpression("'[^']*'");
+  charRule.pattern = QRegularExpression("'[^'\\\\]*+(?:\\\\.[^'\\\\]*+)*+'");
   charRule.name = "string";
   rules.append(charRule);
 

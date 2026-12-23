@@ -155,6 +155,9 @@ private:
   void refreshBreakpointList();
   void appendConsoleLine(const QString &text, const QColor &color,
                          bool bold = false);
+  void appendConsoleText(const QString &text, const QColor &color, bool bold,
+                         bool endLine);
+  bool m_consoleLineOpen = false;
   void followConsoleOutput();
   int findPendingConsoleEvaluationIndex(int requestSeq) const;
   void dispatchPendingConsoleEvaluation(int pendingIndex);

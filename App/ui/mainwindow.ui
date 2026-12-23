@@ -293,6 +293,7 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
     <addaction name="separator"/>
     <addaction name="actionClose_Tab"/>
     <addaction name="actionClose_All_Tabs"/>
+    <addaction name="separator"/>
     <addaction name="actionQuit"/>
    </widget>
    <widget class="QMenu" name="menuEdit">
@@ -389,6 +390,7 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
     </widget>
     <addaction name="actionToggle_Full_Screen"/>
     <addaction name="separator"/>
+    <addaction name="actionToggle_Explorer"/>
     <addaction name="actionToggle_Terminal"/>
     <addaction name="actionToggle_Source_Control"/>
     <addaction name="actionToggle_Merge_Conflicts"/>
@@ -399,6 +401,7 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
     <addaction name="actionToggle_Word_Wrap"/>
     <addaction name="actionToggle_Vim_Mode"/>
     <addaction name="actionPreview_Markdown"/>
+    <addaction name="actionLaTeX_Build"/>
     <addaction name="separator"/>
     <addaction name="menuFolding"/>
     <addaction name="menuEditorLayout"/>
@@ -422,8 +425,6 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
     <addaction name="separator"/>
     <addaction name="actionReplace_in_file"/>
     <addaction name="actionReplace_in_project"/>
-    <addaction name="separator"/>
-    <addaction name="actionGo_to_Line"/>
    </widget>
     <widget class="QMenu" name="menuRun">
      <property name="title">
@@ -507,17 +508,17 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
   </action>
   <action name="actionToggle_Full_Screen">
    <property name="text">
-    <string>Toggle Full Screen</string>
+    <string>Toggle Full Screen&#9;F11</string>
    </property>
   </action>
   <action name="actionIncrease_Font_Size">
    <property name="text">
-    <string>Increase Font Size</string>
+    <string>Increase Font Size&#9;Ctrl++</string>
    </property>
   </action>
   <action name="actionDecrease_Font_Size">
    <property name="text">
-    <string>Decrease Font Size</string>
+    <string>Decrease Font Size&#9;Ctrl+-</string>
    </property>
   </action>
   <action name="actionReset_Font_Size">
@@ -537,22 +538,22 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
   </action>
   <action name="actionOpen_File">
    <property name="text">
-    <string>Open File</string>
+    <string>Open File…</string>
    </property>
   </action>
   <action name="actionOpen_Project">
    <property name="text">
-    <string>Open Project</string>
+    <string>Open Project…</string>
    </property>
   </action>
   <action name="actionSave">
    <property name="text">
-    <string>Save</string>
+    <string>Save&#9;Ctrl+S</string>
    </property>
   </action>
   <action name="actionSave_as">
    <property name="text">
-    <string>Save as</string>
+    <string>Save As…&#9;Ctrl+Shift+S</string>
    </property>
   </action>
   <action name="actionCut">
@@ -577,7 +578,7 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
   </action>
   <action name="actionClose_Tab">
    <property name="text">
-    <string>Close Tab</string>
+    <string>Close Tab&#9;Ctrl+W</string>
    </property>
   </action>
   <action name="actionClose_All_Tabs">
@@ -602,12 +603,12 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
   </action>
   <action name="actionFind_in_file">
    <property name="text">
-    <string>Find in file</string>
+    <string>Find in File</string>
    </property>
   </action>
   <action name="actionFind_in_project">
    <property name="text">
-    <string>Find in project</string>
+    <string>Find in Project</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+Alt+F</string>
@@ -615,22 +616,22 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
   </action>
   <action name="actionReplace_in_file">
    <property name="text">
-    <string>Replace in file</string>
+    <string>Replace in File</string>
    </property>
   </action>
   <action name="actionReplace_in_project">
    <property name="text">
-    <string>Replace in project</string>
+    <string>Replace in Project</string>
    </property>
   </action>
   <action name="actionKeyboard_shortcuts">
    <property name="text">
-    <string>Keyboard shortcuts</string>
+    <string>Keyboard Shortcuts</string>
    </property>
   </action>
   <action name="actionPreferences">
    <property name="text">
-    <string>Preferences</string>
+    <string>Preferences…</string>
    </property>
   </action>
   <action name="actionRun_file_name">
@@ -663,7 +664,7 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
   </action>
   <action name="actionEdit_Test_Configurations">
    <property name="text">
-    <string>Edit Test Configurations</string>
+    <string>Edit Test Configurations…</string>
    </property>
   </action>
   <action name="actionEdit_Debug_Configurations">
@@ -681,12 +682,12 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
   </action>
   <action name="actionEdit_Format_Configurations">
    <property name="text">
-    <string>Edit Format Configurations</string>
+    <string>Edit Format Configurations…</string>
    </property>
   </action>
   <action name="actionGo_to_Line">
    <property name="text">
-    <string>Go to Line...</string>
+    <string>Go to Line…</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+G</string>
@@ -743,6 +744,17 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
   <action name="actionUnsplit_All">
    <property name="text">
     <string>Reset Editor Groups</string>
+   </property>
+  </action>
+  <action name="actionToggle_Explorer">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>Toggle Explorer</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+Shift+E</string>
    </property>
   </action>
   <action name="actionToggle_Terminal">
@@ -973,6 +985,11 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
    </property>
    <property name="shortcut">
     <string>Ctrl+Shift+M</string>
+   </property>
+  </action>
+  <action name="actionLaTeX_Build">
+   <property name="text">
+    <string>LaTeX Build</string>
    </property>
   </action>
   <action name="actionPreview_Markdown">

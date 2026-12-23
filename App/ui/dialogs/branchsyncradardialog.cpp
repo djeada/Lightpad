@@ -38,6 +38,7 @@ BranchSyncRadarDialog::BranchSyncRadarDialog(GitIntegration *git,
   setWindowTitle(tr("Branch Sync Radar"));
   setGitDescription(
       tr("Review incoming and outgoing commits before synchronizing."));
+  showGitErrors(git);
   setMinimumSize(820, 560);
   resize(980, 660);
 
@@ -365,7 +366,10 @@ void BranchSyncRadarDialog::onFetchClicked() {
     return;
   }
 
-  m_git->fetch();
+  if (!m_git->fetch(m_state.remote.isEmpty() ? QStringLiteral("origin")
+                                             : m_state.remote)) {
+    return;
+  }
   reload();
   emit repositoryChanged();
 }
@@ -385,9 +389,7 @@ void BranchSyncRadarDialog::onPullClicked() {
     return;
   }
 
-  const QString remote = m_state.upstream.section(QLatin1Char('/'), 0, 0);
-  const QString branch = m_state.upstream.section(QLatin1Char('/'), 1);
-  if (m_git->pullWithStrategy(remote, branch, strategy)) {
+  if (m_git->pullWithStrategy(m_state.remote, m_state.remoteBranch, strategy)) {
     reload();
     emit repositoryChanged();
   }
@@ -398,6 +400,55 @@ void BranchSyncRadarDialog::onPushClicked() {
     return;
   }
 
+  QString remote = m_state.remote;
+  QString target = m_state.remoteBranch;
+  bool setUpstream = !m_state.hasUpstream;
+  // A branch started from main often follows main, or a local branch. Sending
+  // the work there is seldom what is meant.
+  if (m_state.hasUpstream &&
+      (target != m_state.branch || remote == QLatin1String("."))) {
+    const bool local = remote == QLatin1String(".");
+    if (local) {
+      const QList<GitRemoteInfo> remotes = m_git->getRemotes();
+      remote = remotes.isEmpty() ? QString() : remotes.first().name;
+      for (const GitRemoteInfo &info : remotes)
+        if (info.name == QLatin1String("origin"))
+          remote = info.name;
+    }
+    if (remote.isEmpty()) {
+      ThemedMessageBox::information(
+          this, tr("Nowhere to push"),
+          tr("This repository has no remote yet. Add one first."));
+      return;
+    }
+    ThemedMessageBox box(this);
+    box.setWindowTitle(tr("Push to which branch?"));
+    box.setIcon(ThemedMessageBox::Question);
+    box.setText(tr("<b>%1</b> follows <b>%2</b>, a branch with another name.")
+                    .arg(m_state.branch.toHtmlEscaped(),
+                         m_state.upstream.toHtmlEscaped()));
+    box.setInformativeText(
+        tr("Pushing to %1/%2 keeps your work on a branch of its own, and "
+           "%2 follows that one from then on.")
+            .arg(remote, m_state.branch));
+    box.setStandardButtons(ThemedMessageBox::Yes | ThemedMessageBox::Cancel |
+                           (local ? 0 : int(ThemedMessageBox::No)));
+    box.setButtonText(ThemedMessageBox::Yes,
+                      tr("Push to %1/%2").arg(remote, m_state.branch));
+    if (!local)
+      box.setButtonText(ThemedMessageBox::No,
+                        tr("Push to %1").arg(m_state.upstream));
+    box.setDefaultButton(ThemedMessageBox::Yes);
+    const int choice = box.exec();
+    if (choice == ThemedMessageBox::Yes) {
+      target = m_state.branch;
+      setUpstream = true;
+    } else if (choice != ThemedMessageBox::No || local) {
+      return;
+    }
+  }
+  const bool toUpstream = m_state.hasUpstream && !setUpstream;
+
   const GitPushForce force = selectedPushForce();
   if (force != GitPushForce::None) {
     const QString title =
@@ -406,14 +457,15 @@ void BranchSyncRadarDialog::onPushClicked() {
             this, title,
             QStringLiteral("%1<br><br><i>%2</i>")
                 .arg(tr("Overwrite %1 with %2?")
-                         .arg(m_state.upstream.isEmpty() ? tr("the upstream")
-                                                         : m_state.upstream,
+                         .arg(remote + QLatin1Char('/') + target,
                               m_state.branch),
-                     gitPushPreview(m_state, force))) !=
-        ThemedMessageBox::Yes) {
+                     // The preview talks about the upstream.
+                     toUpstream || !m_state.hasUpstream
+                         ? gitPushPreview(m_state, force)
+                         : QString())) != ThemedMessageBox::Yes) {
       return;
     }
-  } else if (!m_state.pushIsFastForward()) {
+  } else if (toUpstream && !m_state.pushIsFastForward()) {
     ThemedMessageBox::warning(
         this, tr("Push would be rejected"),
         tr("%1 has %2 commits you do not have, so a normal push cannot "
@@ -424,11 +476,10 @@ void BranchSyncRadarDialog::onPushClicked() {
     return;
   }
 
-  const QString remote = m_state.hasUpstream
-                             ? m_state.upstream.section(QLatin1Char('/'), 0, 0)
-                             : QStringLiteral("origin");
-  const QString branch = m_state.branch;
-  if (m_git->pushWithForce(remote, branch, !m_state.hasUpstream, force)) {
+  const QString branch = target == m_state.branch
+                             ? target
+                             : m_state.branch + QLatin1Char(':') + target;
+  if (m_git->pushWithForce(remote, branch, setUpstream, force)) {
     reload();
     emit repositoryChanged();
   }

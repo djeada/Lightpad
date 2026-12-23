@@ -27,6 +27,7 @@ WorktreeMapDialog::WorktreeMapDialog(GitIntegration *git, const Theme &theme,
   setWindowTitle(tr("Worktrees"));
   setGitDescription(
       tr("Manage the working directories attached to this repository."));
+  showGitErrors(git);
   setMinimumSize(840, 520);
   resize(960, 600);
 

@@ -360,13 +360,11 @@ void GitRebaseDialog::onStartRebase() {
     planEntry.commit.shortHash = m_entries[i].hash;
     planEntry.commit.subject = m_entries[i].subject;
     planEntry.action = gitRebaseActionFromKeyword(m_entries[i].action);
-    if (planEntry.action != GitRebaseAction::Squash &&
-        planEntry.action != GitRebaseAction::Fixup &&
-        planEntry.action != GitRebaseAction::Drop) {
-      planEntry.newMessage = m_git->getCommitMessage(m_entries[i].fullHash);
-    }
     planEntries.append(planEntry);
   }
+
+  if (!GitUi::askRebaseMessages(this, *m_git, planEntries))
+    return;
 
   GitRebasePlan plan;
   plan.setEntries(planEntries);

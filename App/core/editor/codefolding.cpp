@@ -18,6 +18,7 @@ bool CodeFoldingManager::isFolded(int blockNumber) const {
 }
 
 void CodeFoldingManager::addFold(int blockNumber) {
+  m_mayHideLines = true;
   if (!m_document || m_foldedBlocks.contains(blockNumber))
     return;
 
@@ -41,6 +42,7 @@ void CodeFoldingManager::removeFold(int blockNumber) {
 void CodeFoldingManager::clearFolds() {
   m_foldedBlocks.clear();
   m_foldAnchors.clear();
+  m_mayHideLines = false;
 }
 
 void CodeFoldingManager::syncFolds() const {
@@ -62,6 +64,24 @@ void CodeFoldingManager::syncFolds() const {
     kept.append(anchor);
   }
   m_foldAnchors = kept;
+}
+
+bool CodeFoldingManager::releaseSplitFolds() {
+  const QSet<int> &folded = foldedBlocks();
+  bool released = false;
+  int header = -1;
+  for (QTextBlock block = m_document->begin(); block.isValid();
+       block = block.next()) {
+    if (!block.isVisible()) {
+      if (folded.contains(header))
+        continue;
+      block.setVisible(true);
+      block.setLineCount(1);
+      released = true;
+    }
+    header = block.blockNumber();
+  }
+  return released;
 }
 
 bool CodeFoldingManager::isSingleLineComment(const QString &trimmedText) {
@@ -279,29 +299,32 @@ bool CodeFoldingManager::unfoldBlock(int blockNumber) {
     return false;
 
   syncFolds();
-  for (int foldedBlock : m_foldedBlocks) {
-    int endBlock = findFoldEndBlock(foldedBlock);
-    if (blockNumber >= foldedBlock && blockNumber <= endBlock) {
-      blockNumber = foldedBlock;
-      break;
-    }
+  // Of nested folds, only the outermost has a visible first line.
+  int outermost = blockNumber;
+  for (int foldedBlock : std::as_const(m_foldedBlocks)) {
+    if (foldedBlock < outermost && blockNumber <= findFoldEndBlock(foldedBlock))
+      outermost = foldedBlock;
   }
+  if (!m_foldedBlocks.contains(outermost))
+    return false;
+  openFold(outermost);
+  return true;
+}
 
-  if (m_foldedBlocks.contains(blockNumber)) {
-    removeFold(blockNumber);
-
-    int endBlock = findFoldEndBlock(blockNumber);
-    QTextBlock block = m_document->findBlockByNumber(blockNumber + 1);
-
-    while (block.isValid() && block.blockNumber() <= endBlock) {
-      block.setVisible(true);
-      block.setLineCount(1);
-      block = block.next();
-    }
-
-    return true;
+void CodeFoldingManager::openFold(int blockNumber) {
+  removeFold(blockNumber);
+  const int endBlock = findFoldEndBlock(blockNumber);
+  QTextBlock block = m_document->findBlockByNumber(blockNumber + 1);
+  while (block.isValid() && block.blockNumber() <= endBlock) {
+    block.setVisible(true);
+    block.setLineCount(1);
+    // Folds inside stay closed.
+    const int number = block.blockNumber();
+    block = m_foldedBlocks.contains(number)
+                ? m_document->findBlockByNumber(
+                      qMax(number, findFoldEndBlock(number)) + 1)
+                : block.next();
   }
-  return false;
 }
 
 void CodeFoldingManager::toggleFoldAtLine(int line) {
@@ -310,16 +333,7 @@ void CodeFoldingManager::toggleFoldAtLine(int line) {
 
   syncFolds();
   if (m_foldedBlocks.contains(line)) {
-    removeFold(line);
-
-    int endBlock = findFoldEndBlock(line);
-    QTextBlock block = m_document->findBlockByNumber(line + 1);
-
-    while (block.isValid() && block.blockNumber() <= endBlock) {
-      block.setVisible(true);
-      block.setLineCount(1);
-      block = block.next();
-    }
+    openFold(line);
   } else if (isFoldable(line)) {
     addFold(line);
 

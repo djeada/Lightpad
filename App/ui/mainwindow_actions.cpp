@@ -225,6 +225,8 @@ void MainWindow::on_actionToggle_Minimap_triggered() {
         }
       }
     }
+    SettingsManager::instance().setValue("showMinimap", !visible);
+    SettingsManager::instance().saveSettings();
   }
   syncViewToggleActionStates();
 }
@@ -269,12 +271,21 @@ void MainWindow::on_actionUnsplit_All_triggered() {
   }
 }
 
+void MainWindow::on_actionToggle_Explorer_triggered() {
+  const bool visible = !m_explorerVisible;
+  setExplorerVisible(visible);
+  auto *page = currentTabWidget()->getCurrentPage();
+  if (visible && page)
+    page->getTreeView()->setFocus();
+  else if (TextArea *editor = getCurrentTextArea())
+    editor->setFocus();
+}
+
 void MainWindow::on_actionToggle_Terminal_triggered() {
   ensureTerminalWidget();
   if (!m_terminalDock)
     return;
-  bool visible = m_terminalDock->isVisible();
-  if (!visible) {
+  if (!DockUtils::isInFront(m_terminalDock)) {
     m_terminalDock->show();
     m_terminalDock->raise();
     if (Terminal *terminal = terminalWidget->currentTerminal()) {
@@ -292,7 +303,7 @@ void MainWindow::on_actionToggle_Terminal_triggered() {
 void MainWindow::on_actionToggle_Source_Control_triggered() {
   ensureSourceControlPanel();
 
-  if (sourceControlDock->isVisible()) {
+  if (DockUtils::isInFront(sourceControlDock)) {
     sourceControlDock->hide();
   } else {
     revealRightDock(sourceControlDock, 340);
@@ -303,7 +314,7 @@ void MainWindow::on_actionToggle_Source_Control_triggered() {
 void MainWindow::on_actionToggle_Merge_Conflicts_triggered() {
   ensureConflictCenterPanel();
 
-  if (conflictCenterDock->isVisible()) {
+  if (DockUtils::isInFront(conflictCenterDock)) {
     conflictCenterDock->hide();
   } else {
     showConflictCenter();

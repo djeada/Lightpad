@@ -46,7 +46,8 @@ QVector<SyntaxRule> ShellSyntaxPlugin::syntaxRules() const {
 
   appendRule("(^|[\\s;|&])#.*$", "comment");
 
-  appendRule("\\$\\((?:[^()\"'`]|\\\\.|\"(?:\\\\.|[^\"\\\\])*\"|'[^']*'|`(?:"
+  appendRule("\\$\\((?:[^()\"'`]|\\\\.|\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"|'["
+             "^']*'|`(?:"
              "\\\\.|[^`\\\\])*`)*\\)",
              "function");
 
@@ -90,10 +91,10 @@ QVector<SyntaxRule> ShellSyntaxPlugin::syntaxRules() const {
                "keyword_2");
   }
 
-  appendRule("\\$'(?:\\\\.|[^'\\\\])*'", "string");
-  appendRule("\"(?:\\\\.|[^\"\\\\])*\"", "string");
+  appendRule("\\$'[^'\\\\]*+(?:\\\\.[^'\\\\]*+)*+'", "string");
+  appendRule("\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"", "string");
   appendRule("'[^']*'", "string");
-  appendRule("`(?:\\\\.|[^`\\\\])*`", "string");
+  appendRule("`[^`\\\\]*+(?:\\\\.[^`\\\\]*+)*+`", "string");
 
   return rules;
 }

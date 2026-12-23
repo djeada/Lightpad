@@ -234,6 +234,7 @@ QVector<MultiLineBlock> MarkdownSyntaxPlugin::multiLineBlocks() const {
   MultiLineBlock frontmatterBlock;
   frontmatterBlock.startPattern = QRegularExpression("^---\\s*$");
   frontmatterBlock.endPattern = QRegularExpression("^(---|\\.\\.\\.)\\s*$");
+  frontmatterBlock.firstLineOnly = true;
   blocks.append(frontmatterBlock);
 
   return blocks;

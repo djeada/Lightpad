@@ -15,12 +15,16 @@ QString markerLabel(const QString &line, const QLatin1String &marker) {
   return line.mid(marker.size()).trimmed();
 }
 
-bool isSeparator(const QString &line) {
-  if (!line.startsWith(kSeparator)) {
-    return false;
-  }
+// Git writes exactly seven characters. A longer run is text, such as the line
+// under a heading, or a conflict inside the shared original.
+bool isMarker(const QString &line, const QLatin1String &marker) {
+  return line.startsWith(marker) &&
+         (line.size() == marker.size() || line.at(marker.size()).isSpace());
+}
 
-  return line.trimmed().count(QLatin1Char('=')) == line.trimmed().size();
+bool isSeparator(const QString &line) {
+  return isMarker(line, kSeparator) &&
+         QStringView(line).mid(kSeparator.size()).trimmed().isEmpty();
 }
 
 } // namespace
@@ -104,6 +108,7 @@ void ConflictFileResolver::clear() {
   m_oursLabel.clear();
   m_theirsLabel.clear();
   m_loaded = false;
+  m_ambiguous = false;
   m_trailingNewline = true;
 }
 
@@ -132,7 +137,7 @@ bool ConflictFileResolver::load(const QString &content) {
   int index = 0;
   while (index < lines.size()) {
     const QString &line = lines.at(index);
-    if (!line.startsWith(kOursMarker)) {
+    if (!isMarker(line, kOursMarker)) {
       pending.append(line);
       ++index;
       continue;
@@ -150,23 +155,26 @@ bool ConflictFileResolver::load(const QString &content) {
       const QString &current = lines.at(cursor);
       region.rawLines.append(current);
 
-      if (current.startsWith(kOursMarker)) {
+      if (isMarker(current, kOursMarker)) {
 
         break;
       }
-      if (current.startsWith(kBaseMarker) && section == 0) {
+      if (isMarker(current, kBaseMarker) && section == 0) {
         region.hasBase = true;
         region.baseLabel = markerLabel(current, kBaseMarker);
         section = 1;
         ++cursor;
         continue;
       }
-      if (isSeparator(current) && section < 2) {
-        section = 2;
-        ++cursor;
-        continue;
+      if (isSeparator(current)) {
+        if (section < 2) {
+          section = 2;
+          ++cursor;
+          continue;
+        }
+        m_ambiguous = true;
       }
-      if (current.startsWith(kTheirsMarker) && section == 2) {
+      if (isMarker(current, kTheirsMarker) && section == 2) {
         region.theirsLabel = markerLabel(current, kTheirsMarker);
         complete = true;
         ++cursor;
@@ -188,6 +196,7 @@ bool ConflictFileResolver::load(const QString &content) {
     }
 
     if (!complete) {
+      m_ambiguous = true;
       pending.append(line);
       ++index;
       continue;

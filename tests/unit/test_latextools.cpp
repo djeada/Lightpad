@@ -9,6 +9,9 @@ class TestLatexTools : public QObject {
   Q_OBJECT
 
 private slots:
+  void testNewFileIsItsOwnDocument();
+  void testMainFileForAnIncludedFile();
+  void testLogNamesTheFile();
   void testExtractSections();
   void testExtractSectionsStarred();
   void testExtractSectionsWithLabels();
@@ -547,6 +550,68 @@ void TestLatexTools::testResolveIncludePathAddsExtension() {
 
   QString resolved = LatexTools::resolveIncludePath("nonexistent", dir.path());
   QVERIFY(resolved.endsWith("nonexistent.tex"));
+}
+
+void TestLatexTools::testMainFileForAnIncludedFile() {
+  QTemporaryDir dir;
+  QVERIFY(QDir(dir.path()).mkpath("chapters"));
+  const auto write = [&dir](const QString &name, const QByteArray &text) {
+    QFile file(dir.filePath(name));
+    if (!file.open(QIODevice::WriteOnly))
+      qFatal("cannot write test file");
+    file.write(text);
+    return dir.filePath(name);
+  };
+  const QString other = write("a.tex", "\\documentclass{article}\n");
+  const QString thesis =
+      write("thesis.tex", "\\documentclass{book}\n\\input{chapters/one}\n");
+  QCOMPARE(LatexTools::mainFileFor(thesis), thesis);
+  QCOMPARE(LatexTools::mainFileFor(write("chapters/one.tex", "One\n")), thesis);
+  QCOMPARE(LatexTools::mainFileFor(
+               write("chapters/two.tex", "% !TEX root = ../a.tex\nTwo\n")),
+           other);
+}
+
+void TestLatexTools::testLogNamesTheFile() {
+  // From pdfTeX, with a parenthesis left open in the text.
+  const QString log =
+      "(./main.tex\n"
+      "(/usr/share/texlive/texmf-dist/tex/latex/base/article.cls\n"
+      "Document Class: article 2023/05/17 v1.4n Standard class\n"
+      "(/usr/share/texlive/texmf-dist/tex/latex/base/size10.clo))\n"
+      "(./chapters/one.tex\n"
+      "./chapters/one.tex:2: Undefined control sequence.\n"
+      "l.2 (see \\undefinedthing\n"
+      "                        (here\n"
+      "Overfull \\hbox (12.3pt too wide) in paragraph at lines 3--4\n"
+      "[]\\OT1/cmr/m/n/10 text (with one\n"
+      "\n"
+      "LaTeX Warning: Citation `a' undefined on input line 9.\n"
+      ")\n"
+      "\n"
+      "LaTeX Warning: Reference `b' undefined on input line 5.\n"
+      ")\n";
+  QHash<QString, QString> files;
+  for (const LatexLogEntry &entry : LatexTools::parseLatexLog(log))
+    files[entry.message.section(' ', 0, 0)] = entry.file;
+  QCOMPARE(files.value("Undefined"), QString("./chapters/one.tex"));
+  QCOMPARE(files.value("Citation"), QString("./chapters/one.tex"));
+  QCOMPARE(files.value("Reference"), QString("./main.tex"));
+}
+
+void TestLatexTools::testNewFileIsItsOwnDocument() {
+  QTemporaryDir dir;
+  const auto write = [&dir](const QString &name, const QByteArray &text) {
+    QFile file(dir.filePath(name));
+    if (!file.open(QIODevice::WriteOnly))
+      qFatal("cannot write test file");
+    file.write(text);
+    return dir.filePath(name);
+  };
+  const QString letter = write("letter.tex", "\\documentclass{letter}\n");
+  const QString paper = write("paper.tex", "\n");
+  QCOMPARE(LatexTools::mainFileFor(paper), paper);
+  QCOMPARE(LatexTools::mainFileFor(write("part.tex", "Text\n")), letter);
 }
 
 QTEST_MAIN(TestLatexTools)

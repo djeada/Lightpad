@@ -84,6 +84,8 @@ private slots:
   void testPytestDiscoveryParseEmpty();
 
   void testGoTestDiscoveryParse();
+  void testGoPackagesAndOutput();
+  void testGoTestDiscoveryNamesPackages();
   void testGoTestDiscoveryParseEmpty();
 
   void testCargoTestDiscoveryParse();
@@ -1544,6 +1546,61 @@ void TestOutputParsers::testRustQualifiedDefinitions() {
   QCOMPARE(line, 5);
   QVERIFY(!TestSource::rustDefinition(project.path(), "fake::duplicate", &path,
                                       &line));
+}
+
+void TestOutputParsers::testGoPackagesAndOutput() {
+  // As printed by Go 1.26, without the times.
+  const QByteArray data =
+      R"({"ImportPath":"ex/bad [ex/bad.test]","Action":"build-output","Output":"# ex/bad [ex/bad.test]\n"}
+{"ImportPath":"ex/bad [ex/bad.test]","Action":"build-output","Output":"bad/bad_test.go:3:29: undefined: undefined\n"}
+{"ImportPath":"ex/bad [ex/bad.test]","Action":"build-fail"}
+{"Action":"run","Package":"ex/a","Test":"TestFoo"}
+{"Action":"output","Package":"ex/a","Test":"TestFoo","Output":"=== RUN   TestFoo\n"}
+{"Action":"output","Package":"ex/a","Test":"TestFoo","Output":"    a_test.go:3: boom\n"}
+{"Action":"output","Package":"ex/a","Test":"TestFoo","Output":"--- FAIL: TestFoo (0.00s)\n"}
+{"Action":"fail","Package":"ex/a","Test":"TestFoo","Elapsed":0}
+{"Action":"output","Package":"ex/a","Output":"FAIL\n"}
+{"Action":"fail","Package":"ex/a","Elapsed":0.001}
+{"Action":"run","Package":"ex/b","Test":"TestFoo"}
+{"Action":"pass","Package":"ex/b","Test":"TestFoo","Elapsed":0}
+{"Action":"pass","Package":"ex/b","Elapsed":0.002}
+{"Action":"output","Package":"ex/bad","Output":"FAIL\tex/bad [build failed]\n"}
+{"Action":"fail","Package":"ex/bad","Elapsed":0,"FailedBuild":"ex/bad [ex/bad.test]"}
+)";
+  JsonTestParser parser;
+  QList<TestResult> finished;
+  connect(&parser, &ITestOutputParser::testFinished,
+          [&](const TestResult &result) { finished << result; });
+  QSignalSpy output(&parser, &ITestOutputParser::outputLine);
+  parser.feed(data);
+  parser.finish();
+
+  QCOMPARE(finished.size(), 3);
+  QCOMPARE(finished[0].id, QString("ex/a/TestFoo"));
+  QCOMPARE(finished[0].status, TestStatus::Failed);
+  QCOMPARE(finished[0].message, QString("a_test.go:3: boom"));
+  QCOMPARE(finished[1].id, QString("ex/b/TestFoo"));
+  QCOMPARE(finished[1].status, TestStatus::Passed);
+  QCOMPARE(finished[2].suite, QString("ex/bad"));
+  QCOMPARE(finished[2].status, TestStatus::Errored);
+  QVERIFY(finished[2].message.contains("undefined: undefined"));
+  // The run output is text, not JSON.
+  QCOMPARE(output.at(1).first().toString(),
+           QString("bad/bad_test.go:3:29: undefined: undefined"));
+}
+
+void TestOutputParsers::testGoTestDiscoveryNamesPackages() {
+  const QString output =
+      R"({"Action":"start","Package":"ex/a"}
+{"Action":"output","Package":"ex/b/c","Output":"TestFoo\n"}
+{"Action":"output","Package":"ex/b/c","Output":"ok  \tex/b/c\t0.001s\n"}
+{"Action":"output","Package":"ex/a","Output":"TestFoo\n"}
+)";
+  const auto tests = GoTestDiscoveryAdapter::parseJsonListOutput(output);
+  QCOMPARE(tests.size(), 2);
+  QCOMPARE(tests[0].id, QString("ex/b/c/TestFoo"));
+  QCOMPARE(tests[1].id, QString("ex/a/TestFoo"));
+  QCOMPARE(tests[1].suite, QString("ex/a"));
 }
 
 QTEST_MAIN(TestOutputParsers)

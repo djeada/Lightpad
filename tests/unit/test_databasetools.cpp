@@ -65,6 +65,7 @@ private slots:
 
   void csvParseQuotesAndDelimiters();
   void csvInferTypes();
+  void csvKeepsPhoneNumbersAndLongIds();
   void csvCreateAndInsert();
   void csvRowWidthWarning();
 
@@ -507,6 +508,16 @@ void TestDatabaseTools::pagingPerEngine() {
            QString("SELECT * FROM t ORDER BY id\nOFFSET 30 ROWS FETCH NEXT 10 "
                    "ROWS ONLY;"));
   QVERIFY(ResultEdit::pagedSql(DbEngine::Sqlite, "SELECT 1", 0, 0).isEmpty());
+}
+
+void TestDatabaseTools::csvKeepsPhoneNumbersAndLongIds() {
+  const auto columns = CsvImport::inferColumns(
+      CsvImport::parse("phone,id,n\n+4912345,12345678901234567890,-5\n"
+                       "+4967890,2,7\n"));
+  QCOMPARE(columns.size(), 3);
+  QCOMPARE(columns[0].kind, CsvImport::ColumnKind::Text);
+  QCOMPARE(columns[1].kind, CsvImport::ColumnKind::Text);
+  QCOMPARE(columns[2].kind, CsvImport::ColumnKind::Integer);
 }
 
 QTEST_MAIN(TestDatabaseTools)

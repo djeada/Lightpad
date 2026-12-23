@@ -90,6 +90,8 @@ public:
   void addCursorAtNextOccurrence();
   void addCursorsToAllOccurrences();
   void clearExtraCursors();
+  void cut();
+  void copy();
   bool hasMultipleCursors() const;
   int cursorCount() const;
   void applyToAllCursors(const std::function<void(QTextCursor &)> &operation);
@@ -106,6 +108,8 @@ public:
   void foldToLevel(int level);
   void foldComments();
   void unfoldComments();
+  // Opens the folds that hide the line of the caret.
+  void revealCursorLine();
 
   void sortLinesAscending();
   void sortLinesDescending();
@@ -199,6 +203,8 @@ protected:
   bool viewportEvent(QEvent *event) override;
   void mouseReleaseEvent(QMouseEvent *event) override;
   void insertFromMimeData(const QMimeData *source) override;
+  QMimeData *createMimeDataFromSelection() const override;
+  void inputMethodEvent(QInputMethodEvent *event) override;
 
 private:
   MainWindow *mainWindow = nullptr;
@@ -265,6 +271,8 @@ private:
   QList<LspDiagnostic> m_diagnostics;
   QList<LspRange> m_occurrences;
   int m_textVersion = 0;
+  int m_lastBlockCount = 1;
+  void moveBreakpoints(int position, int added);
   QVector<QPair<QTextCursor, QString>> m_inlayHints;
 
   void setupTextArea();
@@ -277,6 +285,7 @@ private:
   void updateExtraSelections();
   void updateCursorPositionChangedCallbacks();
   void scheduleExtraSelectionsRefresh();
+  void foldsChanged();
   void insertCompletionItem(const CompletionItem &item);
   QString textUnderCursor() const;
   void showCompletionPopup();

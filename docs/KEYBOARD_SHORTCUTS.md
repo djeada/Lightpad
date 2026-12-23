@@ -6,11 +6,14 @@ This document lists all keyboard shortcuts available in Lightpad.
 
 | Shortcut | Action |
 |----------|--------|
-| `Ctrl+N` | New file |
+| `Ctrl+N` / `Ctrl+T` | New file |
 | `Ctrl+O` | Open file |
+| `Ctrl+P` | Go to file |
+| `Ctrl+E` | Recent files |
 | `Ctrl+S` | Save file |
 | `Ctrl+Shift+S` | Save As |
 | `Ctrl+W` | Close current tab |
+| `Ctrl+K`, `Ctrl+T` | Reopen the tab closed last |
 | `Ctrl+Q` | Quit application |
 
 ## File Explorer
@@ -76,6 +79,8 @@ Choose Current file, Selection, Open files, or Project in the panel. See
 
 | Shortcut | Action |
 |----------|--------|
+| `Ctrl+Shift+P` | Command palette |
+| `Ctrl+Shift+O` | Go to symbol in the file |
 | `Ctrl+G` | Go to line |
 | `Ctrl+Tab` | Next tab |
 | `Ctrl+Shift+Tab` | Previous tab |
@@ -88,16 +93,19 @@ Choose Current file, Selection, Open files, or Project in the panel. See
 | `Ctrl+End` | Go to end of file |
 | `Ctrl+Left` | Previous word |
 | `Ctrl+Right` | Next word |
-| `Alt+Left` | Navigate back |
-| `Alt+Right` | Navigate forward |
+| `Alt+Left` / `Alt+Right` | Go back / forward through the places you jumped from |
+
+Most of these are also in the **Go** menu.
 
 ## Code Editing
 
 | Shortcut | Action |
 |----------|--------|
 | `Ctrl+Space` | Trigger autocomplete |
-| `Ctrl+]` | Indent line |
-| `Ctrl+[` | Unindent line |
+| `Ctrl+]` | Indent the line or the selected lines |
+| `Ctrl+[` | Unindent the line or the selected lines |
+| `Ctrl+Shift+[` / `Ctrl+Shift+]` | Fold / unfold at the caret |
+| `Ctrl+K`, `Ctrl+0` / `Ctrl+K`, `Ctrl+J` | Fold / unfold everything |
 
 ## View
 
@@ -106,8 +114,9 @@ Choose Current file, Selection, Open files, or Project in the panel. See
 | `Ctrl++` / `Ctrl+=` | Zoom in |
 | `Ctrl+-` | Zoom out |
 | `Ctrl+0` | Reset zoom |
-| `F11` | Toggle fullscreen |
-| `Ctrl+B` | Toggle sidebar |
+| `F11` | Toggle fullscreen (steps into a call while debugging) |
+| `Ctrl+Shift+E` | Toggle the file explorer |
+| `Alt+Z` | Toggle word wrap |
 | `Ctrl+\`` | Toggle terminal |
 | `Ctrl+Shift+G` | Toggle Source Control |
 | `Ctrl+Shift+K` | Toggle Merge Conflicts panel |
@@ -367,12 +376,9 @@ When connected to a language server (see [Go to Definition](GO_TO_DEFINITION.md)
 | `Ctrl+.` | Quick fixes and refactorings |
 | `Ctrl+Shift+Space` | Parameter hints |
 
-## Customization
+## Finding a Shortcut
 
-Keyboard shortcuts can be customized in:
-- **Preferences** → **Keyboard Shortcuts**
-
-Or by editing the shortcuts configuration file:
-- Linux: `~/.config/lightpad/shortcuts.json`
-- Windows: `%APPDATA%/Local/Lightpad/shortcuts.json`
-- macOS: `~/Library/Application Support/Lightpad/shortcuts.json`
+**Help → Keyboard Shortcuts** lists the commands that have keys. Search it by
+name or by keys; Enter runs the selected command. The command palette shows the
+keys next to each command. Outside Vim mode the shortcuts are fixed; Vim mode has
+its own [mappings](#mappings-abbreviations-and-the-vimrc).

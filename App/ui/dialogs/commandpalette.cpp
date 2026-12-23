@@ -6,6 +6,18 @@
 #include <QSettings>
 #include <algorithm>
 
+namespace {
+// Keys that the window handles itself are written after a tab in the text.
+void describeAction(CommandItem &item) {
+  const QString text = item.action->text().remove('&');
+  const QString name = text.section('\t', 0, 0);
+  item.name = item.category.isEmpty() ? name : item.category + ": " + name;
+  item.shortcut = item.action->shortcut().toString(QKeySequence::NativeText);
+  if (item.shortcut.isEmpty())
+    item.shortcut = text.section('\t', 1);
+}
+} // namespace
+
 CommandPalette::CommandPalette(QWidget *parent)
     : StyledPopupDialog(parent), m_searchBox(nullptr), m_resultsList(nullptr),
       m_layout(nullptr) {
@@ -59,12 +71,9 @@ void CommandPalette::registerAction(QAction *action, const QString &category) {
   CommandItem item;
   item.id =
       action->objectName().isEmpty() ? action->text() : action->objectName();
-  item.name =
-      category.isEmpty() ? action->text() : category + ": " + action->text();
-  item.name.remove('&');
-  item.shortcut = action->shortcut().toString(QKeySequence::NativeText);
   item.category = category;
   item.action = action;
+  describeAction(item);
 
   m_commands.append(item);
 }
@@ -171,12 +180,7 @@ void CommandPalette::updateResults(const QString &query) {
     if (!command.action || !command.action->isEnabled() ||
         !command.action->isVisible())
       continue;
-    command.name = command.category.isEmpty()
-                       ? command.action->text()
-                       : command.category + ": " + command.action->text();
-    command.name.remove('&');
-    command.shortcut =
-        command.action->shortcut().toString(QKeySequence::NativeText);
+    describeAction(command);
     int score = 0;
     if (query.isEmpty()) {
 

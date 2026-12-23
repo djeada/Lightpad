@@ -174,7 +174,7 @@ void MainWindow::setupAiMenu() {
   m_aiToggleAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A));
   connect(m_aiToggleAction, &QAction::triggered, this, [this]() {
     ensureAiPanel();
-    if (aiDock->isVisible())
+    if (DockUtils::isInFront(aiDock))
       aiDock->hide();
     else
       showAiPanel();

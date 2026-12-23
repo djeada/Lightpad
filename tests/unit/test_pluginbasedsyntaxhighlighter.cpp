@@ -1,9 +1,11 @@
 #include "settings/theme.h"
 #include "syntax/cppsyntaxplugin.h"
+#include "syntax/csssyntaxplugin.h"
 #include "syntax/glslsyntaxplugin.h"
 #include "syntax/gosyntaxplugin.h"
 #include "syntax/hlslsyntaxplugin.h"
 #include "syntax/javasyntaxplugin.h"
+#include "syntax/jsonsyntaxplugin.h"
 #include "syntax/markdownsyntaxplugin.h"
 #include "syntax/metalsyntaxplugin.h"
 #include "syntax/pluginbasedsyntaxhighlighter.h"
@@ -12,6 +14,7 @@
 #include "syntax/shellsyntaxplugin.h"
 #include "syntax/typescriptsyntaxplugin.h"
 #include "syntax/wgslsyntaxplugin.h"
+#include "syntax/yamlsyntaxplugin.h"
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -40,6 +43,14 @@ pluginForLanguage(const QString &language) {
     plugin = std::make_unique<MetalSyntaxPlugin>();
   if (language == "wgsl")
     plugin = std::make_unique<WgslSyntaxPlugin>();
+  if (language == "json")
+    plugin = std::make_unique<JsonSyntaxPlugin>();
+  if (language == "css")
+    plugin = std::make_unique<CssSyntaxPlugin>();
+  if (language == "yaml")
+    plugin = std::make_unique<YamlSyntaxPlugin>();
+  if (language == "markdown")
+    plugin = std::make_unique<MarkdownSyntaxPlugin>();
   return plugin;
 }
 
@@ -64,6 +75,10 @@ class TestPluginBasedSyntaxHighlighter : public QObject {
   Q_OBJECT
 
 private slots:
+  void testVeryLongStrings();
+  void testEscapedQuotesStayInStrings_data();
+  void testEscapedQuotesStayInStrings();
+  void testMarkdownRuleIsNotAHeader();
   void testFaintColoursAreLifted();
   void testMemberAccess_data();
   void testMemberAccess();
@@ -793,6 +808,66 @@ void TestPluginBasedSyntaxHighlighter::testFaintColoursAreLifted() {
   const QColor comment = color(SyntaxTokenKind::Comment);
   QVERIFY(comment.lightness() > theme.singleLineCommentFormat.lightness());
   QVERIFY(comment.lightness() < theme.foregroundColor.lightness());
+}
+
+void TestPluginBasedSyntaxHighlighter::testEscapedQuotesStayInStrings_data() {
+  QTest::addColumn<QString>("language");
+  for (const char *name : {"go", "java", "typescript", "json", "hlsl", "metal",
+                           "wgsl", "css", "yaml"})
+    QTest::newRow(name) << name;
+}
+
+void TestPluginBasedSyntaxHighlighter::testEscapedQuotesStayInStrings() {
+  QFETCH(QString, language);
+  const auto plugin = pluginForLanguage(language);
+  QVERIFY(plugin);
+  Theme theme;
+  QTextDocument document;
+  PluginBasedSyntaxHighlighter highlighter(plugin.get(), theme, "", &document);
+  //                      0123456789012345678901
+  document.setPlainText(R"([ "ab \" cd", "\\", x ])");
+  highlighter.rehighlight();
+  const auto color = [&](int column) {
+    return formatAt(document, 0, column).foreground().color();
+  };
+  QCOMPARE(color(3), theme.quotationFormat);
+  QCOMPARE(color(9), theme.quotationFormat); // after the escaped quote
+  QVERIFY(color(12) != theme.quotationFormat);
+  QCOMPARE(color(15), theme.quotationFormat);
+  QVERIFY(color(20) != theme.quotationFormat); // "\\" ended
+}
+
+void TestPluginBasedSyntaxHighlighter::testMarkdownRuleIsNotAHeader() {
+  const auto plugin = pluginForLanguage("markdown");
+  Theme theme;
+  QTextDocument document;
+  PluginBasedSyntaxHighlighter highlighter(plugin.get(), theme, "", &document);
+  document.setPlainText("---\ntitle: x\n---\nplain\n\n---\n\nplain\n");
+  highlighter.rehighlight();
+  QVERIFY(formatAt(document, 1, 0) != QTextCharFormat());
+  QCOMPARE(formatAt(document, 7, 0), formatAt(document, 3, 0));
+}
+
+void TestPluginBasedSyntaxHighlighter::testVeryLongStrings() {
+  Theme theme;
+  for (const char *language : {"json", "typescript", "yaml", "go"}) {
+    const auto plugin = pluginForLanguage(language);
+    QVERIFY(plugin);
+    QTextDocument document;
+    PluginBasedSyntaxHighlighter highlighter(plugin.get(), theme, "",
+                                             &document);
+    // Embedded data, with a comment sign, and JSON inside of a string.
+    const QString text =
+        QString(40000, 'A') + "//" + QString("\\\"a").repeated(30000);
+    document.setPlainText("[\"" + text + "\", x, \"b\"]");
+    highlighter.rehighlight();
+    const int end = 2 + text.size();
+    for (const int column : {2, 45000, end - 1, end + 6})
+      QCOMPARE(formatAt(document, 0, column).foreground().color(),
+               theme.quotationFormat);
+    QVERIFY(formatAt(document, 0, end + 3).foreground().color() !=
+            theme.quotationFormat);
+  }
 }
 
 QTEST_MAIN(TestPluginBasedSyntaxHighlighter)

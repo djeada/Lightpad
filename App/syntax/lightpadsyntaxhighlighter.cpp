@@ -158,9 +158,10 @@ static void loadHighlightingRules(QVector<HighlightingRule> &highlightingRules,
 
   QTextCharFormat quotationFormat;
   quotationFormat.setForeground(colors.quotationFormat);
-  highlightingRules.append(HighlightingRule(
-      QRegularExpression(QStringLiteral("\"(?:\\\\.|[^\"\\\\])*\"")),
-      quotationFormat));
+  highlightingRules.append(
+      HighlightingRule(QRegularExpression(QStringLiteral(
+                           "\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"")),
+                       quotationFormat));
 
   QTextCharFormat functionFormat;
   functionFormat.setFontItalic(true);

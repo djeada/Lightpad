@@ -3,8 +3,10 @@
 
 #include "testconfiguration.h"
 #include <QHash>
+#include <QJsonObject>
 #include <QObject>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStringDecoder>
 
 class ITestOutputParser : public QObject {
@@ -71,7 +73,10 @@ public:
 
 private:
   void parseLine(const QString &line);
+  void parseGoEvent(const QJsonObject &event);
   QString m_buffer;
+  QHash<QString, QString> m_goOutput; // by package, or package/test
+  QSet<QString> m_goFailedPackages;
 };
 
 class PytestParser : public ITestOutputParser {
