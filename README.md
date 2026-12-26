@@ -73,7 +73,7 @@ SQLite, PostgreSQL, MySQL/MariaDB and SQL Server, with a schema browser and resu
 - Multiple cursors, split editors, minimap, breadcrumbs, Vim mode and a command palette
 - [Search and replace](docs/SEARCH_REPLACE.md) across selections, open editors or the project, with regex, previews and batch undo
 - [Recovery drafts](docs/DOCUMENT_RECOVERY.md) for unsaved and untitled documents
-- Viewers for images, CSV and TSV tables, and optionally PDF
+- Viewers for images and optional PDFs, plus [CSV and TSV tables](docs/USER_MANUAL.md#csv-and-tsv-files) with column filters, numeric sorting and export
 
 ### Run, debug and test
 - [Run and debug](docs/RUN_AND_DEBUG.md) the current file, or saved `launch.json` configurations and compounds

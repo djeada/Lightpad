@@ -420,24 +420,57 @@ onto additional lines.
   override; your choice is kept when you change the delimiter.
 - **Delimiter** — comma, semicolon, tab or pipe, detected from the first rows.
   Pick one from the list to force it; **Auto-detect** goes back to the guess.
-- **Sort** — click a column header; a second click reverses, a third restores
-  file order. Columns that hold only numbers sort by value, not as text. Row
-  numbers stay attached to their rows, so they always match the file.
-- **Filter** — the box matches text in any column, ignoring case. The first
-  match is selected, and the status line shows how many rows remain.
-- **Wrap text** — shows long cells over several lines (tables up to 20,000
-  rows). **Row details** shows the selected row in full, one field per
-  paragraph; it opens by itself when a cell in the first 200 rows is longer than 100
-  characters.
-- **Copy** — `Ctrl+C` copies the selected cells as tab-separated text, quoting
-  any cell that contains a tab, newline or quote, so it pastes into a
-  spreadsheet.
+- **Sort** — click a column header to sort, click again to reverse, then a
+  third time to restore file order. Numeric columns compare decimal values
+  exactly, even for long IDs. Row numbers stay attached to their source rows.
+- **Wrap text** — shows long cells over several lines in tables of up to
+  20,000 rows. **Row details** shows the selected row one field per paragraph.
+  It opens automatically for long cells in the first 200 rows.
 
-Quoted fields may hold delimiters, line breaks and doubled quotes, and both
-LF and CRLF line endings work. Text that is not valid UTF-8 is read as Latin-1,
-which the status line says. Files of 8 MB or more ask first, as for any large
-file; **Preview** shows the rows in the first 2 MB, and the status line says the
-file continues. A table shows at most 1,000,000 rows.
+#### Filter rows
+
+Start typing to find text in **Any column**, or pick a numbered column to
+search just that field. The numbers distinguish repeated column names. Dragging
+a column keeps the filter on the same field.
+
+| Rule | What matches |
+| --- | --- |
+| Contains, Equals, Starts with, Ends with | Literal text. Turn on **Match case** to distinguish uppercase and lowercase. |
+| Is empty, Is not empty | An empty field or a missing field in a short row counts as empty. Spaces count as text. |
+| Less than, At most, Greater than, At least | Numeric cells only. Use a decimal point or scientific notation like `1.5e3`. |
+
+For example, to find orders of 100 or more, choose the amount column, select
+**At least** and enter `100`. The first match is selected. The footer shows
+how many rows remain and flags invalid numbers. **Reset filter** restores all
+rows and the default search settings. A refresh keeps the filter. If the
+delimiter changes or the selected column disappears, the scope returns to
+**Any column**.
+
+#### Copy or export
+
+- Use `Ctrl+C` for selected cells or choose **Copy & export → Copy selection
+  with headers** to include the column names. The clipboard uses tabs between
+  fields and leaves gaps in a selected row empty.
+- Choose **Copy & export → Export visible rows as CSV** or **TSV** to save
+  every matching row, including those outside the viewport. The output follows
+  your sort order and the order of the columns on screen. It includes the
+  original header only when **First row is header** is checked.
+- Choose a different path from the source file. Lightpad writes UTF-8 and
+  keeps an existing destination intact if you cancel. The saved values come
+  from the table as it was when you chose the export command.
+
+Both operations use the full cell text. A field containing a delimiter, line
+break or double quote is quoted, and double quotes inside it are doubled.
+Values are preserved literally, including formulas that a spreadsheet may
+interpret when opening the file.
+
+#### Large files and previews
+
+Lightpad reads UTF-8 and falls back to Latin-1 for invalid input. The footer
+shows the encoding. Files of 8 MB or more prompt before opening. **Preview**
+shows complete records in the first 2 MB, even when a quoted field spans
+multiple lines. A table holds up to 1,000,000 records. If either limit cuts
+the table short, Lightpad asks before exporting the partial results.
 
 ### Line Numbers
 
