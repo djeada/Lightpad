@@ -7,11 +7,11 @@
 #include <QString>
 #include <QWidget>
 
+class CsvFilterBar;
 class QFile;
 class QCheckBox;
 class QComboBox;
 class QLabel;
-class QLineEdit;
 class QSplitter;
 class QTableView;
 class QTextBrowser;
@@ -69,7 +69,7 @@ private:
   void fitColumns();
   // Widths measured before the first show used the wrong font.
   bool m_refitOnShow = true;
-  void applyFilter(const QString &text);
+  void applyFilter();
   // Re-measures rows; `keepTopRow` keeps the row now at the top in place.
   void refreshRowHeights(bool keepTopRow = false);
   void updateInfo();
@@ -78,7 +78,7 @@ private:
   QWidget *m_bar = nullptr;
   QCheckBox *m_headerCheck = nullptr;
   QComboBox *m_delimiterCombo = nullptr;
-  QLineEdit *m_filterEdit = nullptr;
+  CsvFilterBar *m_filterBar = nullptr;
   QCheckBox *m_wrapCheck = nullptr;
   QCheckBox *m_detailsCheck = nullptr;
   QToolButton *m_textButton = nullptr;
@@ -87,7 +87,6 @@ private:
   QTextBrowser *m_details = nullptr;
   QWidget *m_footer = nullptr;
   QLabel *m_infoLabel = nullptr;
-  QTimer *m_filterTimer = nullptr;
   QTimer *m_rewrapTimer = nullptr;
 
   CsvTableModel *m_model = nullptr;

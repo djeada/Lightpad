@@ -43,7 +43,25 @@ private:
   QVector<bool> m_numericColumns;
 };
 
-// Filters rows by a substring in any column and sorts numeric columns by value.
+// The column is a source model index, independent of the order of the headers.
+struct CsvFilter {
+  enum class Mode {
+    Contains, Equals, StartsWith, EndsWith, Empty, NotEmpty,
+    Less, AtMost, Greater, AtLeast
+  };
+
+  QString text;
+  int column = -1; // Any column
+  Mode mode = Mode::Contains;
+  Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
+
+  bool needsText() const { return mode != Mode::Empty && mode != Mode::NotEmpty; }
+  bool isNumeric() const {
+    return mode == Mode::Less || mode == Mode::AtMost ||
+           mode == Mode::Greater || mode == Mode::AtLeast;
+  }
+};
+
 class CsvProxyModel : public QSortFilterProxyModel {
   Q_OBJECT
 
@@ -51,7 +69,9 @@ public:
   explicit CsvProxyModel(QObject *parent = nullptr);
 
   void setFilterText(const QString &text);
-  QString filterText() const { return m_filterText; }
+  QString filterText() const { return m_filter.text; }
+  void setFilter(const CsvFilter &filter);
+  bool filterValid() const;
 
 protected:
   bool filterAcceptsRow(int sourceRow,
@@ -60,7 +80,9 @@ protected:
                 const QModelIndex &right) const override;
 
 private:
-  QString m_filterText;
+  bool matches(const QString &value) const;
+  CsvFilter m_filter;
+  Csv::Number m_threshold{u""};
 };
 
 #endif

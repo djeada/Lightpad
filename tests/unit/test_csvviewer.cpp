@@ -3,10 +3,14 @@
 #include "ui/viewers/csvviewer.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
+#include <QComboBox>
 #include <QFile>
 #include <QGuiApplication>
 #include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSignalSpy>
@@ -60,12 +64,20 @@ private slots:
   void testProxyFilter();
   void testProxySortsNumbersByValue();
 
+  void testProxyOrdersExactDecimals();
+  void testProxyTextModesAndScope();
+  void testProxyEmptyAndMissingCells();
+  void testProxyNumericBoundaries();
+
   // Viewer
   void testLoadHeaderless();
   void testLoadWithHeader();
   void testControlsFitInASplitPane();
   void testToggleHeaderAndDelimiter();
   void testFilter();
+  void testFilterControls();
+  void testFilterSurvivesReload();
+  void testNumericFilterFeedback();
   void testFilterShowsFirstMatch();
   void testSortClickCycle();
   void testSelectionText();
@@ -350,6 +362,94 @@ void TestCsvViewer::testProxySortsNumbersByValue() {
 
 // ---------------------------------------------------------------- viewer
 
+void TestCsvViewer::testProxyOrdersExactDecimals() {
+  CsvTableModel model;
+  model.setTable(parseText("value\n18446744073709551617\n-1.2e3\n.50\n"
+                           "18446744073709551616\n+5E-1\n-0\n-1200.01\n"
+                           "1e400\n+0.0\n1e-400\n"),
+                 true);
+  QVERIFY(model.columnIsNumeric(0));
+  CsvProxyModel proxy;
+  proxy.setSourceModel(&model);
+
+  // The IDs differ by one. Equal values keep their original spelling and order.
+  proxy.sort(0, Qt::AscendingOrder);
+  QCOMPARE(column(proxy, 0),
+           (QStringList{"-1200.01", "-1.2e3", "-0", "+0.0", "1e-400", ".50",
+                        "+5E-1", "18446744073709551616", "18446744073709551617",
+                        "1e400"}));
+  proxy.setFilter({"18446744073709551616", 0, CsvFilter::Mode::Greater});
+  QCOMPARE(column(proxy, 0), (QStringList{"18446744073709551617", "1e400"}));
+}
+
+void TestCsvViewer::testProxyTextModesAndScope() {
+  using Mode = CsvFilter::Mode;
+  CsvTableModel model;
+  model.setTable(parseText("name,city\nAnn,Rome\nanna,Oslo\nJoann,Lima\n"
+                           "Bob,Ann Arbor\n"),
+                 true);
+  CsvProxyModel proxy;
+  proxy.setSourceModel(&model);
+
+  proxy.setFilter({"ann", 0, Mode::Contains});
+  QCOMPARE(column(proxy, 0), (QStringList{"Ann", "anna", "Joann"}));
+  proxy.setFilter({"ann", 0, Mode::Contains, Qt::CaseSensitive});
+  QCOMPARE(column(proxy, 0), (QStringList{"anna", "Joann"}));
+  proxy.setFilter({"ann", 0, Mode::Equals});
+  QCOMPARE(column(proxy, 0), (QStringList{"Ann"}));
+  proxy.setFilter({"ann", 0, Mode::Equals, Qt::CaseSensitive});
+  QCOMPARE(proxy.rowCount(), 0);
+  proxy.setFilter({"ann", 0, Mode::StartsWith});
+  QCOMPARE(column(proxy, 0), (QStringList{"Ann", "anna"}));
+  proxy.setFilter({"ann", 0, Mode::EndsWith});
+  QCOMPARE(column(proxy, 0), (QStringList{"Ann", "Joann"}));
+  proxy.setFilter({"Ann", -1, Mode::StartsWith, Qt::CaseSensitive});
+  QCOMPARE(column(proxy, 0), (QStringList{"Ann", "Bob"}));
+  proxy.setFilterText("ANN");
+  QCOMPARE(proxy.rowCount(), 4);
+}
+
+void TestCsvViewer::testProxyEmptyAndMissingCells() {
+  using Mode = CsvFilter::Mode;
+  CsvTableModel model;
+  model.setTable(parseText("id,note\n1,\n2\n3,  \n4,ok\n5,\"\"\n"), true);
+  CsvProxyModel proxy;
+  proxy.setSourceModel(&model);
+
+  proxy.setFilter({"ignored", 1, Mode::Empty});
+  QCOMPARE(column(proxy, 0), (QStringList{"1", "2", "5"}));
+  proxy.setFilter({"", 1, Mode::NotEmpty});
+  QCOMPARE(column(proxy, 0), (QStringList{"3", "4"}));
+  proxy.setFilter({"", -1, Mode::NotEmpty});
+  QCOMPARE(proxy.rowCount(), 5);
+}
+
+void TestCsvViewer::testProxyNumericBoundaries() {
+  using Mode = CsvFilter::Mode;
+  CsvTableModel model;
+  model.setTable(parseText("id,n\na,-3\nb, -2.50 \nc,-25e-1\nd,+1\ne,1e\n"
+                           "f,nan\ng,\nh,  \ni\n"),
+                 true);
+  CsvProxyModel proxy;
+  proxy.setSourceModel(&model);
+
+  proxy.setFilter({"-2.5", 1, Mode::Less});
+  QCOMPARE(column(proxy, 0), (QStringList{"a"}));
+  proxy.setFilter({"-2.5", 1, Mode::AtMost});
+  QCOMPARE(column(proxy, 0), (QStringList{"a", "b", "c"}));
+  proxy.setFilter({"-2.5", 1, Mode::Greater});
+  QCOMPARE(column(proxy, 0), (QStringList{"d"}));
+  proxy.setFilter({"-2.5", 1, Mode::AtLeast});
+  QCOMPARE(column(proxy, 0), (QStringList{"b", "c", "d"}));
+
+  proxy.setFilter({"-2e+", 1, Mode::AtLeast});
+  QVERIFY(!proxy.filterValid());
+  QCOMPARE(proxy.rowCount(), 0);
+  proxy.setFilter({"", 1, Mode::AtLeast});
+  QVERIFY(proxy.filterValid());
+  QCOMPARE(proxy.rowCount(), model.rowCount());
+}
+
 void TestCsvViewer::testLoadHeaderless() {
   // AG News layout: no header row, class number first, quoted text with commas.
   const QString path = write(
@@ -441,6 +541,83 @@ void TestCsvViewer::testFilter() {
 
   viewer.setFilterText(QString());
   QCOMPARE(viewer.visibleRowCount(), 3);
+}
+
+void TestCsvViewer::testFilterControls() {
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(
+      write("filters.csv", "id,tag,tag\n1,Ann,Bob\n2,ann,Ann\n3,,Ann\n")));
+  auto *scope = viewer.findChild<QComboBox *>("csvFilterColumn");
+  auto *mode = viewer.findChild<QComboBox *>("csvFilterMode");
+  auto *edit = viewer.findChild<QLineEdit *>("csvFilter");
+  auto *matchCase = viewer.findChild<QCheckBox *>("csvFilterCase");
+  auto *reset = viewer.findChild<QToolButton *>("csvFilterReset");
+  auto *table = viewer.findChild<QTableView *>("csvTable");
+  QVERIFY(scope && mode && edit && matchCase && reset && table);
+  QCOMPARE(scope->count(), 4);
+  QVERIFY(scope->itemText(2) != scope->itemText(3));
+  scope->setCurrentIndex(2);
+  table->horizontalHeader()->moveSection(1, 0);
+  edit->setText("Ann");
+  QTRY_COMPARE(viewer.visibleRowCount(), 2);
+  matchCase->setChecked(true);
+  QCOMPARE(viewer.visibleRowCount(), 1);
+  QCOMPARE(viewer.cellText(0, 0), QString("1"));
+  scope->setCurrentIndex(3);
+  QCOMPARE(viewer.visibleRowCount(), 2);
+  scope->setCurrentIndex(2);
+  mode->setCurrentIndex(mode->findData(int(CsvFilter::Mode::Empty)));
+  QVERIFY(!edit->isEnabled());
+  QVERIFY(!matchCase->isEnabled());
+  QCOMPARE(viewer.visibleRowCount(), 1);
+  QCOMPARE(viewer.cellText(0, 0), QString("3"));
+  viewer.setFirstRowIsHeader(false);
+  QCOMPARE(scope->currentIndex(), 2);
+  QVERIFY(scope->currentText().contains(viewer.columnName(1)));
+  reset->click();
+  QCOMPARE(viewer.visibleRowCount(), 4);
+  QCOMPARE(scope->currentIndex(), 0);
+  QCOMPARE(mode->currentIndex(), 0);
+  QVERIFY(!matchCase->isChecked());
+  QVERIFY(edit->isEnabled() && edit->text().isEmpty());
+}
+
+void TestCsvViewer::testFilterSurvivesReload() {
+  CsvViewer viewer;
+  const QString path = write("scope.csv", "name,city\nAnn,Rome\nRome,Oslo\n");
+  QVERIFY(viewer.loadFile(path));
+  auto *scope = viewer.findChild<QComboBox *>("csvFilterColumn");
+  QVERIFY(scope);
+  scope->setCurrentIndex(2);
+  viewer.setFilterText("Rome");
+  QCOMPARE(viewer.visibleRowCount(), 1);
+  write("scope.csv", "name,city\nAnn,Rome\nRome,Oslo\nMo,Rome\n");
+  QTRY_COMPARE(viewer.visibleRowCount(), 2);
+  QCOMPARE(scope->currentIndex(), 2);
+  viewer.setDelimiter(';');
+  QCOMPARE(scope->currentIndex(), 0);
+  QCOMPARE(viewer.visibleRowCount(), 3);
+  QVERIFY(viewer.loadFile(write("another.csv", "id,n\n1,3\n")));
+  QCOMPARE(viewer.visibleRowCount(), 1);
+}
+
+void TestCsvViewer::testNumericFilterFeedback() {
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(write("numeric.csv", "id,n\n1,10\n2,20\n")));
+  auto *mode = viewer.findChild<QComboBox *>("csvFilterMode");
+  auto *footer = viewer.findChild<QWidget *>("csvFooter");
+  QVERIFY(mode && footer);
+  auto *status = footer->findChild<QLabel *>();
+  QVERIFY(status);
+  mode->setCurrentIndex(mode->findData(int(CsvFilter::Mode::AtLeast)));
+  viewer.setFilterText("2e");
+  QCOMPARE(viewer.visibleRowCount(), 0);
+  QVERIFY(status->text().contains("Enter a number"));
+  viewer.setFilterText("2e2");
+  QVERIFY(status->text().contains("No matching rows"));
+  viewer.setFilterText("2e1");
+  QCOMPARE(viewer.visibleRowCount(), 1);
+  QCOMPARE(viewer.cellText(0, 0), QString("2"));
 }
 
 void TestCsvViewer::testFilterShowsFirstMatch() {

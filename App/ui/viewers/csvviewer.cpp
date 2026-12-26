@@ -1,6 +1,7 @@
 #include "csvviewer.h"
 #include "../../theme/colorcontrast.h"
 #include "../widgets/flowlayout.h"
+#include "csvfilterbar.h"
 #include "viewerreload.h"
 
 #include <QCheckBox>
@@ -13,7 +14,6 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
-#include <QLineEdit>
 #include <QLocale>
 #include <QMap>
 #include <QScrollBar>
@@ -38,7 +38,6 @@ constexpr int kLongCellChars = 100;
 constexpr int kWrapRowLimit = 20000;
 constexpr int kRowHeight = 26;
 constexpr int kDetailsMaxChars = 20000;
-constexpr int kFilterDelayMs = 150;
 constexpr int kRewrapDelayMs = 100;
 
 QString quoteForTsv(const QString &text) {
@@ -99,13 +98,6 @@ void CsvViewer::setupUi() {
   delimiterLayout->addWidget(m_delimiterCombo);
   barLayout->addWidget(delimiter);
 
-  m_filterEdit = new QLineEdit(m_bar);
-  m_filterEdit->setObjectName(QStringLiteral("csvFilter"));
-  m_filterEdit->setPlaceholderText(tr("Filter rows (any column)"));
-  m_filterEdit->setClearButtonEnabled(true);
-  m_filterEdit->setMinimumWidth(200);
-  barLayout->addWidget(m_filterEdit);
-
   m_wrapCheck = new QCheckBox(tr("Wrap text"), m_bar);
   m_wrapCheck->setToolTip(
       tr("Show long cells over several lines (up to %1 rows)")
@@ -122,6 +114,8 @@ void CsvViewer::setupUi() {
   m_textButton->setToolTip(tr("Open this file in the text editor"));
   barLayout->addWidget(m_textButton);
   layout->addWidget(m_bar);
+  m_filterBar = new CsvFilterBar(this);
+  layout->addWidget(m_filterBar);
 
   m_model = new CsvTableModel(this);
   m_proxy = new CsvProxyModel(this);
@@ -175,9 +169,6 @@ void CsvViewer::setupUi() {
   footerLayout->addWidget(m_infoLabel, 1);
   layout->addWidget(m_footer);
 
-  m_filterTimer = new QTimer(this);
-  m_filterTimer->setSingleShot(true);
-  m_filterTimer->setInterval(kFilterDelayMs);
   m_rewrapTimer = new QTimer(this);
   m_rewrapTimer->setSingleShot(true);
   m_rewrapTimer->setInterval(kRewrapDelayMs);
@@ -192,10 +183,8 @@ void CsvViewer::setupUi() {
     const QString choice = m_delimiterCombo->currentData().toString();
     setDelimiter(choice.isEmpty() ? QChar() : choice.at(0));
   });
-  connect(m_filterEdit, &QLineEdit::textChanged, this,
-          [this]() { m_filterTimer->start(); });
-  connect(m_filterTimer, &QTimer::timeout, this,
-          [this]() { applyFilter(m_filterEdit->text()); });
+  connect(m_filterBar, &CsvFilterBar::filterChanged, this,
+          &CsvViewer::applyFilter);
   connect(m_wrapCheck, &QCheckBox::toggled, this, &CsvViewer::setWrapText);
   connect(m_detailsCheck, &QCheckBox::toggled, this,
           &CsvViewer::setDetailsVisible);
@@ -229,19 +218,22 @@ void CsvViewer::applyStyle() {
 
   const QString css =
       QStringLiteral(
-          "QWidget#csvBar { background: %1; border-bottom: 1px solid %2; }"
+          "QWidget#csvBar { background: %1; }"
+          "QWidget#csvFilterBar { background: %1; border-bottom: 1px solid %2; }"
           "QWidget#csvFooter { background: %1; border-top: 1px solid %2; }"
           "QLabel#csvMuted { color: %3; background: transparent; padding: 0 "
           "4px; "
           "}"
           "QCheckBox { color: %4; spacing: 6px; }"
-          "QLineEdit#csvFilter, QComboBox#csvDelimiter { background: %5; "
+          "QLineEdit#csvFilter, QComboBox#csvDelimiter, "
+          "QComboBox#csvFilterColumn, QComboBox#csvFilterMode { background: %5; "
           "color: %4; border: 1px solid %2; border-radius: 4px; padding: 3px "
           "8px; }"
           "QLineEdit#csvFilter:focus { border-color: %6; }"
-          "QToolButton#csvTextButton { background: transparent; color: %4; "
+          "QToolButton { background: transparent; color: %4; "
           "border: 1px solid %2; border-radius: 4px; padding: 3px 10px; }"
-          "QToolButton#csvTextButton:hover { background: %7; }"
+          "QToolButton:hover { background: %7; }"
+          "QToolButton:disabled, QCheckBox:disabled { color: %3; }"
           "QTableView#csvTable { background: %5; alternate-background-color: "
           "%7; color: %4; border: none; gridline-color: %8; outline: none; "
           "selection-background-color: %6; selection-color: %9; }"
@@ -289,6 +281,10 @@ bool CsvViewer::loadFile(const QString &filePath, qint64 maxBytes) {
   }
   readText(file, maxBytes);
   m_lastError.clear();
+  if (filePath != m_filePath) {
+    const QSignalBlocker blocker(m_filterBar);
+    m_filterBar->reset();
+  }
   m_filePath = filePath;
   m_headerUserSet = false;
   m_delimiterChoice = QChar();
@@ -334,13 +330,17 @@ void CsvViewer::reload(bool keepPlace) {
   for (int c = 0; c < m_model->columnCount(); ++c)
     widths << m_table->columnWidth(c);
 
-  m_delimiter = m_delimiterChoice.isNull() ? Csv::detectDelimiter(m_text, m_previewCut)
-                                           : m_delimiterChoice;
+  const QChar previousDelimiter = m_delimiter;
+  m_delimiter = m_delimiterChoice.isNull()
+                    ? Csv::detectDelimiter(m_text, m_previewCut)
+                    : m_delimiterChoice;
   Csv::Table table = Csv::parse(m_text, m_delimiter, kMaxRows, m_previewCut);
   m_rowLimitHit = table.truncated;
   const bool header =
       m_headerUserSet ? m_headerWanted : Csv::looksLikeHeader(table);
   m_model->setTable(std::move(table), header);
+  m_filterBar->setColumns(*m_model, previousDelimiter == m_delimiter);
+  m_proxy->setFilter(m_filterBar->filter());
   {
     const QSignalBlocker blocker(m_headerCheck);
     m_headerCheck->setChecked(m_model->firstRowIsHeader());
@@ -406,8 +406,8 @@ void CsvViewer::refreshRowHeights(bool keepTopRow) {
   }
 }
 
-void CsvViewer::applyFilter(const QString &text) {
-  m_proxy->setFilterText(text);
+void CsvViewer::applyFilter() {
+  m_proxy->setFilter(m_filterBar->filter());
   refreshRowHeights();
   // Show the first match, not wherever the old selection happens to be.
   m_table->setCurrentIndex(m_proxy->rowCount() > 0 ? m_proxy->index(0, 0)
@@ -423,6 +423,11 @@ void CsvViewer::updateInfo() {
   const int shown = m_proxy->rowCount();
   QStringList parts;
   parts << QFileInfo(m_filePath).fileName();
+  if (!m_proxy->filterValid()) {
+    parts << tr("Enter a number such as -3.5 or 1e6");
+  } else if (total > 0 && shown == 0) {
+    parts << tr("No matching rows");
+  }
   parts << (shown == total
                 ? tr("%1 rows").arg(locale.toString(total))
                 : tr("%1 of %2 rows")
@@ -490,18 +495,15 @@ QString CsvViewer::cellText(int visibleRow, int column) const {
 }
 
 void CsvViewer::setFilterText(const QString &text) {
-  m_filterTimer->stop();
-  if (m_filterEdit->text() != text) {
-    const QSignalBlocker blocker(m_filterEdit);
-    m_filterEdit->setText(text);
-  }
-  applyFilter(text);
+  m_filterBar->setText(text);
 }
 
 void CsvViewer::setFirstRowIsHeader(bool firstRowIsHeader) {
   m_headerUserSet = true;
   m_headerWanted = firstRowIsHeader;
   m_model->setFirstRowIsHeader(firstRowIsHeader);
+  m_filterBar->setColumns(*m_model, true);
+  m_proxy->setFilter(m_filterBar->filter());
   {
     const QSignalBlocker blocker(m_headerCheck);
     m_headerCheck->setChecked(m_model->firstRowIsHeader());

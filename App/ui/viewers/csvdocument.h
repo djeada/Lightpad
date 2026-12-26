@@ -1,10 +1,13 @@
 #ifndef CSVDOCUMENT_H
 #define CSVDOCUMENT_H
 
+#include "csvnumber.h"
+
 #include <QByteArray>
 #include <QChar>
 #include <QString>
 #include <QStringList>
+#include <QStringView>
 #include <QVector>
 
 // Parsing and sniffing for delimited text. No widgets: everything here can be
@@ -42,6 +45,7 @@ Table parse(const QString &text, QChar delimiter, int maxRows = 0,
             bool completeRecordsOnly = false);
 
 // True for plain numbers such as 12, -3.5, .5 and 1e6 (not "nan" or "1,234").
+Number number(QStringView text);
 bool isNumeric(const QString &text);
 
 // Heuristic for "is the first record column names?": a column that is numeric

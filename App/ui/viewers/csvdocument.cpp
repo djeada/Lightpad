@@ -1,7 +1,6 @@
 #include "csvdocument.h"
 
 #include <QMap>
-#include <QRegularExpression>
 #include <QSet>
 #include <QStringDecoder>
 
@@ -168,11 +167,13 @@ QChar detectDelimiter(const QString &text, bool completeRecordsOnly) {
   return best;
 }
 
-bool isNumeric(const QString &text) {
-  static const QRegularExpression number(
-      QStringLiteral(R"(^\s*[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$)"));
-  return number.match(text).hasMatch();
+Number number(QStringView text) {
+  const auto trimmed = text.trimmed();
+  return Number(std::u16string_view(trimmed.utf16(),
+                                    static_cast<std::size_t>(trimmed.size())));
 }
+
+bool isNumeric(const QString &text) { return number(text).isValid(); }
 
 bool looksLikeHeader(const Table &table) {
   if (table.rows.size() < 2) {
