@@ -4,6 +4,8 @@
 #include <QSet>
 #include <QStringDecoder>
 
+#include <tuple>
+
 namespace Csv {
 
 namespace {
@@ -13,9 +15,9 @@ constexpr int kDelimiterSampleRows = 20;
 constexpr int kHeaderSampleRows = 50;
 constexpr int kHeaderLabelMaxChars = 64;
 
-bool hasMoreContent(const QString &text, int from) {
+bool hasMoreContent(const QString &text, int from, QChar delimiter) {
   for (int i = from; i < text.size(); ++i) {
-    if (!text.at(i).isSpace()) {
+    if (text.at(i) == delimiter || !text.at(i).isSpace()) {
       return true;
     }
   }
@@ -113,7 +115,7 @@ Table parse(const QString &text, QChar delimiter, int maxRows,
       }
       finishRecord();
       if (maxRows > 0 && table.rows.size() >= maxRows) {
-        table.truncated = hasMoreContent(text, i + 1);
+        table.truncated = hasMoreContent(text, i + 1, delimiter);
         return table;
       }
       continue;
@@ -137,7 +139,7 @@ QChar detectDelimiter(const QString &text, bool completeRecordsOnly) {
   const QString sample = text.left(kDelimiterSampleChars);
 
   QChar best = QLatin1Char(',');
-  int bestScore = 0;
+  std::tuple<bool, int, int> bestScore{};
   for (const QChar candidate : candidates) {
     const Table table = parse(sample, candidate, kDelimiterSampleRows,
                               completeRecordsOnly);
@@ -157,8 +159,11 @@ QChar detectDelimiter(const QString &text, bool completeRecordsOnly) {
     if (modeWidth < 2) {
       continue;
     }
-    // Rows that agree on a width matter most; more columns break ties.
-    const int score = modeCount * 1000 + modeWidth;
+    // A cut quoted field can look like many regular rows with the wrong
+    // delimiter. Prefer a preview that also explains the first record.
+    const bool fitsFirst =
+        completeRecordsOnly && table.rows.first().size() == modeWidth;
+    const auto score = std::make_tuple(fitsFirst, modeCount, modeWidth);
     if (score > bestScore) {
       bestScore = score;
       best = candidate;

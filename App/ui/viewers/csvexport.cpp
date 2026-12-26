@@ -107,7 +107,8 @@ bool ViewExport::save(const QString &path, QChar delimiter, QString &error,
   }
   const QFileInfo target(path);
   const QFileInfo source(m_source);
-  if (target == source || target.absoluteFilePath() == source.absoluteFilePath()) {
+  if (target.absoluteFilePath() == source.absoluteFilePath() ||
+      (source.exists() && target == source)) {
     error = QObject::tr("Choose a different file to keep the original intact.");
     return false;
   }

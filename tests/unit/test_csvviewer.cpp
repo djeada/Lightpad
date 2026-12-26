@@ -190,6 +190,9 @@ void TestCsvViewer::testMaxRowsTruncation() {
   const Csv::Table lastRowCut = Csv::parse(QStringLiteral("1\n2\n3"), ',', 2);
   QCOMPARE(lastRowCut.rows.size(), 2);
   QVERIFY(lastRowCut.truncated);
+
+  // Tabs delimit fields even when the remaining row contains no text.
+  QVERIFY(Csv::parse("1\t2\n\t\n", '\t', 1).truncated);
 }
 
 void TestCsvViewer::testUnterminatedQuote() {
@@ -214,6 +217,8 @@ void TestCsvViewer::testDetectDelimiter() {
            QChar(';'));
   // The delimiter that gives every row the same width beats one that doesn't.
   QCOMPARE(Csv::detectDelimiter(QStringLiteral("a;b\nc;d\ne;f, g, h, i\n")),
+           QChar(';'));
+  QCOMPARE(Csv::detectDelimiter("id;note\n1;ok\n2;\"a,b\nc,d\ne,f\n", true),
            QChar(';'));
 }
 
@@ -738,6 +743,7 @@ void TestCsvViewer::testExportFollowsTheView() {
 
   // Replacing the underlying table cannot change the pending export.
   QVERIFY(viewer.loadFile(write("replacement.csv", "a,b\n1,2\n")));
+  QVERIFY(QFile::remove(path));
   for (QChar delimiter : {QChar(','), QChar('\t')}) {
     QFile out(m_dir.filePath(delimiter == ',' ? "result.csv" : "result.tsv"));
     QString error;

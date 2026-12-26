@@ -44,8 +44,9 @@ QChar detectDelimiter(const QString &text, bool completeRecordsOnly = false);
 Table parse(const QString &text, QChar delimiter, int maxRows = 0,
             bool completeRecordsOnly = false);
 
-// True for plain numbers such as 12, -3.5, .5 and 1e6 (not "nan" or "1,234").
+// Parse a decimal after trimming surrounding whitespace.
 Number number(QStringView text);
+// True for numbers such as 12, -3.5, .5 and 1e6 (exponents up to ±1,000,000).
 bool isNumeric(const QString &text);
 
 // Heuristic for "is the first record column names?": a column that is numeric
