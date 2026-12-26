@@ -30,13 +30,16 @@ bool isSupportedCsvFormat(const QString &extension) {
   return ext == QLatin1String("csv") || ext == QLatin1String("tsv");
 }
 
-QString decode(const QByteArray &bytes, bool *wasUtf8) {
+QString decode(const QByteArray &bytes, bool *wasUtf8, bool previewCut) {
   QByteArray data = bytes;
   if (data.startsWith("\xEF\xBB\xBF")) {
     data.remove(0, 3);
   }
-  QStringDecoder decoder(QStringConverter::Utf8,
-                         QStringConverter::Flag::Stateless);
+  // A stateful decoder buffers an incomplete suffix for the next chunk.
+  // At real EOF the same bytes must still trigger the Latin-1 fallback.
+  const auto flags = previewCut ? QStringConverter::Flag::Default
+                                : QStringConverter::Flag::Stateless;
+  QStringDecoder decoder(QStringConverter::Utf8, flags);
   const QString text = decoder.decode(data);
   const bool valid = !decoder.hasError();
   if (wasUtf8) {
@@ -45,7 +48,8 @@ QString decode(const QByteArray &bytes, bool *wasUtf8) {
   return valid ? text : QString::fromLatin1(data);
 }
 
-Table parse(const QString &text, QChar delimiter, int maxRows) {
+Table parse(const QString &text, QChar delimiter, int maxRows,
+            bool completeRecordsOnly) {
   Table table;
   table.delimiter = delimiter;
   if (delimiter == QLatin1Char('"') || delimiter == QLatin1Char('\n') ||
@@ -120,15 +124,15 @@ Table parse(const QString &text, QChar delimiter, int maxRows) {
     atFieldStart = false;
     sawContent = true;
   }
-  finishRecord();
-  if (maxRows > 0 && table.rows.size() > maxRows) {
-    table.rows.resize(maxRows);
-    table.truncated = true;
+  // Only real EOF can terminate a record without a line break. A preview
+  // may even end on a line break inside a quoted field.
+  if (!completeRecordsOnly) {
+    finishRecord();
   }
   return table;
 }
 
-QChar detectDelimiter(const QString &text) {
+QChar detectDelimiter(const QString &text, bool completeRecordsOnly) {
   static const QChar candidates[] = {QLatin1Char(','), QLatin1Char(';'),
                                      QLatin1Char('\t'), QLatin1Char('|')};
   const QString sample = text.left(kDelimiterSampleChars);
@@ -136,7 +140,8 @@ QChar detectDelimiter(const QString &text) {
   QChar best = QLatin1Char(',');
   int bestScore = 0;
   for (const QChar candidate : candidates) {
-    const Table table = parse(sample, candidate, kDelimiterSampleRows);
+    const Table table = parse(sample, candidate, kDelimiterSampleRows,
+                              completeRecordsOnly);
     QMap<int, int> widths;
     for (const QStringList &row : table.rows) {
       ++widths[row.size()];

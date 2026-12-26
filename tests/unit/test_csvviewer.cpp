@@ -70,6 +70,9 @@ private slots:
   void testSortClickCycle();
   void testSelectionText();
   void testPreviewDropsPartialRecord();
+  void testPreviewRespectsQuotedRecordBoundaries();
+  void testPreviewHandlesCrAndSplitUtf8();
+  void testPreviewBeforeFirstRecord();
   void testWrapAndRestoreRowHeight();
   void testWrapKeepsScrollPosition();
   void testWrapRefusedOnHugeTables();
@@ -507,6 +510,58 @@ void TestCsvViewer::testSelectionText() {
 
   table->clearSelection();
   QCOMPARE(viewer.selectionText(), QString());
+}
+
+void TestCsvViewer::testPreviewRespectsQuotedRecordBoundaries() {
+  const QByteArray complete = "id;note\r\n1;\"one\r\ntwo\"\r\n";
+  const QByteArray partial = "2;\"a \"\"quote\"\"\r\n";
+  const QString path =
+      write("quoted.csv", complete + partial + "and more\";extra\r\n");
+
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(path, complete.size() + partial.size()));
+  QVERIFY(viewer.isTruncated());
+  QCOMPARE(viewer.delimiter(), QChar(';'));
+  QVERIFY(viewer.firstRowIsHeader());
+  QCOMPARE(viewer.dataRowCount(), 1);
+  QCOMPARE(viewer.columnCount(), 2);
+  QCOMPARE(viewer.cellText(0, 1), QStringLiteral("one\r\ntwo"));
+
+  // On a delimiter change the same bytes must be parsed again as a preview.
+  viewer.setDelimiter(';');
+  QCOMPARE(viewer.dataRowCount(), 1);
+  QVERIFY(viewer.loadFile(path));
+  QCOMPARE(viewer.dataRowCount(), 2);
+  QCOMPARE(viewer.columnCount(), 3);
+  QCOMPARE(viewer.cellText(1, 1), QStringLiteral("a \"quote\"\r\nand more"));
+}
+
+void TestCsvViewer::testPreviewHandlesCrAndSplitUtf8() {
+  const QByteArray prefix = "id,name\r1,caf\xC3\xA9\r2,\xF0\x9F";
+  const QString path = write("cr.csv", prefix + "\x8C\x8D\r");
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(path, prefix.size()));
+  QVERIFY(viewer.isTruncated());
+  QCOMPARE(viewer.dataRowCount(), 1);
+  QCOMPARE(viewer.cellText(0, 1), QStringLiteral("café"));
+
+  // A genuinely invalid byte earlier in a preview still selects Latin-1.
+  bool utf8 = true;
+  QCOMPARE(Csv::decode("caf\xE9\r2,x", &utf8, true),
+           QStringLiteral("café\r2,x"));
+  QVERIFY(!utf8);
+}
+
+void TestCsvViewer::testPreviewBeforeFirstRecord() {
+  const QString path = write("short.csv", "first,second\none,two\n");
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(path, 8));
+  QVERIFY(viewer.isTruncated());
+  QCOMPARE(viewer.dataRowCount(), 0);
+  QCOMPARE(viewer.columnCount(), 0);
+
+  // A partial tail with many commas must not outweigh the complete header.
+  QCOMPARE(Csv::detectDelimiter("name;note\none;a,b,c,d,e", true), QChar(';'));
 }
 
 void TestCsvViewer::testPreviewDropsPartialRecord() {

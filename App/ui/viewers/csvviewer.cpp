@@ -318,19 +318,10 @@ bool CsvViewer::loadFile(const QString &filePath, qint64 maxBytes) {
 
 void CsvViewer::readText(QFile &file, qint64 maxBytes) {
   const qint64 fileSize = file.size();
-  QByteArray bytes = maxBytes > 0 ? file.read(maxBytes) : file.readAll();
-  const bool cut = maxBytes > 0 && fileSize > maxBytes;
-  if (cut) {
-    // Drop the partial record at the cut, and any split multibyte character.
-    const int lastBreak = bytes.lastIndexOf('\n');
-    if (lastBreak > 0) {
-      bytes.truncate(lastBreak + 1);
-    }
-  }
-
+  const QByteArray bytes = maxBytes > 0 ? file.read(maxBytes) : file.readAll();
   m_fileSize = fileSize;
-  m_previewCut = cut;
-  m_text = Csv::decode(bytes, &m_utf8);
+  m_previewCut = maxBytes > 0 && fileSize > maxBytes;
+  m_text = Csv::decode(bytes, &m_utf8, m_previewCut);
 }
 
 void CsvViewer::reload(bool keepPlace) {
@@ -343,9 +334,9 @@ void CsvViewer::reload(bool keepPlace) {
   for (int c = 0; c < m_model->columnCount(); ++c)
     widths << m_table->columnWidth(c);
 
-  m_delimiter = m_delimiterChoice.isNull() ? Csv::detectDelimiter(m_text)
+  m_delimiter = m_delimiterChoice.isNull() ? Csv::detectDelimiter(m_text, m_previewCut)
                                            : m_delimiterChoice;
-  Csv::Table table = Csv::parse(m_text, m_delimiter, kMaxRows);
+  Csv::Table table = Csv::parse(m_text, m_delimiter, kMaxRows, m_previewCut);
   m_rowLimitHit = table.truncated;
   const bool header =
       m_headerUserSet ? m_headerWanted : Csv::looksLikeHeader(table);

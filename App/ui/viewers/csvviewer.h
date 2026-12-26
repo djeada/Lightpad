@@ -26,7 +26,7 @@ class CsvViewer : public QWidget {
 public:
   explicit CsvViewer(QWidget *parent = nullptr);
 
-  // `maxBytes` > 0 reads only the start of the file, up to its last full line.
+  // Byte-limited previews show only complete records, including quoted lines.
   bool loadFile(const QString &filePath, qint64 maxBytes = 0);
   QString lastError() const { return m_lastError; }
   QString getFilePath() const { return m_filePath; }
