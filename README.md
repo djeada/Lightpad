@@ -22,7 +22,7 @@
 
 - **Native, not a browser.** C++ and Qt 6 Widgets. Only the lines you see are highlighted, so long files stay quick to open and scroll.
 - **Private AI.** Models run on your own computer and AI requests are offline-only by default. No account and no usage data.
-- **You stay in control.** AI edits appear as a diff first. The agent asks before it changes a file or runs anything.
+- **Choose when the agent asks.** By default the agent edits files and runs commands automatically. Choose **Asks first** to review each step before it happens.
 - **One button to run or debug.** Lightpad finds the build, the program and the debugger for the current file.
 
 ## A closer look
