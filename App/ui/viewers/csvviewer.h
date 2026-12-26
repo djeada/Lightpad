@@ -18,8 +18,7 @@ class QTextBrowser;
 class QTimer;
 class QToolButton;
 
-// Read-only table view of a CSV or TSV file: sortable columns, a row filter, a
-// details pane that shows one row in full, header and delimiter detection.
+// Read-only CSV and TSV table with sorting, filtering, row details and export.
 class CsvViewer : public QWidget {
   Q_OBJECT
 
@@ -41,7 +40,7 @@ public:
   bool isTruncated() const { return m_previewCut || m_rowLimitHit; }
   QString columnName(int column) const;
   QString cellText(int visibleRow, int column) const;
-  QString selectionText() const;
+  QString selectionText(bool includeHeaders = false) const;
   bool wrapText() const { return m_wrapEnabled; }
   bool detailsVisible() const;
 
@@ -63,6 +62,8 @@ protected:
 
 private:
   void setupUi();
+  QToolButton *createExportButton();
+  void exportView(QChar delimiter);
   void applyStyle();
   void reload(bool keepPlace = false);
   void readText(QFile &file, qint64 maxBytes);

@@ -1,21 +1,26 @@
 #include "csvviewer.h"
 #include "../../theme/colorcontrast.h"
 #include "../widgets/flowlayout.h"
+#include "csvexport.h"
 #include "csvfilterbar.h"
 #include "viewerreload.h"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QEvent>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLocale>
-#include <QMap>
+#include <QMenu>
+#include <QMessageBox>
+#include <QProgressDialog>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -39,18 +44,6 @@ constexpr int kWrapRowLimit = 20000;
 constexpr int kRowHeight = 26;
 constexpr int kDetailsMaxChars = 20000;
 constexpr int kRewrapDelayMs = 100;
-
-QString quoteForTsv(const QString &text) {
-  const bool needsQuotes =
-      text.contains(QLatin1Char('\t')) || text.contains(QLatin1Char('\n')) ||
-      text.contains(QLatin1Char('\r')) || text.contains(QLatin1Char('"'));
-  if (!needsQuotes) {
-    return text;
-  }
-  QString quoted = text;
-  quoted.replace(QLatin1Char('"'), QStringLiteral("\"\""));
-  return QLatin1Char('"') + quoted + QLatin1Char('"');
-}
 
 } // namespace
 
@@ -112,6 +105,7 @@ void CsvViewer::setupUi() {
   m_textButton->setObjectName(QStringLiteral("csvTextButton"));
   m_textButton->setText(tr("Edit as text"));
   m_textButton->setToolTip(tr("Open this file in the text editor"));
+  barLayout->addWidget(createExportButton());
   barLayout->addWidget(m_textButton);
   layout->addWidget(m_bar);
   m_filterBar = new CsvFilterBar(this);
@@ -123,6 +117,7 @@ void CsvViewer::setupUi() {
 
   m_table = new QTableView(this);
   m_table->setObjectName(QStringLiteral("csvTable"));
+  m_table->setAccessibleName(tr("Table data"));
   m_table->setModel(m_proxy);
   m_table->setSortingEnabled(true);
   m_table->setAlternatingRowColors(true);
@@ -549,34 +544,91 @@ void CsvViewer::setDetailsVisible(bool visible) {
   updateDetails();
 }
 
-QString CsvViewer::selectionText() const {
-  const QModelIndexList selected = m_table->selectionModel()->selectedIndexes();
-  if (selected.isEmpty()) {
-    return QString();
-  }
-  QMap<int, QMap<int, QString>> grid;
-  int firstColumn = selected.first().column();
-  int lastColumn = firstColumn;
-  for (const QModelIndex &index : selected) {
-    grid[index.row()][index.column()] =
-        index.data(CsvTableModel::FullTextRole).toString();
-    firstColumn = qMin(firstColumn, index.column());
-    lastColumn = qMax(lastColumn, index.column());
-  }
-  QStringList lines;
-  for (auto row = grid.constBegin(); row != grid.constEnd(); ++row) {
-    QStringList cells;
-    for (int c = firstColumn; c <= lastColumn; ++c) {
-      cells << quoteForTsv(row.value().value(c));
-    }
-    lines << cells.join(QLatin1Char('\t'));
-  }
-  return lines.join(QLatin1Char('\n'));
+QString CsvViewer::selectionText(bool includeHeaders) const {
+  return Csv::selectionText(*m_table, includeHeaders);
 }
 
 void CsvViewer::copySelection() {
-  const QString text = selectionText();
-  if (!text.isEmpty()) {
-    QGuiApplication::clipboard()->setText(text);
+  if (m_table->selectionModel()->hasSelection()) {
+    QGuiApplication::clipboard()->setText(selectionText());
+  }
+}
+
+QToolButton *CsvViewer::createExportButton() {
+  auto *button = new QToolButton(m_bar);
+  button->setObjectName(QStringLiteral("csvExport"));
+  button->setText(tr("Copy && export"));
+  button->setPopupMode(QToolButton::InstantPopup);
+  auto *menu = new QMenu(button);
+  button->setMenu(menu);
+  auto *copy = menu->addAction(tr("Copy selection"));
+  auto *withHeaders = menu->addAction(tr("Copy selection with headers"));
+  withHeaders->setObjectName(QStringLiteral("csvCopyWithHeaders"));
+  menu->addSeparator();
+  auto *csv = menu->addAction(tr("Export visible rows as CSV…"));
+  auto *tsv = menu->addAction(tr("Export visible rows as TSV…"));
+  csv->setObjectName(QStringLiteral("csvSaveCsv"));
+  tsv->setObjectName(QStringLiteral("csvSaveTsv"));
+  connect(menu, &QMenu::aboutToShow, this, [this, copy, withHeaders, csv, tsv]() {
+    m_filterBar->flush();
+    const bool selected = m_table->selectionModel()->hasSelection();
+    copy->setEnabled(selected);
+    withHeaders->setEnabled(selected);
+    csv->setEnabled(visibleRowCount() > 0);
+    tsv->setEnabled(visibleRowCount() > 0);
+  });
+  connect(copy, &QAction::triggered, this, &CsvViewer::copySelection);
+  connect(withHeaders, &QAction::triggered, this, [this]() {
+    if (m_table->selectionModel()->hasSelection()) {
+      QGuiApplication::clipboard()->setText(selectionText(true));
+    }
+  });
+  connect(csv, &QAction::triggered, this, [this]() { exportView(','); });
+  connect(tsv, &QAction::triggered, this, [this]() { exportView('\t'); });
+  return button;
+}
+
+void CsvViewer::exportView(QChar delimiter) {
+  m_filterBar->flush();
+  if (!visibleRowCount()) {
+    return;
+  }
+  const Csv::ViewExport snapshot(*m_proxy, *m_table->horizontalHeader(),
+                                 m_filePath);
+  const QFileInfo source(m_filePath);
+  if (isTruncated() &&
+      QMessageBox::question(
+          this, tr("Export partial table?"),
+          tr("Only part of this file was loaded. Export the %1 visible data "
+             "rows from this preview?").arg(QLocale().toString(visibleRowCount())),
+          QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+    return;
+  }
+  const bool csv = delimiter == ',';
+  const QString suffix = csv ? QStringLiteral("csv") : QStringLiteral("tsv");
+  QFileDialog dialog(this, tr("Export visible rows"), source.absolutePath(),
+                     csv ? tr("CSV files (*.csv)") : tr("TSV files (*.tsv)"));
+  dialog.setAcceptMode(QFileDialog::AcceptSave);
+  dialog.setDefaultSuffix(suffix);
+  dialog.selectFile(source.completeBaseName() + "-filtered." + suffix);
+  if (!dialog.exec() || dialog.selectedFiles().isEmpty()) {
+    return;
+  }
+
+  QProgressDialog progress(tr("Exporting visible rows…"), tr("Cancel"), 0,
+                           snapshot.recordCount(), this);
+  progress.setWindowModality(Qt::WindowModal);
+  progress.setMinimumDuration(500);
+  progress.setAutoReset(false);
+  progress.setValue(0);
+  QString error;
+  const bool saved = snapshot.save(dialog.selectedFiles().first(), delimiter,
+                                   error, [&progress](int count) {
+                                     progress.setValue(count);
+                                     return !progress.wasCanceled();
+                                   });
+  progress.close();
+  if (!saved && !error.isEmpty()) {
+    QMessageBox::warning(this, tr("Could not export table"), error);
   }
 }

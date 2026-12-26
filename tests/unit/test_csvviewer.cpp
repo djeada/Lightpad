@@ -1,7 +1,9 @@
 #include "ui/viewers/csvdocument.h"
+#include "ui/viewers/csvexport.h"
 #include "ui/viewers/csvmodel.h"
 #include "ui/viewers/csvviewer.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -11,6 +13,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSignalSpy>
@@ -81,6 +84,11 @@ private slots:
   void testFilterShowsFirstMatch();
   void testSortClickCycle();
   void testSelectionText();
+  void testCopyInVisualOrder();
+  void testExportFollowsTheView();
+  void testExportHeaderlessAndRagged();
+  void testExportCancellationAndErrors();
+  void testMenuAppliesPendingFilter();
   void testPreviewDropsPartialRecord();
   void testPreviewRespectsQuotedRecordBoundaries();
   void testPreviewHandlesCrAndSplitUtf8();
@@ -687,6 +695,133 @@ void TestCsvViewer::testSelectionText() {
 
   table->clearSelection();
   QCOMPARE(viewer.selectionText(), QString());
+}
+
+void TestCsvViewer::testCopyInVisualOrder() {
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(
+      write("sparse.csv", "id,tag,city\n1,XX,Oslo\n2,YY,Rome\n3,ZZ,Lima\n")));
+  auto *table = viewer.findChild<QTableView *>("csvTable");
+  auto *copy = viewer.findChild<QAction *>("csvCopyWithHeaders");
+  QVERIFY(table && copy);
+  table->horizontalHeader()->moveSection(2, 0); // city, id, tag
+  table->sortByColumn(0, Qt::DescendingOrder);
+  auto *selection = table->selectionModel();
+  selection->clearSelection();
+  for (int c : {1, 2}) {
+    selection->select(table->model()->index(0, c), QItemSelectionModel::Select);
+  }
+  selection->select(table->model()->index(2, 0), QItemSelectionModel::Select);
+  QCOMPARE(viewer.selectionText(), QString("Lima\t\tZZ\n\t1\t"));
+  copy->trigger();
+  QCOMPARE(QGuiApplication::clipboard()->text(),
+           QString("city\tid\ttag\nLima\t\tZZ\n\t1\t"));
+  selection->clearSelection();
+  QVERIFY(viewer.selectionText(true).isEmpty());
+}
+
+void TestCsvViewer::testExportFollowsTheView() {
+  const QByteArray longText(502, 'x');
+  const auto path = write("original.csv",
+                          "id,label,note\n10,keep,\"a,b\"\n9,drop,no\n"
+                          "2,keep,\"café\t\"\"yes\"\"\r\n" + longText + "\"\n");
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(path));
+  viewer.setFilterText("keep");
+  auto *table = viewer.findChild<QTableView *>("csvTable");
+  auto *proxy = viewer.findChild<CsvProxyModel *>();
+  QVERIFY(table && proxy);
+  table->horizontalHeader()->moveSection(2, 0);
+  table->sortByColumn(0, Qt::AscendingOrder);
+  const Csv::ViewExport snapshot(*proxy, *table->horizontalHeader(), path);
+  QCOMPARE(snapshot.recordCount(), 3); // header and two matches
+
+  // Replacing the underlying table cannot change the pending export.
+  QVERIFY(viewer.loadFile(write("replacement.csv", "a,b\n1,2\n")));
+  for (QChar delimiter : {QChar(','), QChar('\t')}) {
+    QFile out(m_dir.filePath(delimiter == ',' ? "result.csv" : "result.tsv"));
+    QString error;
+    QVERIFY2(snapshot.save(out.fileName(), delimiter, error), qPrintable(error));
+    QVERIFY(out.open(QIODevice::ReadOnly));
+    const auto data = Csv::parse(QString::fromUtf8(out.readAll()), delimiter);
+    QCOMPARE(data.rows.size(), 3);
+    QCOMPARE(data.rows.at(0), (QStringList{"note", "id", "label"}));
+    const auto note = QStringLiteral("café\t\"yes\"\r\n") +
+                      QString::fromLatin1(longText);
+    QCOMPARE(data.rows.at(1), (QStringList{note, "2", "keep"}));
+    QCOMPARE(data.rows.at(2), (QStringList{"a,b", "10", "keep"}));
+  }
+}
+
+void TestCsvViewer::testExportHeaderlessAndRagged() {
+  CsvViewer viewer;
+  const auto path = write("ragged.csv", "1,cat\n2\n3,dog\n");
+  QVERIFY(viewer.loadFile(path));
+  viewer.setFirstRowIsHeader(false);
+  auto *table = viewer.findChild<QTableView *>("csvTable");
+  auto *proxy = viewer.findChild<CsvProxyModel *>();
+  QVERIFY(table && proxy);
+  const Csv::ViewExport ragged(*proxy, *table->horizontalHeader(), path);
+  QFile out(m_dir.filePath("ragged-export.tsv"));
+  QString error;
+  QVERIFY2(ragged.save(out.fileName(), '\t', error), qPrintable(error));
+  QVERIFY(out.open(QIODevice::ReadOnly));
+  QCOMPARE(out.readAll(), QByteArray("1\tcat\n2\t\n3\tdog\n"));
+  out.close();
+
+  const auto one = write("single.csv", "\"\"\n7\n");
+  QVERIFY(viewer.loadFile(one));
+  viewer.setFirstRowIsHeader(false);
+  const Csv::ViewExport single(*proxy, *table->horizontalHeader(), one);
+  QVERIFY2(single.save(out.fileName(), '\t', error), qPrintable(error));
+  QVERIFY(out.open(QIODevice::ReadOnly));
+  QCOMPARE(out.readAll(), QByteArray("\"\"\n7\n"));
+}
+
+void TestCsvViewer::testExportCancellationAndErrors() {
+  CsvViewer viewer;
+  const auto path = write("source.csv", "a,b\n1,2\n");
+  QVERIFY(viewer.loadFile(path));
+  auto *table = viewer.findChild<QTableView *>("csvTable");
+  auto *proxy = viewer.findChild<CsvProxyModel *>();
+  QVERIFY(table && proxy);
+  const Csv::ViewExport snapshot(*proxy, *table->horizontalHeader(), path);
+  QString error;
+  QVERIFY(!snapshot.save(path, '\t', error));
+  QVERIFY(!error.isEmpty());
+  QFile source(path);
+  QVERIFY(source.open(QIODevice::ReadOnly));
+  QCOMPARE(source.readAll(), QByteArray("a,b\n1,2\n"));
+  QVERIFY(!snapshot.save(m_dir.filePath("missing/data.csv"), ',', error));
+  QVERIFY(!error.isEmpty());
+  QFile existing(write("existing.csv", "original\n"));
+  QVERIFY(!snapshot.save(existing.fileName(), ',', error,
+                         [](int) { return false; }));
+  QVERIFY(error.isEmpty());
+  viewer.setFilterText("absent");
+  const Csv::ViewExport empty(*proxy, *table->horizontalHeader(), path);
+  QVERIFY(!empty.save(existing.fileName(), ',', error));
+  QVERIFY(!error.isEmpty());
+  QVERIFY(existing.open(QIODevice::ReadOnly));
+  QCOMPARE(existing.readAll(), QByteArray("original\n"));
+}
+
+void TestCsvViewer::testMenuAppliesPendingFilter() {
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(write("menu.csv", "id,x\n1,a\n2,b\n")));
+  auto *edit = viewer.findChild<QLineEdit *>("csvFilter");
+  auto *button = viewer.findChild<QToolButton *>("csvExport");
+  auto *csv = viewer.findChild<QAction *>("csvSaveCsv");
+  auto *tsv = viewer.findChild<QAction *>("csvSaveTsv");
+  QVERIFY(edit && button && button->menu() && csv && tsv);
+  edit->setText("absent");
+  QVERIFY(QMetaObject::invokeMethod(button->menu(), "aboutToShow"));
+  QCOMPARE(viewer.visibleRowCount(), 0);
+  QVERIFY(!csv->isEnabled() && !tsv->isEnabled());
+  edit->setText("b");
+  QVERIFY(QMetaObject::invokeMethod(button->menu(), "aboutToShow"));
+  QCOMPARE(viewer.visibleRowCount(), 1);
+  QVERIFY(csv->isEnabled() && tsv->isEnabled());
 }
 
 void TestCsvViewer::testPreviewRespectsQuotedRecordBoundaries() {
