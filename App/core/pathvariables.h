@@ -21,7 +21,11 @@ inline QString relativeTo(const QString &root, const QString &path) {
     return path;
   }
   const QString relative = QDir(root).relativeFilePath(path);
-  return relative.startsWith(QLatin1String("..")) ? path : relative;
+  if (relative == QLatin1String("..") ||
+      relative.startsWith(QLatin1String("../"))) {
+    return path;
+  }
+  return relative;
 }
 
 // Variables describing a file and the workspace it belongs to. Values are
