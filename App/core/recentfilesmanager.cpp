@@ -116,6 +116,7 @@ void RecentFilesManager::clearAll() {
 int RecentFilesManager::maxFiles() const { return m_maxFiles; }
 
 void RecentFilesManager::setMaxFiles(int max) {
+  load();
   m_maxFiles = qMax(1, max);
 
   while (m_recentFiles.size() > m_maxFiles) {
