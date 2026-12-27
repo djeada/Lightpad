@@ -1,21 +1,26 @@
 #include "csvviewer.h"
 #include "../../theme/colorcontrast.h"
 #include "../widgets/flowlayout.h"
+#include "csvexport.h"
+#include "csvfilterbar.h"
 #include "viewerreload.h"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QEvent>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
-#include <QLineEdit>
 #include <QLocale>
-#include <QMap>
+#include <QMenu>
+#include <QMessageBox>
+#include <QProgressDialog>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -38,20 +43,7 @@ constexpr int kLongCellChars = 100;
 constexpr int kWrapRowLimit = 20000;
 constexpr int kRowHeight = 26;
 constexpr int kDetailsMaxChars = 20000;
-constexpr int kFilterDelayMs = 150;
 constexpr int kRewrapDelayMs = 100;
-
-QString quoteForTsv(const QString &text) {
-  const bool needsQuotes =
-      text.contains(QLatin1Char('\t')) || text.contains(QLatin1Char('\n')) ||
-      text.contains(QLatin1Char('\r')) || text.contains(QLatin1Char('"'));
-  if (!needsQuotes) {
-    return text;
-  }
-  QString quoted = text;
-  quoted.replace(QLatin1Char('"'), QStringLiteral("\"\""));
-  return QLatin1Char('"') + quoted + QLatin1Char('"');
-}
 
 } // namespace
 
@@ -99,13 +91,6 @@ void CsvViewer::setupUi() {
   delimiterLayout->addWidget(m_delimiterCombo);
   barLayout->addWidget(delimiter);
 
-  m_filterEdit = new QLineEdit(m_bar);
-  m_filterEdit->setObjectName(QStringLiteral("csvFilter"));
-  m_filterEdit->setPlaceholderText(tr("Filter rows (any column)"));
-  m_filterEdit->setClearButtonEnabled(true);
-  m_filterEdit->setMinimumWidth(200);
-  barLayout->addWidget(m_filterEdit);
-
   m_wrapCheck = new QCheckBox(tr("Wrap text"), m_bar);
   m_wrapCheck->setToolTip(
       tr("Show long cells over several lines (up to %1 rows)")
@@ -120,8 +105,11 @@ void CsvViewer::setupUi() {
   m_textButton->setObjectName(QStringLiteral("csvTextButton"));
   m_textButton->setText(tr("Edit as text"));
   m_textButton->setToolTip(tr("Open this file in the text editor"));
+  barLayout->addWidget(createExportButton());
   barLayout->addWidget(m_textButton);
   layout->addWidget(m_bar);
+  m_filterBar = new CsvFilterBar(this);
+  layout->addWidget(m_filterBar);
 
   m_model = new CsvTableModel(this);
   m_proxy = new CsvProxyModel(this);
@@ -129,6 +117,7 @@ void CsvViewer::setupUi() {
 
   m_table = new QTableView(this);
   m_table->setObjectName(QStringLiteral("csvTable"));
+  m_table->setAccessibleName(tr("Table data"));
   m_table->setModel(m_proxy);
   m_table->setSortingEnabled(true);
   m_table->setAlternatingRowColors(true);
@@ -175,9 +164,6 @@ void CsvViewer::setupUi() {
   footerLayout->addWidget(m_infoLabel, 1);
   layout->addWidget(m_footer);
 
-  m_filterTimer = new QTimer(this);
-  m_filterTimer->setSingleShot(true);
-  m_filterTimer->setInterval(kFilterDelayMs);
   m_rewrapTimer = new QTimer(this);
   m_rewrapTimer->setSingleShot(true);
   m_rewrapTimer->setInterval(kRewrapDelayMs);
@@ -192,10 +178,8 @@ void CsvViewer::setupUi() {
     const QString choice = m_delimiterCombo->currentData().toString();
     setDelimiter(choice.isEmpty() ? QChar() : choice.at(0));
   });
-  connect(m_filterEdit, &QLineEdit::textChanged, this,
-          [this]() { m_filterTimer->start(); });
-  connect(m_filterTimer, &QTimer::timeout, this,
-          [this]() { applyFilter(m_filterEdit->text()); });
+  connect(m_filterBar, &CsvFilterBar::filterChanged, this,
+          &CsvViewer::applyFilter);
   connect(m_wrapCheck, &QCheckBox::toggled, this, &CsvViewer::setWrapText);
   connect(m_detailsCheck, &QCheckBox::toggled, this,
           &CsvViewer::setDetailsVisible);
@@ -229,19 +213,22 @@ void CsvViewer::applyStyle() {
 
   const QString css =
       QStringLiteral(
-          "QWidget#csvBar { background: %1; border-bottom: 1px solid %2; }"
+          "QWidget#csvBar { background: %1; }"
+          "QWidget#csvFilterBar { background: %1; border-bottom: 1px solid %2; }"
           "QWidget#csvFooter { background: %1; border-top: 1px solid %2; }"
           "QLabel#csvMuted { color: %3; background: transparent; padding: 0 "
           "4px; "
           "}"
           "QCheckBox { color: %4; spacing: 6px; }"
-          "QLineEdit#csvFilter, QComboBox#csvDelimiter { background: %5; "
+          "QLineEdit#csvFilter, QComboBox#csvDelimiter, "
+          "QComboBox#csvFilterColumn, QComboBox#csvFilterMode { background: %5; "
           "color: %4; border: 1px solid %2; border-radius: 4px; padding: 3px "
           "8px; }"
           "QLineEdit#csvFilter:focus { border-color: %6; }"
-          "QToolButton#csvTextButton { background: transparent; color: %4; "
+          "QToolButton { background: transparent; color: %4; "
           "border: 1px solid %2; border-radius: 4px; padding: 3px 10px; }"
-          "QToolButton#csvTextButton:hover { background: %7; }"
+          "QToolButton:hover { background: %7; }"
+          "QToolButton:disabled, QCheckBox:disabled { color: %3; }"
           "QTableView#csvTable { background: %5; alternate-background-color: "
           "%7; color: %4; border: none; gridline-color: %8; outline: none; "
           "selection-background-color: %6; selection-color: %9; }"
@@ -289,6 +276,10 @@ bool CsvViewer::loadFile(const QString &filePath, qint64 maxBytes) {
   }
   readText(file, maxBytes);
   m_lastError.clear();
+  if (filePath != m_filePath) {
+    const QSignalBlocker blocker(m_filterBar);
+    m_filterBar->reset();
+  }
   m_filePath = filePath;
   m_headerUserSet = false;
   m_delimiterChoice = QChar();
@@ -318,19 +309,10 @@ bool CsvViewer::loadFile(const QString &filePath, qint64 maxBytes) {
 
 void CsvViewer::readText(QFile &file, qint64 maxBytes) {
   const qint64 fileSize = file.size();
-  QByteArray bytes = maxBytes > 0 ? file.read(maxBytes) : file.readAll();
-  const bool cut = maxBytes > 0 && fileSize > maxBytes;
-  if (cut) {
-    // Drop the partial record at the cut, and any split multibyte character.
-    const int lastBreak = bytes.lastIndexOf('\n');
-    if (lastBreak > 0) {
-      bytes.truncate(lastBreak + 1);
-    }
-  }
-
+  const QByteArray bytes = maxBytes > 0 ? file.read(maxBytes) : file.readAll();
   m_fileSize = fileSize;
-  m_previewCut = cut;
-  m_text = Csv::decode(bytes, &m_utf8);
+  m_previewCut = maxBytes > 0 && fileSize > maxBytes;
+  m_text = Csv::decode(bytes, &m_utf8, m_previewCut);
 }
 
 void CsvViewer::reload(bool keepPlace) {
@@ -343,13 +325,17 @@ void CsvViewer::reload(bool keepPlace) {
   for (int c = 0; c < m_model->columnCount(); ++c)
     widths << m_table->columnWidth(c);
 
-  m_delimiter = m_delimiterChoice.isNull() ? Csv::detectDelimiter(m_text)
-                                           : m_delimiterChoice;
-  Csv::Table table = Csv::parse(m_text, m_delimiter, kMaxRows);
+  const QChar previousDelimiter = m_delimiter;
+  m_delimiter = m_delimiterChoice.isNull()
+                    ? Csv::detectDelimiter(m_text, m_previewCut)
+                    : m_delimiterChoice;
+  Csv::Table table = Csv::parse(m_text, m_delimiter, kMaxRows, m_previewCut);
   m_rowLimitHit = table.truncated;
   const bool header =
       m_headerUserSet ? m_headerWanted : Csv::looksLikeHeader(table);
   m_model->setTable(std::move(table), header);
+  m_filterBar->setColumns(*m_model, previousDelimiter == m_delimiter);
+  m_proxy->setFilter(m_filterBar->filter());
   {
     const QSignalBlocker blocker(m_headerCheck);
     m_headerCheck->setChecked(m_model->firstRowIsHeader());
@@ -415,8 +401,8 @@ void CsvViewer::refreshRowHeights(bool keepTopRow) {
   }
 }
 
-void CsvViewer::applyFilter(const QString &text) {
-  m_proxy->setFilterText(text);
+void CsvViewer::applyFilter() {
+  m_proxy->setFilter(m_filterBar->filter());
   refreshRowHeights();
   // Show the first match, not wherever the old selection happens to be.
   m_table->setCurrentIndex(m_proxy->rowCount() > 0 ? m_proxy->index(0, 0)
@@ -432,6 +418,11 @@ void CsvViewer::updateInfo() {
   const int shown = m_proxy->rowCount();
   QStringList parts;
   parts << QFileInfo(m_filePath).fileName();
+  if (!m_proxy->filterValid()) {
+    parts << tr("Enter a number such as -3.5 or 1e6");
+  } else if (total > 0 && shown == 0) {
+    parts << tr("No matching rows");
+  }
   parts << (shown == total
                 ? tr("%1 rows").arg(locale.toString(total))
                 : tr("%1 of %2 rows")
@@ -499,18 +490,15 @@ QString CsvViewer::cellText(int visibleRow, int column) const {
 }
 
 void CsvViewer::setFilterText(const QString &text) {
-  m_filterTimer->stop();
-  if (m_filterEdit->text() != text) {
-    const QSignalBlocker blocker(m_filterEdit);
-    m_filterEdit->setText(text);
-  }
-  applyFilter(text);
+  m_filterBar->setText(text);
 }
 
 void CsvViewer::setFirstRowIsHeader(bool firstRowIsHeader) {
   m_headerUserSet = true;
   m_headerWanted = firstRowIsHeader;
   m_model->setFirstRowIsHeader(firstRowIsHeader);
+  m_filterBar->setColumns(*m_model, true);
+  m_proxy->setFilter(m_filterBar->filter());
   {
     const QSignalBlocker blocker(m_headerCheck);
     m_headerCheck->setChecked(m_model->firstRowIsHeader());
@@ -556,34 +544,91 @@ void CsvViewer::setDetailsVisible(bool visible) {
   updateDetails();
 }
 
-QString CsvViewer::selectionText() const {
-  const QModelIndexList selected = m_table->selectionModel()->selectedIndexes();
-  if (selected.isEmpty()) {
-    return QString();
-  }
-  QMap<int, QMap<int, QString>> grid;
-  int firstColumn = selected.first().column();
-  int lastColumn = firstColumn;
-  for (const QModelIndex &index : selected) {
-    grid[index.row()][index.column()] =
-        index.data(CsvTableModel::FullTextRole).toString();
-    firstColumn = qMin(firstColumn, index.column());
-    lastColumn = qMax(lastColumn, index.column());
-  }
-  QStringList lines;
-  for (auto row = grid.constBegin(); row != grid.constEnd(); ++row) {
-    QStringList cells;
-    for (int c = firstColumn; c <= lastColumn; ++c) {
-      cells << quoteForTsv(row.value().value(c));
-    }
-    lines << cells.join(QLatin1Char('\t'));
-  }
-  return lines.join(QLatin1Char('\n'));
+QString CsvViewer::selectionText(bool includeHeaders) const {
+  return Csv::selectionText(*m_table, includeHeaders);
 }
 
 void CsvViewer::copySelection() {
-  const QString text = selectionText();
-  if (!text.isEmpty()) {
-    QGuiApplication::clipboard()->setText(text);
+  if (m_table->selectionModel()->hasSelection()) {
+    QGuiApplication::clipboard()->setText(selectionText());
+  }
+}
+
+QToolButton *CsvViewer::createExportButton() {
+  auto *button = new QToolButton(m_bar);
+  button->setObjectName(QStringLiteral("csvExport"));
+  button->setText(tr("Copy && export"));
+  button->setPopupMode(QToolButton::InstantPopup);
+  auto *menu = new QMenu(button);
+  button->setMenu(menu);
+  auto *copy = menu->addAction(tr("Copy selection"));
+  auto *withHeaders = menu->addAction(tr("Copy selection with headers"));
+  withHeaders->setObjectName(QStringLiteral("csvCopyWithHeaders"));
+  menu->addSeparator();
+  auto *csv = menu->addAction(tr("Export visible rows as CSV…"));
+  auto *tsv = menu->addAction(tr("Export visible rows as TSV…"));
+  csv->setObjectName(QStringLiteral("csvSaveCsv"));
+  tsv->setObjectName(QStringLiteral("csvSaveTsv"));
+  connect(menu, &QMenu::aboutToShow, this, [this, copy, withHeaders, csv, tsv]() {
+    m_filterBar->flush();
+    const bool selected = m_table->selectionModel()->hasSelection();
+    copy->setEnabled(selected);
+    withHeaders->setEnabled(selected);
+    csv->setEnabled(visibleRowCount() > 0);
+    tsv->setEnabled(visibleRowCount() > 0);
+  });
+  connect(copy, &QAction::triggered, this, &CsvViewer::copySelection);
+  connect(withHeaders, &QAction::triggered, this, [this]() {
+    if (m_table->selectionModel()->hasSelection()) {
+      QGuiApplication::clipboard()->setText(selectionText(true));
+    }
+  });
+  connect(csv, &QAction::triggered, this, [this]() { exportView(','); });
+  connect(tsv, &QAction::triggered, this, [this]() { exportView('\t'); });
+  return button;
+}
+
+void CsvViewer::exportView(QChar delimiter) {
+  m_filterBar->flush();
+  if (!visibleRowCount()) {
+    return;
+  }
+  const Csv::ViewExport snapshot(*m_proxy, *m_table->horizontalHeader(),
+                                 m_filePath);
+  const QFileInfo source(m_filePath);
+  if (isTruncated() &&
+      QMessageBox::question(
+          this, tr("Export partial table?"),
+          tr("Only part of this file was loaded. Export the %1 visible data "
+             "rows from this preview?").arg(QLocale().toString(visibleRowCount())),
+          QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+    return;
+  }
+  const bool csv = delimiter == ',';
+  const QString suffix = csv ? QStringLiteral("csv") : QStringLiteral("tsv");
+  QFileDialog dialog(this, tr("Export visible rows"), source.absolutePath(),
+                     csv ? tr("CSV files (*.csv)") : tr("TSV files (*.tsv)"));
+  dialog.setAcceptMode(QFileDialog::AcceptSave);
+  dialog.setDefaultSuffix(suffix);
+  dialog.selectFile(source.completeBaseName() + "-filtered." + suffix);
+  if (!dialog.exec() || dialog.selectedFiles().isEmpty()) {
+    return;
+  }
+
+  QProgressDialog progress(tr("Exporting visible rows…"), tr("Cancel"), 0,
+                           snapshot.recordCount(), this);
+  progress.setWindowModality(Qt::WindowModal);
+  progress.setMinimumDuration(500);
+  progress.setAutoReset(false);
+  progress.setValue(0);
+  QString error;
+  const bool saved = snapshot.save(dialog.selectedFiles().first(), delimiter,
+                                   error, [&progress](int count) {
+                                     progress.setValue(count);
+                                     return !progress.wasCanceled();
+                                   });
+  progress.close();
+  if (!saved && !error.isEmpty()) {
+    QMessageBox::warning(this, tr("Could not export table"), error);
   }
 }

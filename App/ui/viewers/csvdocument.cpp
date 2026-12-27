@@ -1,9 +1,10 @@
 #include "csvdocument.h"
 
 #include <QMap>
-#include <QRegularExpression>
 #include <QSet>
 #include <QStringDecoder>
+
+#include <tuple>
 
 namespace Csv {
 
@@ -14,9 +15,9 @@ constexpr int kDelimiterSampleRows = 20;
 constexpr int kHeaderSampleRows = 50;
 constexpr int kHeaderLabelMaxChars = 64;
 
-bool hasMoreContent(const QString &text, int from) {
+bool hasMoreContent(const QString &text, int from, QChar delimiter) {
   for (int i = from; i < text.size(); ++i) {
-    if (!text.at(i).isSpace()) {
+    if (text.at(i) == delimiter || !text.at(i).isSpace()) {
       return true;
     }
   }
@@ -30,13 +31,16 @@ bool isSupportedCsvFormat(const QString &extension) {
   return ext == QLatin1String("csv") || ext == QLatin1String("tsv");
 }
 
-QString decode(const QByteArray &bytes, bool *wasUtf8) {
+QString decode(const QByteArray &bytes, bool *wasUtf8, bool previewCut) {
   QByteArray data = bytes;
   if (data.startsWith("\xEF\xBB\xBF")) {
     data.remove(0, 3);
   }
-  QStringDecoder decoder(QStringConverter::Utf8,
-                         QStringConverter::Flag::Stateless);
+  // A stateful decoder buffers an incomplete suffix for the next chunk.
+  // At real EOF the same bytes must still trigger the Latin-1 fallback.
+  const auto flags = previewCut ? QStringConverter::Flag::Default
+                                : QStringConverter::Flag::Stateless;
+  QStringDecoder decoder(QStringConverter::Utf8, flags);
   const QString text = decoder.decode(data);
   const bool valid = !decoder.hasError();
   if (wasUtf8) {
@@ -45,7 +49,8 @@ QString decode(const QByteArray &bytes, bool *wasUtf8) {
   return valid ? text : QString::fromLatin1(data);
 }
 
-Table parse(const QString &text, QChar delimiter, int maxRows) {
+Table parse(const QString &text, QChar delimiter, int maxRows,
+            bool completeRecordsOnly) {
   Table table;
   table.delimiter = delimiter;
   if (delimiter == QLatin1Char('"') || delimiter == QLatin1Char('\n') ||
@@ -110,7 +115,7 @@ Table parse(const QString &text, QChar delimiter, int maxRows) {
       }
       finishRecord();
       if (maxRows > 0 && table.rows.size() >= maxRows) {
-        table.truncated = hasMoreContent(text, i + 1);
+        table.truncated = hasMoreContent(text, i + 1, delimiter);
         return table;
       }
       continue;
@@ -120,23 +125,24 @@ Table parse(const QString &text, QChar delimiter, int maxRows) {
     atFieldStart = false;
     sawContent = true;
   }
-  finishRecord();
-  if (maxRows > 0 && table.rows.size() > maxRows) {
-    table.rows.resize(maxRows);
-    table.truncated = true;
+  // Only real EOF can terminate a record without a line break. A preview
+  // may even end on a line break inside a quoted field.
+  if (!completeRecordsOnly) {
+    finishRecord();
   }
   return table;
 }
 
-QChar detectDelimiter(const QString &text) {
+QChar detectDelimiter(const QString &text, bool completeRecordsOnly) {
   static const QChar candidates[] = {QLatin1Char(','), QLatin1Char(';'),
                                      QLatin1Char('\t'), QLatin1Char('|')};
   const QString sample = text.left(kDelimiterSampleChars);
 
   QChar best = QLatin1Char(',');
-  int bestScore = 0;
+  std::tuple<bool, int, int> bestScore{};
   for (const QChar candidate : candidates) {
-    const Table table = parse(sample, candidate, kDelimiterSampleRows);
+    const Table table = parse(sample, candidate, kDelimiterSampleRows,
+                              completeRecordsOnly);
     QMap<int, int> widths;
     for (const QStringList &row : table.rows) {
       ++widths[row.size()];
@@ -153,8 +159,11 @@ QChar detectDelimiter(const QString &text) {
     if (modeWidth < 2) {
       continue;
     }
-    // Rows that agree on a width matter most; more columns break ties.
-    const int score = modeCount * 1000 + modeWidth;
+    // A cut quoted field can look like many regular rows with the wrong
+    // delimiter. Prefer a preview that also explains the first record.
+    const bool fitsFirst =
+        completeRecordsOnly && table.rows.first().size() == modeWidth;
+    const auto score = std::make_tuple(fitsFirst, modeCount, modeWidth);
     if (score > bestScore) {
       bestScore = score;
       best = candidate;
@@ -163,11 +172,13 @@ QChar detectDelimiter(const QString &text) {
   return best;
 }
 
-bool isNumeric(const QString &text) {
-  static const QRegularExpression number(
-      QStringLiteral(R"(^\s*[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$)"));
-  return number.match(text).hasMatch();
+Number number(QStringView text) {
+  const auto trimmed = text.trimmed();
+  return Number(std::u16string_view(trimmed.utf16(),
+                                    static_cast<std::size_t>(trimmed.size())));
 }
+
+bool isNumeric(const QString &text) { return number(text).isValid(); }
 
 bool looksLikeHeader(const Table &table) {
   if (table.rows.size() < 2) {

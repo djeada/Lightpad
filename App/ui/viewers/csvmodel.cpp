@@ -135,23 +135,85 @@ QVariant CsvTableModel::headerData(int section, Qt::Orientation orientation,
 CsvProxyModel::CsvProxyModel(QObject *parent) : QSortFilterProxyModel(parent) {}
 
 void CsvProxyModel::setFilterText(const QString &text) {
-  if (text == m_filterText) {
+  CsvFilter filter;
+  filter.text = text;
+  setFilter(filter);
+}
+
+void CsvProxyModel::setFilter(const CsvFilter &filter) {
+  if (m_filter.text == filter.text && m_filter.column == filter.column &&
+      m_filter.mode == filter.mode &&
+      m_filter.sensitivity == filter.sensitivity) {
     return;
   }
-  m_filterText = text;
+  m_filter = filter;
+  if (filter.isNumeric()) {
+    m_threshold = Csv::number(filter.text);
+  }
   invalidateFilter();
 }
 
+bool CsvProxyModel::filterValid() const {
+  return !m_filter.isNumeric() || m_filter.text.isEmpty() ||
+         m_threshold.isValid();
+}
+
+bool CsvProxyModel::matches(const QString &value) const {
+  using Mode = CsvFilter::Mode;
+  const auto &text = m_filter.text;
+  const auto cs = m_filter.sensitivity;
+  switch (m_filter.mode) {
+  case Mode::Contains:
+    return value.contains(text, cs);
+  case Mode::Equals:
+    return value.compare(text, cs) == 0;
+  case Mode::StartsWith:
+    return value.startsWith(text, cs);
+  case Mode::EndsWith:
+    return value.endsWith(text, cs);
+  case Mode::Empty:
+    return value.isEmpty();
+  case Mode::NotEmpty:
+    return !value.isEmpty();
+  default:
+    break;
+  }
+
+  const auto number = Csv::number(value);
+  if (!number.isValid()) {
+    return false;
+  }
+  switch (m_filter.mode) {
+  case Mode::Less:
+    return number < m_threshold;
+  case Mode::AtMost:
+    return !(m_threshold < number);
+  case Mode::Greater:
+    return m_threshold < number;
+  case Mode::AtLeast:
+    return !(number < m_threshold);
+  default:
+    return false;
+  }
+}
+
 bool CsvProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex &) const {
-  if (m_filterText.isEmpty()) {
+  if (m_filter.needsText() && m_filter.text.isEmpty()) {
     return true;
+  }
+  if (!filterValid()) {
+    return false;
   }
   const auto *model = qobject_cast<const CsvTableModel *>(sourceModel());
   if (!model) {
     return true;
   }
+  if (m_filter.column >= 0) {
+    return m_filter.column < model->columnCount() &&
+           matches(model->cell(sourceRow, m_filter.column));
+  }
   for (int c = 0; c < model->columnCount(); ++c) {
-    if (model->cell(sourceRow, c).contains(m_filterText, Qt::CaseInsensitive)) {
+    if (matches(model->cell(sourceRow, c))) {
       return true;
     }
   }
@@ -167,15 +229,7 @@ bool CsvProxyModel::lessThan(const QModelIndex &left,
   const QString a = model->cell(left.row(), left.column());
   const QString b = model->cell(right.row(), right.column());
   if (model->columnIsNumeric(left.column())) {
-    bool aOk = false;
-    bool bOk = false;
-    const double x = a.toDouble(&aOk);
-    const double y = b.toDouble(&bOk);
-    // Blank cells sort before numbers.
-    if (aOk && bOk) {
-      return x < y;
-    }
-    return !aOk && bOk;
+    return Csv::number(a) < Csv::number(b);
   }
   return QString::compare(a, b, Qt::CaseInsensitive) < 0;
 }

@@ -1,12 +1,19 @@
 #include "ui/viewers/csvdocument.h"
+#include "ui/viewers/csvexport.h"
 #include "ui/viewers/csvmodel.h"
 #include "ui/viewers/csvviewer.h"
 
+#include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
+#include <QComboBox>
 #include <QFile>
 #include <QGuiApplication>
 #include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSignalSpy>
@@ -60,16 +67,32 @@ private slots:
   void testProxyFilter();
   void testProxySortsNumbersByValue();
 
+  void testProxyOrdersExactDecimals();
+  void testProxyTextModesAndScope();
+  void testProxyEmptyAndMissingCells();
+  void testProxyNumericBoundaries();
+
   // Viewer
   void testLoadHeaderless();
   void testLoadWithHeader();
   void testControlsFitInASplitPane();
   void testToggleHeaderAndDelimiter();
   void testFilter();
+  void testFilterControls();
+  void testFilterSurvivesReload();
+  void testNumericFilterFeedback();
   void testFilterShowsFirstMatch();
   void testSortClickCycle();
   void testSelectionText();
+  void testCopyInVisualOrder();
+  void testExportFollowsTheView();
+  void testExportHeaderlessAndRagged();
+  void testExportCancellationAndErrors();
+  void testMenuAppliesPendingFilter();
   void testPreviewDropsPartialRecord();
+  void testPreviewRespectsQuotedRecordBoundaries();
+  void testPreviewHandlesCrAndSplitUtf8();
+  void testPreviewBeforeFirstRecord();
   void testWrapAndRestoreRowHeight();
   void testWrapKeepsScrollPosition();
   void testWrapRefusedOnHugeTables();
@@ -167,6 +190,9 @@ void TestCsvViewer::testMaxRowsTruncation() {
   const Csv::Table lastRowCut = Csv::parse(QStringLiteral("1\n2\n3"), ',', 2);
   QCOMPARE(lastRowCut.rows.size(), 2);
   QVERIFY(lastRowCut.truncated);
+
+  // Tabs delimit fields even when the remaining row contains no text.
+  QVERIFY(Csv::parse("1\t2\n\t\n", '\t', 1).truncated);
 }
 
 void TestCsvViewer::testUnterminatedQuote() {
@@ -191,6 +217,8 @@ void TestCsvViewer::testDetectDelimiter() {
            QChar(';'));
   // The delimiter that gives every row the same width beats one that doesn't.
   QCOMPARE(Csv::detectDelimiter(QStringLiteral("a;b\nc;d\ne;f, g, h, i\n")),
+           QChar(';'));
+  QCOMPARE(Csv::detectDelimiter("id;note\n1;ok\n2;\"a,b\nc,d\ne,f\n", true),
            QChar(';'));
 }
 
@@ -347,6 +375,94 @@ void TestCsvViewer::testProxySortsNumbersByValue() {
 
 // ---------------------------------------------------------------- viewer
 
+void TestCsvViewer::testProxyOrdersExactDecimals() {
+  CsvTableModel model;
+  model.setTable(parseText("value\n18446744073709551617\n-1.2e3\n.50\n"
+                           "18446744073709551616\n+5E-1\n-0\n-1200.01\n"
+                           "1e400\n+0.0\n1e-400\n"),
+                 true);
+  QVERIFY(model.columnIsNumeric(0));
+  CsvProxyModel proxy;
+  proxy.setSourceModel(&model);
+
+  // The IDs differ by one. Equal values keep their original spelling and order.
+  proxy.sort(0, Qt::AscendingOrder);
+  QCOMPARE(column(proxy, 0),
+           (QStringList{"-1200.01", "-1.2e3", "-0", "+0.0", "1e-400", ".50",
+                        "+5E-1", "18446744073709551616", "18446744073709551617",
+                        "1e400"}));
+  proxy.setFilter({"18446744073709551616", 0, CsvFilter::Mode::Greater});
+  QCOMPARE(column(proxy, 0), (QStringList{"18446744073709551617", "1e400"}));
+}
+
+void TestCsvViewer::testProxyTextModesAndScope() {
+  using Mode = CsvFilter::Mode;
+  CsvTableModel model;
+  model.setTable(parseText("name,city\nAnn,Rome\nanna,Oslo\nJoann,Lima\n"
+                           "Bob,Ann Arbor\n"),
+                 true);
+  CsvProxyModel proxy;
+  proxy.setSourceModel(&model);
+
+  proxy.setFilter({"ann", 0, Mode::Contains});
+  QCOMPARE(column(proxy, 0), (QStringList{"Ann", "anna", "Joann"}));
+  proxy.setFilter({"ann", 0, Mode::Contains, Qt::CaseSensitive});
+  QCOMPARE(column(proxy, 0), (QStringList{"anna", "Joann"}));
+  proxy.setFilter({"ann", 0, Mode::Equals});
+  QCOMPARE(column(proxy, 0), (QStringList{"Ann"}));
+  proxy.setFilter({"ann", 0, Mode::Equals, Qt::CaseSensitive});
+  QCOMPARE(proxy.rowCount(), 0);
+  proxy.setFilter({"ann", 0, Mode::StartsWith});
+  QCOMPARE(column(proxy, 0), (QStringList{"Ann", "anna"}));
+  proxy.setFilter({"ann", 0, Mode::EndsWith});
+  QCOMPARE(column(proxy, 0), (QStringList{"Ann", "Joann"}));
+  proxy.setFilter({"Ann", -1, Mode::StartsWith, Qt::CaseSensitive});
+  QCOMPARE(column(proxy, 0), (QStringList{"Ann", "Bob"}));
+  proxy.setFilterText("ANN");
+  QCOMPARE(proxy.rowCount(), 4);
+}
+
+void TestCsvViewer::testProxyEmptyAndMissingCells() {
+  using Mode = CsvFilter::Mode;
+  CsvTableModel model;
+  model.setTable(parseText("id,note\n1,\n2\n3,  \n4,ok\n5,\"\"\n"), true);
+  CsvProxyModel proxy;
+  proxy.setSourceModel(&model);
+
+  proxy.setFilter({"ignored", 1, Mode::Empty});
+  QCOMPARE(column(proxy, 0), (QStringList{"1", "2", "5"}));
+  proxy.setFilter({"", 1, Mode::NotEmpty});
+  QCOMPARE(column(proxy, 0), (QStringList{"3", "4"}));
+  proxy.setFilter({"", -1, Mode::NotEmpty});
+  QCOMPARE(proxy.rowCount(), 5);
+}
+
+void TestCsvViewer::testProxyNumericBoundaries() {
+  using Mode = CsvFilter::Mode;
+  CsvTableModel model;
+  model.setTable(parseText("id,n\na,-3\nb, -2.50 \nc,-25e-1\nd,+1\ne,1e\n"
+                           "f,nan\ng,\nh,  \ni\n"),
+                 true);
+  CsvProxyModel proxy;
+  proxy.setSourceModel(&model);
+
+  proxy.setFilter({"-2.5", 1, Mode::Less});
+  QCOMPARE(column(proxy, 0), (QStringList{"a"}));
+  proxy.setFilter({"-2.5", 1, Mode::AtMost});
+  QCOMPARE(column(proxy, 0), (QStringList{"a", "b", "c"}));
+  proxy.setFilter({"-2.5", 1, Mode::Greater});
+  QCOMPARE(column(proxy, 0), (QStringList{"d"}));
+  proxy.setFilter({"-2.5", 1, Mode::AtLeast});
+  QCOMPARE(column(proxy, 0), (QStringList{"b", "c", "d"}));
+
+  proxy.setFilter({"-2e+", 1, Mode::AtLeast});
+  QVERIFY(!proxy.filterValid());
+  QCOMPARE(proxy.rowCount(), 0);
+  proxy.setFilter({"", 1, Mode::AtLeast});
+  QVERIFY(proxy.filterValid());
+  QCOMPARE(proxy.rowCount(), model.rowCount());
+}
+
 void TestCsvViewer::testLoadHeaderless() {
   // AG News layout: no header row, class number first, quoted text with commas.
   const QString path = write(
@@ -440,6 +556,83 @@ void TestCsvViewer::testFilter() {
   QCOMPARE(viewer.visibleRowCount(), 3);
 }
 
+void TestCsvViewer::testFilterControls() {
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(
+      write("filters.csv", "id,tag,tag\n1,Ann,Bob\n2,ann,Ann\n3,,Ann\n")));
+  auto *scope = viewer.findChild<QComboBox *>("csvFilterColumn");
+  auto *mode = viewer.findChild<QComboBox *>("csvFilterMode");
+  auto *edit = viewer.findChild<QLineEdit *>("csvFilter");
+  auto *matchCase = viewer.findChild<QCheckBox *>("csvFilterCase");
+  auto *reset = viewer.findChild<QToolButton *>("csvFilterReset");
+  auto *table = viewer.findChild<QTableView *>("csvTable");
+  QVERIFY(scope && mode && edit && matchCase && reset && table);
+  QCOMPARE(scope->count(), 4);
+  QVERIFY(scope->itemText(2) != scope->itemText(3));
+  scope->setCurrentIndex(2);
+  table->horizontalHeader()->moveSection(1, 0);
+  edit->setText("Ann");
+  QTRY_COMPARE(viewer.visibleRowCount(), 2);
+  matchCase->setChecked(true);
+  QCOMPARE(viewer.visibleRowCount(), 1);
+  QCOMPARE(viewer.cellText(0, 0), QString("1"));
+  scope->setCurrentIndex(3);
+  QCOMPARE(viewer.visibleRowCount(), 2);
+  scope->setCurrentIndex(2);
+  mode->setCurrentIndex(mode->findData(int(CsvFilter::Mode::Empty)));
+  QVERIFY(!edit->isEnabled());
+  QVERIFY(!matchCase->isEnabled());
+  QCOMPARE(viewer.visibleRowCount(), 1);
+  QCOMPARE(viewer.cellText(0, 0), QString("3"));
+  viewer.setFirstRowIsHeader(false);
+  QCOMPARE(scope->currentIndex(), 2);
+  QVERIFY(scope->currentText().contains(viewer.columnName(1)));
+  reset->click();
+  QCOMPARE(viewer.visibleRowCount(), 4);
+  QCOMPARE(scope->currentIndex(), 0);
+  QCOMPARE(mode->currentIndex(), 0);
+  QVERIFY(!matchCase->isChecked());
+  QVERIFY(edit->isEnabled() && edit->text().isEmpty());
+}
+
+void TestCsvViewer::testFilterSurvivesReload() {
+  CsvViewer viewer;
+  const QString path = write("scope.csv", "name,city\nAnn,Rome\nRome,Oslo\n");
+  QVERIFY(viewer.loadFile(path));
+  auto *scope = viewer.findChild<QComboBox *>("csvFilterColumn");
+  QVERIFY(scope);
+  scope->setCurrentIndex(2);
+  viewer.setFilterText("Rome");
+  QCOMPARE(viewer.visibleRowCount(), 1);
+  write("scope.csv", "name,city\nAnn,Rome\nRome,Oslo\nMo,Rome\n");
+  QTRY_COMPARE(viewer.visibleRowCount(), 2);
+  QCOMPARE(scope->currentIndex(), 2);
+  viewer.setDelimiter(';');
+  QCOMPARE(scope->currentIndex(), 0);
+  QCOMPARE(viewer.visibleRowCount(), 3);
+  QVERIFY(viewer.loadFile(write("another.csv", "id,n\n1,3\n")));
+  QCOMPARE(viewer.visibleRowCount(), 1);
+}
+
+void TestCsvViewer::testNumericFilterFeedback() {
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(write("numeric.csv", "id,n\n1,10\n2,20\n")));
+  auto *mode = viewer.findChild<QComboBox *>("csvFilterMode");
+  auto *footer = viewer.findChild<QWidget *>("csvFooter");
+  QVERIFY(mode && footer);
+  auto *status = footer->findChild<QLabel *>();
+  QVERIFY(status);
+  mode->setCurrentIndex(mode->findData(int(CsvFilter::Mode::AtLeast)));
+  viewer.setFilterText("2e");
+  QCOMPARE(viewer.visibleRowCount(), 0);
+  QVERIFY(status->text().contains("Enter a number"));
+  viewer.setFilterText("2e2");
+  QVERIFY(status->text().contains("No matching rows"));
+  viewer.setFilterText("2e1");
+  QCOMPARE(viewer.visibleRowCount(), 1);
+  QCOMPARE(viewer.cellText(0, 0), QString("2"));
+}
+
 void TestCsvViewer::testFilterShowsFirstMatch() {
   QByteArray csv = "k,v\n";
   for (int i = 0; i < 400; ++i) {
@@ -507,6 +700,186 @@ void TestCsvViewer::testSelectionText() {
 
   table->clearSelection();
   QCOMPARE(viewer.selectionText(), QString());
+}
+
+void TestCsvViewer::testCopyInVisualOrder() {
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(
+      write("sparse.csv", "id,tag,city\n1,XX,Oslo\n2,YY,Rome\n3,ZZ,Lima\n")));
+  auto *table = viewer.findChild<QTableView *>("csvTable");
+  auto *copy = viewer.findChild<QAction *>("csvCopyWithHeaders");
+  QVERIFY(table && copy);
+  table->horizontalHeader()->moveSection(2, 0); // city, id, tag
+  table->sortByColumn(0, Qt::DescendingOrder);
+  auto *selection = table->selectionModel();
+  selection->clearSelection();
+  for (int c : {1, 2}) {
+    selection->select(table->model()->index(0, c), QItemSelectionModel::Select);
+  }
+  selection->select(table->model()->index(2, 0), QItemSelectionModel::Select);
+  QCOMPARE(viewer.selectionText(), QString("Lima\t\tZZ\n\t1\t"));
+  copy->trigger();
+  QCOMPARE(QGuiApplication::clipboard()->text(),
+           QString("city\tid\ttag\nLima\t\tZZ\n\t1\t"));
+  selection->clearSelection();
+  QVERIFY(viewer.selectionText(true).isEmpty());
+}
+
+void TestCsvViewer::testExportFollowsTheView() {
+  const QByteArray longText(502, 'x');
+  const auto path = write("original.csv",
+                          "id,label,note\n10,keep,\"a,b\"\n9,drop,no\n"
+                          "2,keep,\"café\t\"\"yes\"\"\r\n" + longText + "\"\n");
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(path));
+  viewer.setFilterText("keep");
+  auto *table = viewer.findChild<QTableView *>("csvTable");
+  auto *proxy = viewer.findChild<CsvProxyModel *>();
+  QVERIFY(table && proxy);
+  table->horizontalHeader()->moveSection(2, 0);
+  table->sortByColumn(0, Qt::AscendingOrder);
+  const Csv::ViewExport snapshot(*proxy, *table->horizontalHeader(), path);
+  QCOMPARE(snapshot.recordCount(), 3); // header and two matches
+
+  // Replacing the underlying table cannot change the pending export.
+  QVERIFY(viewer.loadFile(write("replacement.csv", "a,b\n1,2\n")));
+  QVERIFY(QFile::remove(path));
+  for (QChar delimiter : {QChar(','), QChar('\t')}) {
+    QFile out(m_dir.filePath(delimiter == ',' ? "result.csv" : "result.tsv"));
+    QString error;
+    QVERIFY2(snapshot.save(out.fileName(), delimiter, error), qPrintable(error));
+    QVERIFY(out.open(QIODevice::ReadOnly));
+    const auto data = Csv::parse(QString::fromUtf8(out.readAll()), delimiter);
+    QCOMPARE(data.rows.size(), 3);
+    QCOMPARE(data.rows.at(0), (QStringList{"note", "id", "label"}));
+    const auto note = QStringLiteral("café\t\"yes\"\r\n") +
+                      QString::fromLatin1(longText);
+    QCOMPARE(data.rows.at(1), (QStringList{note, "2", "keep"}));
+    QCOMPARE(data.rows.at(2), (QStringList{"a,b", "10", "keep"}));
+  }
+}
+
+void TestCsvViewer::testExportHeaderlessAndRagged() {
+  CsvViewer viewer;
+  const auto path = write("ragged.csv", "1,cat\n2\n3,dog\n");
+  QVERIFY(viewer.loadFile(path));
+  viewer.setFirstRowIsHeader(false);
+  auto *table = viewer.findChild<QTableView *>("csvTable");
+  auto *proxy = viewer.findChild<CsvProxyModel *>();
+  QVERIFY(table && proxy);
+  const Csv::ViewExport ragged(*proxy, *table->horizontalHeader(), path);
+  QFile out(m_dir.filePath("ragged-export.tsv"));
+  QString error;
+  QVERIFY2(ragged.save(out.fileName(), '\t', error), qPrintable(error));
+  QVERIFY(out.open(QIODevice::ReadOnly));
+  QCOMPARE(out.readAll(), QByteArray("1\tcat\n2\t\n3\tdog\n"));
+  out.close();
+
+  const auto one = write("single.csv", "\"\"\n7\n");
+  QVERIFY(viewer.loadFile(one));
+  viewer.setFirstRowIsHeader(false);
+  const Csv::ViewExport single(*proxy, *table->horizontalHeader(), one);
+  QVERIFY2(single.save(out.fileName(), '\t', error), qPrintable(error));
+  QVERIFY(out.open(QIODevice::ReadOnly));
+  QCOMPARE(out.readAll(), QByteArray("\"\"\n7\n"));
+}
+
+void TestCsvViewer::testExportCancellationAndErrors() {
+  CsvViewer viewer;
+  const auto path = write("source.csv", "a,b\n1,2\n");
+  QVERIFY(viewer.loadFile(path));
+  auto *table = viewer.findChild<QTableView *>("csvTable");
+  auto *proxy = viewer.findChild<CsvProxyModel *>();
+  QVERIFY(table && proxy);
+  const Csv::ViewExport snapshot(*proxy, *table->horizontalHeader(), path);
+  QString error;
+  QVERIFY(!snapshot.save(path, '\t', error));
+  QVERIFY(!error.isEmpty());
+  QFile source(path);
+  QVERIFY(source.open(QIODevice::ReadOnly));
+  QCOMPARE(source.readAll(), QByteArray("a,b\n1,2\n"));
+  QVERIFY(!snapshot.save(m_dir.filePath("missing/data.csv"), ',', error));
+  QVERIFY(!error.isEmpty());
+  QFile existing(write("existing.csv", "original\n"));
+  QVERIFY(!snapshot.save(existing.fileName(), ',', error,
+                         [](int) { return false; }));
+  QVERIFY(error.isEmpty());
+  viewer.setFilterText("absent");
+  const Csv::ViewExport empty(*proxy, *table->horizontalHeader(), path);
+  QVERIFY(!empty.save(existing.fileName(), ',', error));
+  QVERIFY(!error.isEmpty());
+  QVERIFY(existing.open(QIODevice::ReadOnly));
+  QCOMPARE(existing.readAll(), QByteArray("original\n"));
+}
+
+void TestCsvViewer::testMenuAppliesPendingFilter() {
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(write("menu.csv", "id,x\n1,a\n2,b\n")));
+  auto *edit = viewer.findChild<QLineEdit *>("csvFilter");
+  auto *button = viewer.findChild<QToolButton *>("csvExport");
+  auto *csv = viewer.findChild<QAction *>("csvSaveCsv");
+  auto *tsv = viewer.findChild<QAction *>("csvSaveTsv");
+  QVERIFY(edit && button && button->menu() && csv && tsv);
+  edit->setText("absent");
+  QVERIFY(QMetaObject::invokeMethod(button->menu(), "aboutToShow"));
+  QCOMPARE(viewer.visibleRowCount(), 0);
+  QVERIFY(!csv->isEnabled() && !tsv->isEnabled());
+  edit->setText("b");
+  QVERIFY(QMetaObject::invokeMethod(button->menu(), "aboutToShow"));
+  QCOMPARE(viewer.visibleRowCount(), 1);
+  QVERIFY(csv->isEnabled() && tsv->isEnabled());
+}
+
+void TestCsvViewer::testPreviewRespectsQuotedRecordBoundaries() {
+  const QByteArray complete = "id;note\r\n1;\"one\r\ntwo\"\r\n";
+  const QByteArray partial = "2;\"a \"\"quote\"\"\r\n";
+  const QString path =
+      write("quoted.csv", complete + partial + "and more\";extra\r\n");
+
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(path, complete.size() + partial.size()));
+  QVERIFY(viewer.isTruncated());
+  QCOMPARE(viewer.delimiter(), QChar(';'));
+  QVERIFY(viewer.firstRowIsHeader());
+  QCOMPARE(viewer.dataRowCount(), 1);
+  QCOMPARE(viewer.columnCount(), 2);
+  QCOMPARE(viewer.cellText(0, 1), QStringLiteral("one\r\ntwo"));
+
+  // On a delimiter change the same bytes must be parsed again as a preview.
+  viewer.setDelimiter(';');
+  QCOMPARE(viewer.dataRowCount(), 1);
+  QVERIFY(viewer.loadFile(path));
+  QCOMPARE(viewer.dataRowCount(), 2);
+  QCOMPARE(viewer.columnCount(), 3);
+  QCOMPARE(viewer.cellText(1, 1), QStringLiteral("a \"quote\"\r\nand more"));
+}
+
+void TestCsvViewer::testPreviewHandlesCrAndSplitUtf8() {
+  const QByteArray prefix = "id,name\r1,caf\xC3\xA9\r2,\xF0\x9F";
+  const QString path = write("cr.csv", prefix + "\x8C\x8D\r");
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(path, prefix.size()));
+  QVERIFY(viewer.isTruncated());
+  QCOMPARE(viewer.dataRowCount(), 1);
+  QCOMPARE(viewer.cellText(0, 1), QStringLiteral("café"));
+
+  // A genuinely invalid byte earlier in a preview still selects Latin-1.
+  bool utf8 = true;
+  QCOMPARE(Csv::decode("caf\xE9\r2,x", &utf8, true),
+           QStringLiteral("café\r2,x"));
+  QVERIFY(!utf8);
+}
+
+void TestCsvViewer::testPreviewBeforeFirstRecord() {
+  const QString path = write("short.csv", "first,second\none,two\n");
+  CsvViewer viewer;
+  QVERIFY(viewer.loadFile(path, 8));
+  QVERIFY(viewer.isTruncated());
+  QCOMPARE(viewer.dataRowCount(), 0);
+  QCOMPARE(viewer.columnCount(), 0);
+
+  // A partial tail with many commas must not outweigh the complete header.
+  QCOMPARE(Csv::detectDelimiter("name;note\none;a,b,c,d,e", true), QChar(';'));
 }
 
 void TestCsvViewer::testPreviewDropsPartialRecord() {

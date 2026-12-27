@@ -89,6 +89,9 @@ void SmokeTest::testEditor() {
 void SmokeTest::testAssistant() {
   AiService &service = AiService::instance();
   AiSettings settings;
+  // This scenario exercises the interactive approval path, even when a
+  // fresh installation would automatically accept the edit.
+  settings.autoApprove = AiSettings::AutoApprove::Nothing;
   AiConnection connection;
   connection.id = "smoke";
   connection.name = "Smoke test";
@@ -119,14 +122,16 @@ void SmokeTest::testAssistant() {
   const QString path = m_folder + "/hello.txt";
   int approvals = 0;
   bool untouched = false;
-  connect(&panel.tools(), &AiToolHost::approvalRequested, this,
-          [&](const AiApproval &approval) {
-            ++approvals;
-            untouched = contents(path) == "hello\nworld\n";
-            panel.tools().approve(approval.id);
-          });
+  const auto approvalConnection =
+      connect(&panel.tools(), &AiToolHost::approvalRequested, this,
+              [&](const AiApproval &approval) {
+                ++approvals;
+                untouched = contents(path) == "hello\nworld\n";
+                panel.tools().approve(approval.id);
+              });
   panel.ask("Change world to there", {}, AiConversation::Mode::Agent);
   waitFor([&]() { return !chat.isBusy(); });
+  disconnect(approvalConnection);
   check("ask before writing", approvals == 1 && untouched);
   check("apply an approved edit", contents(path) == "hello\nthere\n");
   const QStringList checkpoints = chat.checkpoints();
@@ -136,5 +141,4 @@ void SmokeTest::testAssistant() {
         .revert(checkpoints.first());
     check("revert", contents(path) == "hello\nworld\n");
   }
-  panel.disconnect(this);
 }

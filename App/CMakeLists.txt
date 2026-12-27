@@ -343,6 +343,9 @@ set(project_headers
     ui/glyphfallback.h
     ui/uimetrics.h
     ui/viewers/csvdocument.h
+    ui/viewers/csvexport.h
+    ui/viewers/csvfilterbar.h
+    ui/viewers/csvnumber.h
     ui/viewers/csvmodel.h
     ui/viewers/csvviewer.h
     ui/viewers/imageviewer.h
@@ -678,6 +681,8 @@ set(project_sources
     ui/uistylehelper.cpp
     ui/glyphfallback.cpp
     ui/viewers/csvdocument.cpp
+    ui/viewers/csvexport.cpp
+    ui/viewers/csvfilterbar.cpp
     ui/viewers/csvmodel.cpp
     ui/viewers/csvviewer.cpp
     ui/viewers/imageviewer.cpp
