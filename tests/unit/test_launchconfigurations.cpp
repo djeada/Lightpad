@@ -44,6 +44,7 @@ private slots:
   void cleanup();
 
   void testPathVariablesAcceptBothSpellings();
+  void testPathVariablesRecognizeParentComponents();
   void testPathVariablesExpandEnvironment();
   void testLaunchTargetKeysRoundTrip();
 
@@ -155,6 +156,18 @@ void TestLaunchConfigurations::testPathVariablesAcceptBothSpellings() {
                "${fileDirname}|${relativeFile}", "/work/project",
                "/work/project/src/app.py"),
            QString("/work/project/src|src/app.py"));
+}
+
+void TestLaunchConfigurations::testPathVariablesRecognizeParentComponents() {
+  const auto inside = PathVariables::forContext(
+      "/work/project", "/work/project/..cache/main.py");
+  QCOMPARE(inside.value("relativeFile"), QString("..cache/main.py"));
+  QCOMPARE(inside.value("relativeFileDirname"), QString("..cache"));
+
+  const auto outside =
+      PathVariables::forContext("/work/project", "/work/main.py");
+  QCOMPARE(outside.value("relativeFile"), QString("/work/main.py"));
+  QCOMPARE(outside.value("relativeFileDirname"), QString("/work"));
 }
 
 void TestLaunchConfigurations::testPathVariablesExpandEnvironment() {
