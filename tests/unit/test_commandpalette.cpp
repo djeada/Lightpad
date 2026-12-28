@@ -1,6 +1,7 @@
 #include "ui/dialogs/commandpalette.h"
 
 #include <QLabel>
+#include <QMenu>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -15,6 +16,8 @@ private slots:
   void testDestroyedSelectionDoesNotCloseThePalette();
   void testUnavailableSelectionIsNotExecutedOrRecorded();
   void testOnlyAvailableActionsAreOffered();
+  void testMenuAndActionMnemonics();
+  void testShortcutTextIsNotAMnemonic();
 
 private:
   QTemporaryDir m_settings;
@@ -90,6 +93,40 @@ void TestCommandPalette::testOnlyAvailableActionsAreOffered() {
                   Qt::Key_Return);
   QCOMPARE(triggered.count(), 1);
   QVERIFY(!palette.isVisible());
+}
+
+void TestCommandPalette::testMenuAndActionMnemonics() {
+  QMenu menu("&Tools && Tasks");
+  QAction *action = menu.addAction("&Build && Run");
+  const QKeySequence shortcut(Qt::CTRL | Qt::Key_B);
+  action->setShortcut(shortcut);
+  QSignalSpy triggered(action, &QAction::triggered);
+
+  CommandPalette palette;
+  palette.registerMenu(&menu);
+  palette.showPalette();
+  auto *search = palette.findChild<QLineEdit *>("commandPaletteSearch");
+  auto *results = palette.findChild<QListWidget *>("commandPaletteResults");
+  search->setText("Build & Run");
+  QCOMPARE(results->count(), 1);
+  QCOMPARE(results->item(0)->text(),
+           QString("Tools & Tasks: Build & Run  [%1]")
+               .arg(shortcut.toString(QKeySequence::NativeText)));
+
+  QTest::keyClick(search, Qt::Key_Return);
+  QCOMPARE(triggered.count(), 1);
+  QCOMPARE(action->text(), QString("&Build && Run"));
+  QCOMPARE(action->shortcut(), shortcut);
+}
+
+void TestCommandPalette::testShortcutTextIsNotAMnemonic() {
+  QAction action("&&&Run\tCtrl+&");
+  CommandPalette palette;
+  palette.registerAction(&action);
+  palette.showPalette();
+  auto *results = palette.findChild<QListWidget *>("commandPaletteResults");
+  QCOMPARE(results->count(), 1);
+  QCOMPARE(results->item(0)->text(), QString("&Run  [Ctrl+&]"));
 }
 
 QTEST_MAIN(TestCommandPalette)
