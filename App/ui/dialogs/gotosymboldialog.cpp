@@ -19,10 +19,12 @@ void GoToSymbolDialog::setupUI() {
   m_layout->setSpacing(4);
 
   m_searchBox = new QLineEdit(this);
+  m_searchBox->setAccessibleName(tr("Search symbols"));
   m_searchBox->setPlaceholderText(tr("Go to symbol..."));
   m_layout->addWidget(m_searchBox);
 
   m_resultsList = new QListWidget(this);
+  m_resultsList->setAccessibleName(tr("Symbol results"));
   m_resultsList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   m_layout->addWidget(m_resultsList);
 
@@ -167,10 +169,15 @@ void GoToSymbolDialog::updateResults(const QString &query) {
     QString displayText = symbolKindIcon(sym.kind) + " " + sym.name;
     if (!sym.detail.isEmpty()) {
       displayText += "  - " + sym.detail;
+      item->setData(Qt::AccessibleDescriptionRole, sym.detail);
     }
     displayText += QString("  :%1").arg(sym.line + 1);
 
     item->setText(displayText);
+    item->setData(Qt::AccessibleTextRole,
+                  tr("%1 %2, line %3")
+                      .arg(symbolKindName(sym.kind), sym.name,
+                           QString::number(sym.line + 1)));
     item->setData(Qt::UserRole, idx);
     m_resultsList->addItem(item);
   }
