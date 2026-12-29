@@ -1,4 +1,5 @@
 #include "ui/dialogs/gotosymboldialog.h"
+#include <QLineEdit>
 #include <QListWidget>
 #include <QSignalSpy>
 #include <QtTest/QtTest>
@@ -28,8 +29,12 @@ void TestGoToSymbolDialog::initTestCase() {
 void TestGoToSymbolDialog::cleanupTestCase() { delete m_dialog; }
 
 void TestGoToSymbolDialog::testDialogCreation() {
-
-  QVERIFY(m_dialog != nullptr);
+  auto *search = m_dialog->findChild<QLineEdit *>();
+  auto *results = m_dialog->findChild<QListWidget *>();
+  QVERIFY(search);
+  QVERIFY(results);
+  QCOMPARE(search->accessibleName(), QString("Search symbols"));
+  QCOMPARE(results->accessibleName(), QString("Symbol results"));
 }
 
 void TestGoToSymbolDialog::testSetSymbols() {
@@ -81,6 +86,7 @@ void TestGoToSymbolDialog::testFlattenNestedSymbols() {
 
   LspDocumentSymbol methodSymbol;
   methodSymbol.name = "myMethod";
+  methodSymbol.detail = "void ()";
   methodSymbol.kind = LspSymbolKind::Method;
   methodSymbol.selectionRange.start.line = 10;
   methodSymbol.selectionRange.start.character = 4;
@@ -89,8 +95,26 @@ void TestGoToSymbolDialog::testFlattenNestedSymbols() {
   symbols.append(classSymbol);
 
   m_dialog->setSymbols(symbols);
+  m_dialog->showDialog();
 
-  QVERIFY(m_dialog != nullptr);
+  auto *search = m_dialog->findChild<QLineEdit *>();
+  auto *results = m_dialog->findChild<QListWidget *>();
+  QVERIFY(search);
+  QVERIFY(results);
+  QTest::keyClicks(search, "myMethod");
+  QCOMPARE(results->count(), 1);
+  auto *item = results->item(0);
+  QCOMPARE(item->data(Qt::AccessibleTextRole).toString(),
+           QString("Method MyClass.myMethod, line 11"));
+  QCOMPARE(item->data(Qt::AccessibleDescriptionRole).toString(),
+           methodSymbol.detail);
+  QVERIFY(item->text().startsWith("\u25B8 MyClass.myMethod"));
+
+  QSignalSpy spy(m_dialog, &GoToSymbolDialog::symbolSelected);
+  QTest::keyClick(search, Qt::Key_Return);
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.at(0).at(0).toInt(), 10);
+  QCOMPARE(spy.at(0).at(1).toInt(), 4);
 }
 
 void TestGoToSymbolDialog::testSymbolKindIcons() {
