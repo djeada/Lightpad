@@ -7,10 +7,26 @@
 #include <algorithm>
 
 namespace {
+QString withoutMnemonics(const QString &text) {
+  if (!text.contains('&'))
+    return text;
+
+  QString label;
+  label.reserve(text.size());
+  for (qsizetype i = 0; i < text.size(); ++i) {
+    // Keep the character after a mnemonic marker, including '&' in "&&".
+    if (text.at(i) == '&')
+      ++i;
+    if (i < text.size())
+      label += text.at(i);
+  }
+  return label;
+}
+
 // Keys that the window handles itself are written after a tab in the text.
 void describeAction(CommandItem &item) {
-  const QString text = item.action->text().remove('&');
-  const QString name = text.section('\t', 0, 0);
+  const QString text = item.action->text();
+  const QString name = withoutMnemonics(text.section('\t', 0, 0));
   item.name = item.category.isEmpty() ? name : item.category + ": " + name;
   item.shortcut = item.action->shortcut().toString(QKeySequence::NativeText);
   if (item.shortcut.isEmpty())
@@ -82,7 +98,8 @@ void CommandPalette::registerMenu(QMenu *menu, const QString &category) {
   if (!menu)
     return;
 
-  QString cat = category.isEmpty() ? menu->title().remove('&') : category;
+  const QString cat =
+      category.isEmpty() ? withoutMnemonics(menu->title()) : category;
 
   for (QAction *action : menu->actions()) {
     if (action->isSeparator())
