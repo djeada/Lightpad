@@ -19,6 +19,7 @@ private slots:
   void testRenamingKeepsTheOrder();
   void testProjects();
   void testWindowsShareTheList();
+  void testChangingLimitPreservesOtherWindowsHistory();
 
 private:
   RecentFilesManager *m_manager;
@@ -140,6 +141,26 @@ void TestRecentFilesManager::testWindowsShareTheList() {
   other.reset();
   QCOMPARE(RecentFilesManager().recentFiles(),
            (QStringList{m_tempFiles[1], m_tempFiles[0]}));
+}
+
+void TestRecentFilesManager::testChangingLimitPreservesOtherWindowsHistory() {
+  QTemporaryDir project;
+  QVERIFY(project.isValid());
+
+  m_manager->clearAll();
+  m_manager->setMaxFiles(3);
+  RecentFilesManager other;
+
+  other.addProject(project.path());
+  other.addFile(m_tempFiles[0]);
+  other.addFile(m_tempFiles[1]);
+
+  m_manager->setMaxFiles(1);
+
+  RecentFilesManager fresh;
+  QCOMPARE(fresh.recentProjects(), QStringList{project.path()});
+  QCOMPARE(fresh.recentFiles(), QStringList{m_tempFiles[1]});
+  QCOMPARE(fresh.maxFiles(), 1);
 }
 
 QTEST_MAIN(TestRecentFilesManager)
