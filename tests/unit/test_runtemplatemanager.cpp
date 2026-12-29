@@ -30,6 +30,8 @@ private slots:
   void testAssignmentHookPersistence();
   void testBuildCommand();
   void testPythonEnvironmentDisablesOutputBuffering();
+  void testCustomPythonInterpreterRequiresFile();
+  void testVirtualEnvPythonRequiresFile();
   void testEmptyFilePath();
   void testWorkspaceFolderSubstitution();
   void testCFilesUseTheCTemplate();
@@ -329,6 +331,41 @@ void TestRunTemplateManager::testPythonEnvironmentDisablesOutputBuffering() {
 
   QMap<QString, QString> env = manager.getEnvironment(testFile);
   QCOMPARE(env.value("PYTHONUNBUFFERED"), QString("1"));
+}
+
+void TestRunTemplateManager::testCustomPythonInterpreterRequiresFile() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+
+  PythonEnvironmentPreference preference;
+  preference.mode = PythonProjectEnvironment::customInterpreterMode();
+  preference.customInterpreter = dir.path();
+  QVERIFY(!PythonProjectEnvironment::resolve(preference).found);
+
+  preference.customInterpreter = QCoreApplication::applicationFilePath();
+  const auto info = PythonProjectEnvironment::resolve(preference);
+  QVERIFY(info.found);
+  QCOMPARE(info.interpreter, preference.customInterpreter);
+}
+
+void TestRunTemplateManager::testVirtualEnvPythonRequiresFile() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+#ifdef Q_OS_WIN
+  const QString python = dir.filePath("Scripts/python.exe");
+#else
+  const QString python = dir.filePath("bin/python");
+#endif
+  QVERIFY(QDir().mkpath(python));
+  QVERIFY(PythonProjectEnvironment::pythonExecutableInEnvironment(dir.path())
+              .isEmpty());
+
+#ifdef Q_OS_UNIX
+  QVERIFY(QDir().rmdir(python));
+  QVERIFY(QFile::link(QCoreApplication::applicationFilePath(), python));
+  QCOMPARE(PythonProjectEnvironment::pythonExecutableInEnvironment(dir.path()),
+           python);
+#endif
 }
 
 void TestRunTemplateManager::testEmptyFilePath() {

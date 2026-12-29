@@ -15,7 +15,7 @@ QString resolveExecutablePath(const QString &candidate) {
   }
 
   const QFileInfo fileInfo(candidate);
-  if (fileInfo.exists() && fileInfo.isExecutable()) {
+  if (fileInfo.isFile() && fileInfo.isExecutable()) {
     return fileInfo.absoluteFilePath();
   }
 
@@ -161,7 +161,7 @@ QString PythonProjectEnvironment::pythonExecutableInEnvironment(
 #endif
 
   const QFileInfo pythonInfo(pythonPath);
-  if (pythonInfo.exists() && pythonInfo.isExecutable()) {
+  if (pythonInfo.isFile() && pythonInfo.isExecutable()) {
     return pythonInfo.absoluteFilePath();
   }
   return {};
