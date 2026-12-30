@@ -11,6 +11,7 @@ class TestImageViewer : public QObject {
 
 private slots:
   void testShowsTheChangedFile();
+  void testFitShowsTheActualZoom();
   void initTestCase();
   void testSupportedFormats();
   void testLoadValidImage();
@@ -110,6 +111,29 @@ void TestImageViewer::testShowsTheChangedFile() {
   QTRY_VERIFY(shows("40 x 40"));
   QVERIFY(draw(50));
   QTRY_VERIFY(shows("50 x 50"));
+}
+
+void TestImageViewer::testFitShowsTheActualZoom() {
+  ImageViewer viewer;
+  viewer.resize(400, 400);
+  QVERIFY(viewer.loadImage(testImagePath));
+  viewer.show();
+  viewer.fitToWindow();
+
+  auto *view = viewer.findChild<QGraphicsView *>();
+  QVERIFY(view);
+  const double fitScale = view->transform().m11();
+  const int percent = static_cast<int>(fitScale * 100);
+  const QString expected = QString("%1%").arg(percent);
+  for (auto *label : viewer.findChildren<QLabel *>()) {
+    if (label->text().endsWith('%')) {
+      QCOMPARE(label->text(), expected);
+      viewer.zoomIn();
+      QCOMPARE(view->transform().m11(), fitScale * 1.25);
+      return;
+    }
+  }
+  QFAIL("Zoom percentage label is missing");
 }
 
 QTEST_MAIN(TestImageViewer)
