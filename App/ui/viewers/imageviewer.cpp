@@ -143,17 +143,13 @@ bool ImageViewer::isSupportedImageFormat(const QString &extension) {
 }
 
 void ImageViewer::zoomIn() {
-  if (m_zoomFactor < MAX_ZOOM) {
-    m_zoomFactor *= ZOOM_STEP;
-    applyZoom();
-  }
+  m_zoomFactor = qBound(MIN_ZOOM, m_zoomFactor * ZOOM_STEP, MAX_ZOOM);
+  applyZoom();
 }
 
 void ImageViewer::zoomOut() {
-  if (m_zoomFactor > MIN_ZOOM) {
-    m_zoomFactor /= ZOOM_STEP;
-    applyZoom();
-  }
+  m_zoomFactor = qBound(MIN_ZOOM, m_zoomFactor / ZOOM_STEP, MAX_ZOOM);
+  applyZoom();
 }
 
 void ImageViewer::fitToWindow() {
