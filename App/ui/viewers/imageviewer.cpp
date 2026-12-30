@@ -8,6 +8,7 @@
 #include <QPainter>
 #include <QShowEvent>
 #include <QWheelEvent>
+#include <algorithm>
 
 ImageViewer::ImageViewer(QWidget *parent)
     : QWidget(parent), m_graphicsView(nullptr), m_scene(nullptr),
@@ -143,15 +144,19 @@ bool ImageViewer::isSupportedImageFormat(const QString &extension) {
 }
 
 void ImageViewer::zoomIn() {
-  if (m_zoomFactor < MAX_ZOOM) {
-    m_zoomFactor *= ZOOM_STEP;
+  const double nextZoom =
+      std::clamp(m_zoomFactor * ZOOM_STEP, MIN_ZOOM, MAX_ZOOM);
+  if (nextZoom != m_zoomFactor) {
+    m_zoomFactor = nextZoom;
     applyZoom();
   }
 }
 
 void ImageViewer::zoomOut() {
-  if (m_zoomFactor > MIN_ZOOM) {
-    m_zoomFactor /= ZOOM_STEP;
+  const double nextZoom =
+      std::clamp(m_zoomFactor / ZOOM_STEP, MIN_ZOOM, MAX_ZOOM);
+  if (nextZoom != m_zoomFactor) {
+    m_zoomFactor = nextZoom;
     applyZoom();
   }
 }
