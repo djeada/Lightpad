@@ -163,13 +163,7 @@ void ImageViewer::fitToWindow() {
 
   m_graphicsView->fitInView(m_pixmapItem, Qt::KeepAspectRatio);
 
-  QRectF sceneRect = m_scene->sceneRect();
-  QRectF viewRect = m_graphicsView->viewport()->rect();
-
-  double scaleX = viewRect.width() / sceneRect.width();
-  double scaleY = viewRect.height() / sceneRect.height();
-  m_zoomFactor = qMin(scaleX, scaleY);
-
+  m_zoomFactor = m_graphicsView->transform().m11();
   updateZoomLabel();
 }
 
