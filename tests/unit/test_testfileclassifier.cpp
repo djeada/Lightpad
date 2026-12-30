@@ -40,6 +40,7 @@ void TestTestFileClassifier::init() {
   c.clearOverride("/some/test_foo.py");
   c.clearOverride("/some/foo.py");
   c.clearOverride("/app/src/main.cpp");
+  c.clearOverride("tests/helper.py");
 }
 
 void TestTestFileClassifier::cleanup() {
