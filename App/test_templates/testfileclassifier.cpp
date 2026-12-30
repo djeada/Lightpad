@@ -117,7 +117,7 @@ bool TestFileClassifier::autoDetectTestFile(const QString &filePath) const {
     }
   }
 
-  QString normalized = QDir::cleanPath(filePath).toLower();
+  const QString normalized = '/' + QDir::cleanPath(filePath).toLower();
   static const QStringList testDirPatterns = {
       "/tests/", "/test/", "/__tests__/", "/__test__/", "/spec/", "/specs/"};
   for (const QString &dir : testDirPatterns) {
