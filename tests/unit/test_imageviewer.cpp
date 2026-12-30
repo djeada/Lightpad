@@ -72,14 +72,31 @@ void TestImageViewer::testLoadValidImage() {
 void TestImageViewer::testZoomFunctions() {
   ImageViewer viewer;
 
-  viewer.loadImage(testImagePath);
+  QVERIFY(viewer.loadImage(testImagePath));
+  auto *view = viewer.findChild<QGraphicsView *>();
+  QVERIFY(view);
+  const auto checkZoom = [&](double scale, const QString &percentage) {
+    QCOMPARE(view->transform().m11(), scale);
+    QCOMPARE(view->transform().m22(), scale);
+    for (auto *label : viewer.findChildren<QLabel *>())
+      if (label->text() == percentage)
+        return;
+    QFAIL("Expected zoom percentage was not displayed");
+  };
 
-  viewer.zoomIn();
-  viewer.zoomOut();
+  viewer.actualSize();
+  for (int i = 0; i < 12; ++i)
+    viewer.zoomIn();
+  checkZoom(10.0, "1000%");
+
+  viewer.actualSize();
+  for (int i = 0; i < 12; ++i)
+    viewer.zoomOut();
+  checkZoom(0.1, "10%");
+
   viewer.fitToWindow();
   viewer.actualSize();
-
-  QVERIFY(true);
+  checkZoom(1.0, "100%");
 }
 
 void TestImageViewer::testShowsTheChangedFile() {
