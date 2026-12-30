@@ -14,7 +14,9 @@ private slots:
   void initTestCase();
   void testSupportedFormats();
   void testLoadValidImage();
+  void testZoomFunctions_data();
   void testZoomFunctions();
+  void testFitOutsideManualZoomLimits();
   void cleanupTestCase();
 
 private:
@@ -68,17 +70,69 @@ void TestImageViewer::testLoadValidImage() {
   QCOMPARE(viewer.getFilePath(), testImagePath);
 }
 
+void TestImageViewer::testZoomFunctions_data() {
+  QTest::addColumn<bool>("zoomIn");
+  QTest::addColumn<double>("expectedScale");
+  QTest::addColumn<QString>("expectedLabel");
+
+  QTest::newRow("zoom in") << true << 10.0 << QString("1000%");
+  QTest::newRow("zoom out") << false << 0.1 << QString("10%");
+}
+
 void TestImageViewer::testZoomFunctions() {
+  QFETCH(bool, zoomIn);
+  QFETCH(double, expectedScale);
+  QFETCH(QString, expectedLabel);
+
   ImageViewer viewer;
-
-  viewer.loadImage(testImagePath);
-
-  viewer.zoomIn();
-  viewer.zoomOut();
-  viewer.fitToWindow();
+  QVERIFY(viewer.loadImage(testImagePath));
+  auto *view = viewer.findChild<QGraphicsView *>();
+  QVERIFY(view);
   viewer.actualSize();
+  QLabel *zoomLabel = nullptr;
+  for (auto *label : viewer.findChildren<QLabel *>()) {
+    if (label->text() == "100%") {
+      zoomLabel = label;
+      break;
+    }
+  }
+  QVERIFY(zoomLabel);
 
-  QVERIFY(true);
+  const auto zoom = zoomIn ? &ImageViewer::zoomIn : &ImageViewer::zoomOut;
+  for (int step = 0; step < 11; ++step)
+    (viewer.*zoom)();
+
+  for (int step = 0; step < 2; ++step) {
+    QCOMPARE(view->transform().m11(), expectedScale);
+    QCOMPARE(view->transform().m22(), expectedScale);
+    QCOMPARE(zoomLabel->text(), expectedLabel);
+    (viewer.*zoom)();
+  }
+
+  viewer.actualSize();
+  QCOMPARE(view->transform(), QTransform());
+  QCOMPARE(zoomLabel->text(), QString("100%"));
+}
+
+void TestImageViewer::testFitOutsideManualZoomLimits() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("small.png");
+  QImage image(10, 10, QImage::Format_RGB32);
+  image.fill(Qt::red);
+  QVERIFY(image.save(path));
+
+  ImageViewer viewer;
+  viewer.resize(400, 400);
+  QVERIFY(viewer.loadImage(path));
+  auto *view = viewer.findChild<QGraphicsView *>();
+  QVERIFY(view);
+  viewer.show();
+  viewer.fitToWindow();
+  QVERIFY(view->transform().m11() > 10.0);
+
+  viewer.zoomOut();
+  QCOMPARE(view->transform().m11(), 10.0);
 }
 
 void TestImageViewer::testShowsTheChangedFile() {
