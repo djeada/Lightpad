@@ -150,19 +150,27 @@ void TestOutputParsers::testTapParserMixed() {
   connect(&parser, &ITestOutputParser::testFinished,
           [&results](const TestResult &r) { results.append(r); });
 
-  QByteArray data = "1..4\n"
-                    "ok 1 - test alpha\n"
-                    "not ok 2 - test beta\n"
-                    "ok 3 - test gamma # SKIP platform\n"
-                    "ok 4 - test delta\n";
+  const QByteArray data = "1..5\n"
+                          "ok 1 - Test alpha\n"
+                          "OK 2 - Test beta\n"
+                          "Ok 3 - Test gamma\n"
+                          "NOT OK 4 - Test delta\n"
+                          "NOT OK 5 - Test epsilon # sKiP unavailable\n";
   parser.feed(data);
   parser.finish();
 
-  QCOMPARE(results.size(), 4);
+  QCOMPARE(results.size(), 5);
   QCOMPARE(results[0].status, TestStatus::Passed);
-  QCOMPARE(results[1].status, TestStatus::Failed);
-  QCOMPARE(results[2].status, TestStatus::Skipped);
-  QCOMPARE(results[3].status, TestStatus::Passed);
+  QCOMPARE(results[0].name, QString("Test alpha"));
+  QCOMPARE(results[1].status, TestStatus::Passed);
+  QCOMPARE(results[1].name, QString("Test beta"));
+  QCOMPARE(results[2].status, TestStatus::Passed);
+  QCOMPARE(results[2].name, QString("Test gamma"));
+  QCOMPARE(results[3].status, TestStatus::Failed);
+  QCOMPARE(results[3].name, QString("Test delta"));
+  QCOMPARE(results[4].status, TestStatus::Skipped);
+  QCOMPARE(results[4].name, QString("Test epsilon"));
+  QCOMPARE(results[4].message, QString("unavailable"));
 }
 
 void TestOutputParsers::testJunitXmlBasic() {
