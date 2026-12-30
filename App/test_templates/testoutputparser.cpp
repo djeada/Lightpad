@@ -46,7 +46,7 @@ void TapParser::parseLine(const QString &line) {
       result.name = "Test " + result.id;
 
     QString directive = match.captured(4).toUpper();
-    bool ok = match.captured(1) == "ok";
+    bool ok = match.captured(1).compare("ok", Qt::CaseInsensitive) == 0;
 
     if (directive == "SKIP" || directive == "TODO") {
       result.status = TestStatus::Skipped;
