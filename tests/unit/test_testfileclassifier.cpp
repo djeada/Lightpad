@@ -69,6 +69,13 @@ void TestTestFileClassifier::autoDetectTestFile_directory() {
   QVERIFY(c.isTestFile("/project/tests/foo.py"));
   QVERIFY(c.isTestFile("/project/__tests__/bar.js"));
   QVERIFY(c.isTestFile("/project/spec/baz.rb"));
+  QVERIFY(c.isTestFile("tests/helper.py"));
+  QVERIFY(c.isTestFile("./__tests__/helper.js"));
+  QVERIFY(c.isTestFile("src/tests/helper.py"));
+  QVERIFY(c.isTestFile("test/unit/helper.cpp"));
+  QVERIFY(c.isTestFile("__test__/helper.js"));
+  QVERIFY(c.isTestFile("Spec/helper.rb"));
+  QVERIFY(c.isTestFile("src/../specs/helper.rb"));
 }
 
 void TestTestFileClassifier::autoDetectTestFile_negative() {
@@ -76,6 +83,11 @@ void TestTestFileClassifier::autoDetectTestFile_negative() {
   QVERIFY(!c.isTestFile("/app/src/main.cpp"));
   QVERIFY(!c.isTestFile("/app/src/utils.py"));
   QVERIFY(!c.isTestFile("/app/lib/helper.js"));
+  QVERIFY(!c.isTestFile("contests/helper.py"));
+  QVERIFY(!c.isTestFile("src/tests_extra/helper.py"));
+  QVERIFY(!c.isTestFile("tests/../src/helper.py"));
+  QVERIFY(!c.isTestFile("testing/helper.py"));
+  QVERIFY(!c.isTestFile("src/tests"));
 }
 
 void TestTestFileClassifier::autoDetectTestDirectory_true() {
@@ -108,6 +120,10 @@ void TestTestFileClassifier::userOverride_unmarkAsTest() {
   c.setTestOverride("/some/test_foo.py", false);
   QVERIFY(!c.isTestFile("/some/test_foo.py"));
   c.clearOverride("/some/test_foo.py");
+  c.setTestOverride("tests/helper.py", false);
+  QVERIFY(!c.isTestFile("tests/helper.py"));
+  c.clearOverride("tests/helper.py");
+  QVERIFY(c.isTestFile("tests/helper.py"));
 }
 
 void TestTestFileClassifier::clearOverride() {
