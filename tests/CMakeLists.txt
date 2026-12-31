@@ -105,6 +105,22 @@ lightpad_test(TerminalTests test_terminal)
 lightpad_test(TerminalTabWidgetTests test_terminaltabwidget)
 lightpad_test(DapTests test_dap TIMEOUT 300)
 lightpad_test(DebugGraphicsTests test_debuggraphics)
+# Keep the rest of the suite headless. These tests run real Qt targets under
+# GDB and need their own X server, including on machines with no display.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_program(XVFB_RUN xvfb-run)
+    find_program(XAUTH xauth)
+    if(XVFB_RUN AND XAUTH)
+        set(gl_home "${CMAKE_CURRENT_BINARY_DIR}/home/opengl")
+        file(MAKE_DIRECTORY "${gl_home}")
+        add_test(NAME OpenGLDebuggingTests
+            COMMAND "${XVFB_RUN}" -a "$<TARGET_FILE:test_dap>"
+                testOpenGLCppObjectsAndMatrices testQtOpenGLDraw)
+        set_tests_properties(OpenGLDebuggingTests PROPERTIES
+            TIMEOUT 150
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LIBGL_ALWAYS_SOFTWARE=1;DEBUGINFOD_URLS=;ASAN_OPTIONS=detect_leaks=0:new_delete_type_mismatch=0;XDG_CONFIG_HOME=${gl_home}/config;XDG_DATA_HOME=${gl_home}/data;XDG_CACHE_HOME=${gl_home}/cache")
+    endif()
+endif()
 lightpad_test(DapIntegrationTests test_dap_integration TIMEOUT 300 RUN_SERIAL TRUE)
 lightpad_test(TestOutputParsersTests test_testoutputparsers)
 lightpad_test(AutoTestRunnerTests test_autotestrunner)

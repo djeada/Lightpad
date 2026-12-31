@@ -41,6 +41,10 @@ jobs:
             qt6-base-dev-tools \
             qt6-pdf-dev \
             gdb \
+            pkg-config \
+            xvfb \
+            xauth \
+            libgl1-mesa-dri \
             python3-debugpy \
             gcovr
 
