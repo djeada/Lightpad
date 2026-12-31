@@ -1,0 +1,58 @@
+# Where did the boat go?
+
+This Qt 6 window draws six triangles against a sunset. It starts with a
+deliberate bug. The sky renders and `glGetError()` returns `GL_NO_ERROR`,
+but the boat is missing.
+
+Use a C++17 compiler, CMake, Qt 6 Gui and OpenGL development files, and a
+desktop OpenGL 3.3 context. The walkthrough was tested on Linux with GDB
+15.1 and its Debug Adapter Protocol support.
+
+## Find the missing draw
+
+1. Open this folder in Lightpad, open [main.cpp](main.cpp) and choose
+   **Current File**. Click the gutter beside `if (offsetX != boatX)`,
+   marked `// Break here`. Press `F5`.
+2. In **Variables**, find `glError` and `offsetX`. The draw completed with
+   error code 0. Open the **OpenGL** tab in the Debug panel. Check that the
+   inputs are `vertices`, `indices`, `mvp` and `pixels`, then click **Read draw**.
+3. The orange outline is the missing boat. Click the sail tip (vertex 5),
+   choose **Matrix** and select the first row. The transform translates
+   `(0, 0.63, 0, 1)` to `(2, 0.63, 0, 1)`. The right edge is at x = w.
+   All six triangles are beyond it.
+
+![The original draw and the transformed sail tip](../../docs/images/opengl-clipping.png)
+
+## Test the fix without rebuilding
+
+1. Click **Pin**. Keep **Live** enabled. In **Variables**, select the local
+   `offsetX`, press `F2`, enter `0` and press Enter.
+2. Return to **OpenGL** and press `F5` to continue. The sample copies the
+   edited value into `boatX` and requests another repaint. The next stop
+   captures a new matrix and pixels. The boat is now inside the viewport.
+3. Choose **Motion** to trace vertex 5 from the pinned draw. Switch to
+   **Split** and drag the divider, then choose **Difference** to isolate the
+   pixels that changed. Press `F5` again to present the frame in the Qt window.
+   `Space` requests another draw and `Esc` closes the window.
+
+![The pinned outline and the corrected draw](../../docs/images/opengl-motion.png)
+
+The edit lasts for this run. For a permanent fix, change the initializer to
+`float boatX = 0.0f;` in `main.cpp`. If you want to inspect the displayed
+window first, run with `Ctrl+F5`. The breakpoint above stops before the
+window presents the image.
+
+The example reads its 512 × 288 framebuffer into a byte array so the
+debugger can compare the actual image with the projected positions.
+[The OpenGL inspector guide](../../docs/USER_MANUAL.md#inspecting-an-opengl-draw)
+explains how to use your own arrays, matrices and pixel formats.
+
+## Build separately
+
+From this directory on Linux, run
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --parallel
+./build/PaperBoat
+```

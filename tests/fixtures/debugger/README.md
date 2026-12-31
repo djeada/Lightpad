@@ -14,7 +14,24 @@ vertex buffer and texture, and draws a triangle into an offscreen framebuffer.
 The GDB test checks the graphics error, live resource IDs, a 4×4 transform table,
 nested vertex/position arrays, stepping, and successful exit. It launches
 through the production GDB adapter, including inherited graphics environment
-variables and a `QT_QPA_PLATFORM=xcb` override.
+variables and a `QT_QPA_PLATFORM=xcb` override. The OpenGL inspector compares
+the texture in a fixed array, a byte pointer and a `QByteArray`. The same
+positions are exposed through C++ structs, a Qt vector and an STL vector.
+
+[`examples/qt-opengl`](../../../examples/qt-opengl) exercises CMake target
+discovery and the full Debug panel. The test pauses after a real draw,
+pins the image, edits `offsetX` through the Variables action, continues and
+checks the projected vertices, changed matrix, winding and pixel comparison.
+
+On Linux with `xvfb-run` and `xauth` present at configure time, run
+
+```bash
+cmake --build build --target test_debuggraphics test_dap -j6
+ctest --test-dir build -R '^(DebugGraphics|OpenGLDebugging)Tests$' --output-on-failure
+```
+
+Set `LIGHTPAD_GL_SCREENSHOT=/tmp/paper-boat` to save images such as
+`/tmp/paper-boat-motion.png` during `testQtOpenGLDraw`.
 
 Build and run from the repository root:
 
@@ -25,6 +42,7 @@ LIGHTPAD_VTK_PYTHON=/path/to/vtk-venv/bin/python \
 build/tests/bin/test_dap \
   testVtkPythonObjectsAndArrays \
   testOpenGLCppObjectsAndMatrices \
+  testQtOpenGLDraw \
   testGdbLaunchEnvironmentPreservesGraphicsContext
 ```
 

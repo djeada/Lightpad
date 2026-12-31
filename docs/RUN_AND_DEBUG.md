@@ -28,6 +28,19 @@ sources, before/after commands and Python environment. Debug applies the same
 settings, so a program receives identical arguments and environment either
 way. The dialog's preview shows both commands before anything runs.
 
+### Qt 6 CMake projects
+
+Lightpad recognizes [`qt_add_executable` and `qt6_add_executable`](https://doc.qt.io/qt-6/qt-add-executable.html)
+alongside `add_executable`. Open the top-level project folder so a target in
+`add_subdirectory()` inherits the parent's Qt setup. A self-contained example
+with its own CMake project can also run from inside a larger workspace.
+
+Open the target's `.cpp` file and press `F5`. Lightpad configures a Debug build
+and asks CMake to export `compile_commands.json`. When CMake creates or updates
+that file, Lightpad refreshes the project's C and C++ language servers so
+[clangd can use the compiler flags and include directories](https://clangd.llvm.org/design/compile-commands).
+For a complete session, try [finding a missing boat in a Qt OpenGL window](../examples/qt-opengl).
+
 ## Saved configurations
 
 `.lightpad/debug/launch.json` holds the workspace's configurations in VS Code's
