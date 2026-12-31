@@ -81,6 +81,8 @@ struct Triangle {
   int index = 0;
   std::array<int, 3> corners;
   QPolygonF clipped;
+  // The dashed outline, only for a clipped face with three positive w's.
+  QPolygonF outline;
   double signedArea = 0;
 };
 

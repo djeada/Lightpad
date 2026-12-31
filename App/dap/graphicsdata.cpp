@@ -230,6 +230,9 @@ Projection::Projection(const Snapshot &snapshot) {
       ++invalid;
       continue;
     }
+    triangle.outline = {};
+    if (outside && a.projectable() && b.projectable() && c.projectable())
+      triangle.outline = QPolygonF{a.ndc(), b.ndc(), c.ndc()};
     triangle.clipped = clipTriangle({a.clip, b.clip, c.clip});
     triangle.signedArea = 0;
     for (int j = 0; j < triangle.clipped.size(); ++j) {

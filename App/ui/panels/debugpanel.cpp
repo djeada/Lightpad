@@ -2426,12 +2426,19 @@ void DebugPanel::updateSectionSummaries() {
       }
     }
 
-    QString stackLabel = tr("Stack");
-    if (!m_threads.isEmpty() || !m_stackFrames.isEmpty()) {
-      stackLabel =
-          tr("Stack (%1/%2)").arg(m_threads.size()).arg(m_stackFrames.size());
+    // Keep the process thread count separate from the selected stack depth.
+    setInspectorTabLabel(0, m_stackFrames.isEmpty()
+                                ? tr("Stack")
+                                : tr("Stack (%1)").arg(m_stackFrames.size()));
+    if (auto *stack = m_inspectorTabButtons.value(0)) {
+      const auto counts = m_threads.isEmpty() && m_stackFrames.isEmpty()
+                              ? QString()
+                              : tr("Process threads (%1)\nFrames shown (%2)")
+                                    .arg(m_threads.size())
+                                    .arg(m_stackFrames.size());
+      stack->setToolTip(counts);
+      stack->setAccessibleDescription(counts);
     }
-    setInspectorTabLabel(0, stackLabel);
     setInspectorTabLabel(1, scopeCount > 0
                                 ? tr("Variables (%1)").arg(scopeCount)
                                 : tr("Variables"));

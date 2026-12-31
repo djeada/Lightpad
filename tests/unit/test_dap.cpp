@@ -4765,19 +4765,20 @@ void TestDap::testQtOpenGLDraw() {
   QVERIFY(summary->text().contains("6 triangles outside"));
   QVERIFY(summary->text().contains("x > w"));
   capture("clipped");
+  const auto initial = view->viewportRect();
+  const auto missingTip =
+      initial.center() + QPointF(initial.width(), -initial.height() * 0.315);
+  QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, missingTip.toPoint());
+  QCOMPARE(points->currentRow(), 5);
   tabs->setCurrentWidget(matrix);
+  matrix->setCurrentCell(0, 3);
+  QCOMPARE(matrix->item(0, 4)->text(), QString("2"));
+  capture("ruler");
   pin->click();
   QCOMPARE(view->changedPixels(), 0);
   capture("pinned");
 
-  // Use the Variables F2 action so the test exercises the same edit, scope
-  // refresh, continue and live recapture as a real session.
   variablesTab->click();
-  auto *offset =
-      tree->findItems("offsetX", Qt::MatchExactly | Qt::MatchRecursive)
-          .value(0);
-  QVERIFY(offset);
-  tree->setCurrentItem(offset);
   auto *errorValue =
       tree->findItems("glError", Qt::MatchExactly | Qt::MatchRecursive)
           .value(0);
@@ -4791,23 +4792,47 @@ void TestDap::testQtOpenGLDraw() {
     if (action->shortcut() == QKeySequence(Qt::Key_F2))
       setValue = action;
   QVERIFY(setValue);
-  QSignalSpy edited(&client, &DapClient::variableSet);
-  QTimer::singleShot(100, &panel, []() {
-    if (auto *dialog =
-            qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
-      dialog->setTextValue("0");
-      dialog->accept();
+  // Use F2 twice. Keep the original frame and selected vertex through both
+  // repaints, including the intermediate stop with the boat partly clipped.
+  int partialPixels = 0;
+  for (const QString &next : {QStringLiteral("0.75"), QStringLiteral("0")}) {
+    variablesTab->click();
+    const auto offset = [tree] {
+      return tree->findItems("offsetX", Qt::MatchExactly | Qt::MatchRecursive)
+          .value(0);
+    };
+    QTRY_VERIFY(offset());
+    tree->setCurrentItem(offset());
+    QSignalSpy edited(&client, &DapClient::variableSet);
+    QTimer::singleShot(100, &panel, [next]() {
+      if (auto *dialog =
+              qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+        dialog->setTextValue(next);
+        dialog->accept();
+      }
+    });
+    setValue->trigger();
+    QTRY_COMPARE(edited.size(), 1);
+    QCOMPARE(edited.first().first().toString(), QString("offsetX"));
+    const int nextStop = stopped.size() + 1;
+    QVERIFY(QMetaObject::invokeMethod(&panel, "onContinue"));
+    QVERIFY(waitForDebugSignal(stopped, nextStop));
+    glTab->click();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        matrix->item(0, 3) && matrix->item(0, 3)->text() == next, 10000);
+    QCOMPARE(points->currentRow(), 5);
+    QCOMPARE(matrix->item(0, 4)->text(), next);
+    QVERIFY(matrix->item(0, 3)->toolTip().contains("Pinned 2"));
+    if (next == "0.75") {
+      QVERIFY(summary->text().contains("2 inside"));
+      QVERIFY(summary->text().contains("4 partly clipped"));
+      partialPixels = view->changedPixels();
+      QVERIFY(partialPixels > 0);
+      capture("partial");
     }
-  });
-  setValue->trigger();
-  QTRY_COMPARE(edited.size(), 1);
-  QCOMPARE(edited.first().first().toString(), QString("offsetX"));
-  QVERIFY(QMetaObject::invokeMethod(&panel, "onContinue"));
-  QVERIFY(waitForDebugSignal(stopped, 2));
-  glTab->click();
-  QTRY_VERIFY_WITH_TIMEOUT(view->changedPixels() > 10000, 10000);
-  QCOMPARE(matrix->item(0, 3)->text(), QString("0"));
-  QVERIFY(matrix->item(0, 3)->toolTip().contains("Pinned 2"));
+  }
+  QVERIFY(view->changedPixels() > partialPixels);
+  QVERIFY(view->changedPixels() > 10000);
   QVERIFY(summary->text().contains("6 inside"));
   QVERIFY(summary->text().contains("M(0, 3)  2 → 0"));
   capture("fixed");

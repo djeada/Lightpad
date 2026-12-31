@@ -1,3 +1,4 @@
+#include "core/textarea.h"
 #include "dap/graphicsdata.h"
 #include "dap/graphicsreader.h"
 #include "ui/panels/debuggraphicspanel.h"
@@ -13,8 +14,10 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QTextBlock>
 #include <QtTest>
 #include <limits>
 
@@ -34,9 +37,11 @@ private slots:
   void changedPixels();
   void readsAreAtomic();
   void clientDestroyed();
+  void resizeWhilePaused();
   void graphicsTabLifecycle();
   void layoutAndLiveRefresh();
   void viewportNavigation();
+  void selectClippedGeometry();
   void probePinnedPixels();
 };
 
@@ -336,6 +341,36 @@ void TestDebugGraphics::clientDestroyed() {
   QVERIFY(ready.isEmpty());
 }
 
+void TestDebugGraphics::resizeWhilePaused() {
+  TextArea editor;
+  editor.resize(720, 480);
+  editor.setPlainText(QStringLiteral("draw();\n").repeated(100));
+  const QTextCursor stop(editor.document()->findBlockByNumber(49));
+  editor.setTextCursor(stop);
+  editor.setDebugExecutionLine(50);
+  editor.centerCursor();
+  QVERIFY(editor.viewport()->rect().contains(editor.cursorRect()));
+
+  // Growing the Debug dock should leave the paused statement on screen.
+  editor.resize(720, 118);
+  QVERIFY(editor.viewport()->rect().contains(editor.cursorRect()));
+  QCOMPARE(editor.textCursor().position(), stop.position());
+
+  // Respect an intentional scroll to another part of the function.
+  editor.resize(720, 480);
+  editor.verticalScrollBar()->setValue(0);
+  QVERIFY(editor.cursorRect().top() > editor.viewport()->height());
+  editor.resize(720, 118);
+  QCOMPARE(editor.verticalScrollBar()->value(), 0);
+
+  editor.resize(720, 480);
+  editor.verticalScrollBar()->setValue(65);
+  const int scrolled = editor.verticalScrollBar()->value();
+  QVERIFY(editor.cursorRect().bottom() < 0);
+  editor.resize(720, 118);
+  QCOMPARE(editor.verticalScrollBar()->value(), scrolled);
+}
+
 void TestDebugGraphics::graphicsTabLifecycle() {
   DapClient client, python;
   client.setAdapterMetadata("cppdbg-gdb", "cppdbg");
@@ -350,7 +385,8 @@ void TestDebugGraphics::graphicsTabLifecycle() {
   auto *pin = panel.findChild<QPushButton *>("debugGraphicsPin");
   auto *read = panel.findChild<QPushButton *>("debugGraphicsRead");
   auto *status = panel.findChild<QLabel *>("debugGraphicsStatus");
-  QToolButton *tab = nullptr, *console = nullptr, *threads = nullptr;
+  QToolButton *tab = nullptr, *console = nullptr, *threads = nullptr,
+              *stack = nullptr;
   for (auto *button : panel.findChildren<QToolButton *>("debugInspectorTab")) {
     if (button->text() == "OpenGL")
       tab = button;
@@ -358,9 +394,11 @@ void TestDebugGraphics::graphicsTabLifecycle() {
       console = button;
     if (button->text() == "Concurrency")
       threads = button;
+    if (button->text() == "Stack")
+      stack = button;
   }
   QVERIFY(page && view && input && pin && read && status && tab && console &&
-          threads);
+          threads && stack);
   QVERIFY(!tab->isVisible());
   panel.setDapClient(&client);
   QVERIFY(tab->isVisible());
@@ -428,10 +466,14 @@ void TestDebugGraphics::graphicsTabLifecycle() {
   client.threadsReceived({{1, "PaperBoat"}, {2, "worker"}});
   QVERIFY(selector->isVisible());
   QVERIFY(selector->currentText().contains("Paused"));
+  QVERIFY(!stack->text().contains('/'));
+  QVERIFY(stack->accessibleDescription().contains("Process threads (2)"));
   client.continueExecution(1);
   QTRY_COMPARE(client.state(), DapClient::State::Running);
   QVERIFY(!selector->isVisible());
   QCOMPARE(selector->count(), 0);
+  QCOMPARE(stack->text(), QString("Stack"));
+  QVERIFY(stack->toolTip().isEmpty());
   QVERIFY(pin->isChecked() && status->text().contains("Snapshot"));
 
   panel.setDapClient(&python);
@@ -562,6 +604,63 @@ void TestDebugGraphics::viewportNavigation() {
                     fit.bottomLeft().toPoint());
   QCOMPARE(vertex.size(), 1);
   QCOMPARE(vertex.first().first().toInt(), 0);
+}
+
+void TestDebugGraphics::selectClippedGeometry() {
+  DebugGraphicsView view(nullptr);
+  view.resize(420, 300);
+  view.show();
+  Snapshot draw;
+  // The tip is at x/w = 2. A 512 pixel viewport ends 256 pixels before it.
+  draw.positions = {{1.5, -0.5, 0, 1}, {2.5, -0.5, 0, 1}, {4, 1, 0, 2}};
+  draw.image = QImage(512, 288, QImage::Format_ARGB32);
+  draw.image.fill(Qt::black);
+  view.setDraw(Projection(draw), draw.image);
+  QSignalSpy faces(&view, &DebugGraphicsView::trianglePicked);
+  QSignalSpy probe(&view, &DebugGraphicsView::probeChanged);
+  const auto screen = [&view](double x, double y) {
+    const auto frame = view.viewportRect();
+    return (frame.center() +
+            QPointF(x * frame.width() / 2, -y * frame.height() / 2))
+        .toPoint();
+  };
+  QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, screen(2, 0));
+  QCOMPARE(faces.size(), 1);
+  QCOMPARE(faces.first().first().toInt(), 0);
+  view.selectVertex(2);
+  QTest::mouseMove(&view, screen(2, 0.5));
+  QTRY_VERIFY(!probe.isEmpty());
+  QVERIFY(probe.last().first().toString().contains("256 px beyond viewport"));
+  QVERIFY(!probe.last().first().toString().contains("RGBA"));
+
+  QTest::keyClick(&view, Qt::Key_Minus);
+  probe.clear();
+  QTest::mouseMove(&view, screen(2, 0.5));
+  QTRY_VERIFY(!probe.isEmpty());
+  QVERIFY(probe.last().first().toString().contains("256 px beyond viewport"));
+  view.fit();
+  view.setDraw(Projection(draw), {});
+  probe.clear();
+  QTest::mouseMove(&view, screen(2, 0.5));
+  QTRY_VERIFY(!probe.isEmpty());
+  QVERIFY(probe.last().first().toString().contains("1 NDC beyond viewport"));
+
+  // Measure vertical gaps against height, even for a non-square image.
+  draw.positions[2] = {0, 1.5, 0, 1};
+  view.setDraw(Projection(draw), draw.image);
+  probe.clear();
+  QTest::mouseMove(&view, screen(0, 1.5));
+  QTRY_VERIFY(!probe.isEmpty());
+  QVERIFY(probe.last().first().toString().contains("72 px beyond viewport"));
+
+  // A face clipped in depth can overlap a visible one. Pick the visible
+  // surface first, independent of the order of the input triangles.
+  draw.positions = {{-1, -1, 2, 1}, {1, -1, 2, 1}, {0, 1, 2, 1},
+                    {-1, -1, 0, 1}, {1, -1, 0, 1}, {0, 1, 0, 1}};
+  view.setDraw(Projection(draw), {});
+  QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, screen(0, 0));
+  QCOMPARE(faces.size(), 2);
+  QCOMPARE(faces.last().first().toInt(), 1);
 }
 
 void TestDebugGraphics::probePinnedPixels() {

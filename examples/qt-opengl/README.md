@@ -19,18 +19,22 @@ desktop OpenGL 3.3 context. The walkthrough was tested on Linux with GDB
 3. The orange outline is the missing boat. Click the sail tip (vertex 5),
    choose **Matrix** and select the first row. The transform translates
    `(0, 0.63, 0, 1)` to `(2, 0.63, 0, 1)`. The right edge is at x = w.
-   All six triangles are beyond it.
+   All six triangles are beyond it. The ruler measures the gap from the
+   right edge to the tip, 256 pixels in this 512-pixel-wide frame.
 
 ![The original draw and the transformed sail tip](../../docs/images/opengl-clipping.png)
 
 ## Test the fix without rebuilding
 
 1. Click **Pin**. Keep **Live** enabled. In **Variables**, select the local
-   `offsetX`, press `F2`, enter `0` and press Enter.
+   `offsetX`, press `F2`, enter `0.75` and press Enter.
 2. Return to **OpenGL** and press `F5` to continue. The sample copies the
    edited value into `boatX` and requests another repaint. The next stop
-   captures a new matrix and pixels. The boat is now inside the viewport.
-3. Choose **Motion** to trace vertex 5 from the pinned draw. Switch to
+   captures a new matrix and pixels. Two triangles are inside the viewport
+   and four cross the right edge.
+3. Keep the first draw pinned. Change `offsetX` to `0` the same way, return
+   to **OpenGL** and press `F5`. All six triangles now fit.
+4. Choose **Motion** to trace vertex 5 from the pinned draw. Switch to
    **Split** and drag the divider, then choose **Difference** to isolate the
    pixels that changed. Press `F5` again to present the frame in the Qt window.
    `Space` requests another draw and `Esc` closes the window.

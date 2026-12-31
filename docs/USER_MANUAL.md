@@ -272,10 +272,17 @@ stride in bytes. The read limit is 16 MiB including padding. **Copy pixels**
 copies the current image at its original resolution without annotations.
 
 **Overlay** draws the projected triangles over the buffer. Click a vertex to
-select its table row or a triangle to see its winding and signed area after
-clipping. Hover to inspect coordinates and color. The pixel origin is the
-bottom left. Zoom with the wheel or `+` and `-`, drag to pan, and press
-`Home` to fit the draw.
+select its table row. If it lies beyond a viewport edge, hover to read the
+distance. A ruler appears when there is room. Distances use framebuffer
+pixels when you supply an image and normalized device coordinates (NDC)
+otherwise. Zooming preserves the measurement.
+
+Click inside a triangle, even a dashed outline outside the viewport, to
+inspect its clipping, winding and signed area. When faces overlap, the
+solid area takes precedence over a dashed outline. Hover over the image
+to inspect coordinates and color. The pixel origin is the bottom left.
+Zoom with the wheel or `+` and `-`, drag to pan, and press `Home` to fit
+the draw.
 
 Choose **Pin** before stepping or changing a value. With **Live** enabled,
 the next pause in the same function and thread refreshes the draw while

@@ -12,6 +12,7 @@
 #include <QPlainTextDocumentLayout>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QSet>
 #include <QStackedWidget>
@@ -771,8 +772,19 @@ QString TextArea::getSearchWord() { return searchWord; }
 bool TextArea::changesUnsaved() { return document()->isModified(); }
 
 void TextArea::resizeEvent(QResizeEvent *e) {
+  // Enlarging the Debug dock can push the paused statement below the
+  // viewport. Keep it in view only while the user is still looking at it.
+  const int stop = m_debugExecutionLine - 1;
+  const QPoint oldBottom(0, e->oldSize().height() - 1);
+  const bool followPause =
+      stop >= 0 && e->size().height() < e->oldSize().height() &&
+      textCursor().blockNumber() == stop && !textCursor().hasSelection() &&
+      firstVisibleBlock().blockNumber() <= stop &&
+      cursorForPosition(oldBottom).blockNumber() >= stop;
   QPlainTextEdit::resizeEvent(e);
   updateLineNumberAreaLayout();
+  if (followPause && cursorRect().bottom() >= viewport()->height())
+    centerCursor();
 }
 
 void TextArea::focusOutEvent(QFocusEvent *event) {

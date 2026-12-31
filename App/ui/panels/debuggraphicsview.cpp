@@ -8,7 +8,6 @@
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
-#include <utility>
 
 using namespace DebugGraphics;
 
@@ -31,6 +30,50 @@ QString rgba(QRgb color) {
       .arg(qGreen(color))
       .arg(qBlue(color))
       .arg(qAlpha(color));
+}
+
+struct Ruler {
+  QPointF edge;
+  QString label;
+};
+
+Ruler viewportGap(const Vertex &vertex, const QSize &image) {
+  if (!vertex.projectable() ||
+      !(vertex.outside & (Left | Right | Bottom | Top)))
+    return {};
+  const QPointF point = vertex.ndc();
+  const QPointF edge(qBound(-1.0, point.x(), 1.0),
+                     qBound(-1.0, point.y(), 1.0));
+  const QPointF gap = point - edge;
+  // Measure in framebuffer pixels, independent of the widget's zoom and
+  // device pixel ratio. Without a buffer we only know normalized distances.
+  const double distance = image.isEmpty()
+                              ? std::hypot(gap.x(), gap.y())
+                              : std::hypot(gap.x() * image.width() / 2,
+                                           gap.y() * image.height() / 2);
+  return {edge, QString::number(distance, 'g', 4) +
+                    (image.isEmpty() ? QStringLiteral(" NDC")
+                                     : QStringLiteral(" px"))};
+}
+
+QList<int> facesAt(const Projection &shape, const QPointF &point,
+                   bool *outline = nullptr) {
+  // A dashed face clipped by the near/far plane may overlap a visible one.
+  // Give the solid polygons priority, just as when painting.
+  QList<int> matches;
+  for (const bool dashed : {false, true}) {
+    for (const auto &face : shape.triangles) {
+      const auto &polygon = dashed ? face.outline : face.clipped;
+      if (polygon.containsPoint(point, Qt::OddEvenFill))
+        matches << face.index;
+    }
+    if (!matches.isEmpty()) {
+      if (outline)
+        *outline = dashed;
+      break;
+    }
+  }
+  return matches;
 }
 } // namespace
 
@@ -223,20 +266,18 @@ void DebugGraphicsView::drawGeometry(QPainter &p, const QRectF &view) const {
   p.setRenderHint(QPainter::Antialiasing);
   const auto wireframe = [&](const Projection &shape, const QColor &color,
                              bool ghost) {
-    p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(color, ghost ? 1.4 : 2, Qt::DashLine));
     for (const auto &face : shape.triangles) {
+      const auto &polygon =
+          ghost && face.outline.isEmpty() ? face.clipped : face.outline;
+      if (polygon.isEmpty())
+        continue;
       QPolygonF outline;
-      bool clipped = false;
-      for (int i : face.corners) {
-        const auto &point = shape.vertices.at(i);
-        if (!point.projectable())
-          break;
-        clipped |= point.outside != 0;
-        outline << screenPoint(point.ndc(), view);
-      }
-      if ((ghost || clipped) && outline.size() == 3)
-        p.drawPolygon(outline);
+      for (const auto &point : polygon)
+        outline << screenPoint(point, view);
+      const bool highlight = !ghost && face.index == m_triangle;
+      p.setPen(QPen(color, ghost ? 1.4 : highlight ? 3 : 2, Qt::DashLine));
+      p.setBrush(translucent(color, highlight ? 60 : 0));
+      p.drawPolygon(outline);
     }
   };
   if (m_mode == Motion)
@@ -289,6 +330,29 @@ void DebugGraphicsView::drawGeometry(QPainter &p, const QRectF &view) const {
   }
 
   QList<QRectF> labels;
+  if (m_mode != Motion && m_selected >= 0 &&
+      m_selected < m_projection.vertices.size()) {
+    const auto &vertex = m_projection.vertices.at(m_selected);
+    const auto ruler = viewportGap(vertex, m_image.size());
+    if (!ruler.label.isEmpty()) {
+      const QPointF a = screenPoint(ruler.edge, view);
+      const QPointF b = screenPoint(vertex.ndc(), view);
+      const double length = QLineF(a, b).length();
+      const int width = p.fontMetrics().horizontalAdvance(ruler.label) + 12;
+      if (length > width + 36 && rect().contains(b.toPoint())) {
+        const auto axis = (b - a) / length;
+        const QPointF tick(-axis.y() * 5, axis.x() * 5);
+        p.setPen(QPen(outside, 1.5));
+        p.drawLine(a - tick, a + tick);
+        p.drawLine(a, b - axis * 11);
+        QRectF box(0, 0, width, h + 4);
+        box.moveCenter((a + b) / 2);
+        p.fillRect(box, bg);
+        p.drawText(box, Qt::AlignCenter, ruler.label);
+        labels << box;
+      }
+    }
+  }
   const auto drawPoint = [&](int i) {
     const auto &vertex = m_projection.vertices.at(i);
     if (!vertex.projectable())
@@ -393,10 +457,14 @@ void DebugGraphicsView::probe(const QPointF &cursor) {
   const QPointF ndc(2 * u - 1, 1 - 2 * v);
   const int vertex = hitVertex(cursor);
   QStringList parts;
-  if (vertex >= 0)
+  if (vertex >= 0) {
     parts << tr("Vertex %1 · %2")
                  .arg(vertex)
                  .arg(m_projection.vertices[vertex].description());
+    const auto gap = viewportGap(m_projection.vertices[vertex], m_image.size());
+    if (!gap.label.isEmpty())
+      parts << tr("%1 beyond viewport").arg(gap.label);
+  }
   if (!m_image.isNull() && m_mode != Geometry && u >= 0 && u < 1 && v >= 0 &&
       v < 1) {
     const int x = int(u * m_image.width());
@@ -420,13 +488,13 @@ void DebugGraphicsView::probe(const QPointF &cursor) {
   }
   if (showsGeometry() && !m_projection.vertices.isEmpty()) {
     parts << tr("NDC (%1, %2)").arg(ndc.x(), 0, 'f', 3).arg(ndc.y(), 0, 'f', 3);
+    bool outline = false;
     QStringList faces;
-    for (const auto &face : m_projection.triangles) {
-      if (face.clipped.containsPoint(ndc, Qt::OddEvenFill))
-        faces << QString::number(face.index);
-    }
+    for (const int index : facesAt(m_projection, ndc, &outline))
+      faces << QString::number(index);
     if (!faces.isEmpty())
-      parts << tr("Projected faces %1").arg(faces.join(", "));
+      parts << (outline ? tr("Clipped faces %1") : tr("Projected faces %1"))
+                   .arg(faces.join(", "));
   }
   emit probeChanged(parts.join("  ·  "));
 }
@@ -468,12 +536,9 @@ void DebugGraphicsView::mouseReleaseEvent(QMouseEvent *event) {
       const QPointF point(
           2 * (event->position().x() - view.left()) / view.width() - 1,
           1 - 2 * (event->position().y() - view.top()) / view.height());
-      for (const auto &face : std::as_const(m_projection.triangles)) {
-        if (face.clipped.containsPoint(point, Qt::OddEvenFill)) {
-          emit trianglePicked(face.index);
-          break;
-        }
-      }
+      const auto faces = facesAt(m_projection, point);
+      if (!faces.isEmpty())
+        emit trianglePicked(faces.first());
     }
   }
   m_panning = m_sliding = false;
