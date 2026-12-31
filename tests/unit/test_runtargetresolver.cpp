@@ -18,6 +18,8 @@ private slots:
   void testScriptResolvesToTheFileItself();
   void testUnknownExtensionExplainsItself();
   void testCMakeSourceResolvesToOwningExecutable();
+  void testQtApplicationResolvesFromSource();
+  void testQtSubdirectoryKeepsWorkspaceSetup();
   void testCMakeAmbiguityAsksInsteadOfGuessing();
   void testPreferredTargetResolvesAmbiguity();
   void testOwnershipBeatsPreferredTarget();
@@ -222,6 +224,39 @@ void TestRunTargetResolver::testCMakeSourceResolvesToOwningExecutable() {
   QCOMPARE(target.targetPath(), root + "/build/demo_app");
   QCOMPARE(target.workingDirectory, root + "/build");
   QVERIFY(target.rationale().contains("demo_app"));
+}
+
+void TestRunTargetResolver::testQtApplicationResolvesFromSource() {
+  writeFile("qt/CMakeLists.txt",
+            "project(Studio)\nfind_package(Qt6 REQUIRED COMPONENTS Gui)\n"
+            "qt_add_executable(studio main.cpp)\n"
+            "qt6_add_executable(renderer render.cpp)\n");
+  RunTargetContext context;
+  context.filePath = writeFile("qt/render.cpp", "#include <QOpenGLContext>\n");
+  context.languageId = "cpp";
+  context.projectRoot = m_tempDir.filePath("qt");
+  context.preferredCMakeTarget = "studio";
+  const auto target = RunTargetResolver::resolve(context);
+  QCOMPARE(target.kind, RunTarget::Kind::CMakeExecutable);
+  QCOMPARE(target.cmakeTargetName, QString("renderer"));
+  QVERIFY(target.requiresBuild);
+  QVERIFY(target.ownedByCMakeTarget);
+  QVERIFY(!target.needsTargetChoice);
+}
+
+void TestRunTargetResolver::testQtSubdirectoryKeepsWorkspaceSetup() {
+  writeFile("qt-root/CMakeLists.txt",
+            "project(Viewport)\nfind_package(Qt6 REQUIRED COMPONENTS Gui)\n"
+            "add_subdirectory(src)\n");
+  writeFile("qt-root/src/CMakeLists.txt", "qt_add_executable(view main.cpp)\n");
+  RunTargetContext context;
+  context.filePath = writeFile("qt-root/src/main.cpp", "int main() {}\n");
+  context.languageId = "cpp";
+  context.projectRoot = m_tempDir.filePath("qt-root");
+  const auto target = RunTargetResolver::resolve(context);
+  QCOMPARE(target.cmakeRoot, context.projectRoot);
+  QCOMPARE(target.cmakeBinaryDir, context.projectRoot + "/build");
+  QCOMPARE(target.cmakeTargetName, QString("view"));
 }
 
 void TestRunTargetResolver::testCMakeAmbiguityAsksInsteadOfGuessing() {

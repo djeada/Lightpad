@@ -93,7 +93,7 @@ QList<CMakeTargetInfo> parseTargetsInFile(const QString &projectRoot,
       relativeDir.isEmpty() ? binaryRoot : binaryRoot + "/" + relativeDir;
 
   static const QRegularExpression commandRegex(
-      QStringLiteral("\\b(project|set|list|add_executable|add_library|"
+      QStringLiteral("\\b(project|set|list|(?:qt6?_)?add_executable|add_library|"
                      "target_sources|set_target_properties|add_subdirectory)"
                      "\\s*\\(([^)]*)\\)"),
       QRegularExpression::CaseInsensitiveOption);
@@ -197,7 +197,9 @@ QList<CMakeTargetInfo> parseTargetsInFile(const QString &projectRoot,
       // Imported and alias targets have no sources to build.
       CMakeTargetInfo target;
       target.name = name;
-      target.isExecutable = command == "add_executable";
+      target.isExecutable = command.endsWith(QLatin1String("add_executable"));
+      if (command.startsWith(QLatin1String("qt")))
+        arguments.removeAll(QStringLiteral("MANUAL_FINALIZATION"));
       target.relativeDir = relativeDir;
       target.runtimeDir =
           variables.value(QStringLiteral("CMAKE_RUNTIME_OUTPUT_DIRECTORY"));
