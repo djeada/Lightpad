@@ -212,6 +212,8 @@ set(project_headers
     ui/panels/breadcrumbwidget.h
     ui/panels/debugpanel.h
     ui/panels/debugconcurrencypanel.h
+    ui/panels/debuggraphicspanel.h
+    ui/panels/debuggraphicsview.h
     ui/panels/debugvalueformatter.h
     ui/panels/debugvalueinspector.h
     ui/panels/debugglyphs.h
@@ -551,6 +553,8 @@ set(project_sources
     ui/panels/breadcrumbwidget.cpp
     ui/panels/debugpanel.cpp
     ui/panels/debugconcurrencypanel.cpp
+    ui/panels/debuggraphicspanel.cpp
+    ui/panels/debuggraphicsview.cpp
     ui/panels/debugvalueformatter.cpp
     ui/panels/debugvalueinspector.cpp
     ui/panels/sourcecontrolpanel.cpp

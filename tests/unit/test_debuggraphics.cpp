@@ -1,6 +1,20 @@
 #include "dap/graphicsdata.h"
 #include "dap/graphicsreader.h"
+#include "ui/panels/debuggraphicspanel.h"
+#include "ui/panels/debuggraphicsview.h"
+#include "ui/panels/debugpanel.h"
+#include "ui/panels/debugvalueformatter.h"
 
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QTableWidget>
 #include <QtTest>
 #include <limits>
 
@@ -10,6 +24,7 @@ class TestDebugGraphics : public QObject {
   Q_OBJECT
 
 private slots:
+  void glSymbols();
   void simplePathsOnly();
   void transformAndClip();
   void clipBeforeDivide();
@@ -18,7 +33,26 @@ private slots:
   void pixelLayout();
   void changedPixels();
   void readsAreAtomic();
+  void clientDestroyed();
+  void graphicsTabLifecycle();
+  void layoutAndLiveRefresh();
+  void viewportNavigation();
+  void probePinnedPixels();
 };
+
+void TestDebugGraphics::glSymbols() {
+  using DebugValueFormatter::withGLSymbol;
+  QCOMPARE(withGLSymbol("glError", "const GLenum", "0"),
+           QString("GL_NO_ERROR (0)"));
+  QCOMPARE(withGLSymbol("draw.gl_error", "GLenum", "1282"),
+           QString("GL_INVALID_OPERATION (1282)"));
+  QCOMPARE(withGLSymbol("fbStatus", "GLenum", "0x8cd6"),
+           QString("GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT (0x8cd6)"));
+  QCOMPARE(withGLSymbol("primitive", "GLenum", "0"), QString("0"));
+  QCOMPARE(withGLSymbol("glError", "GLenum *", "0"), QString("0"));
+  QCOMPARE(withGLSymbol("glError", "int", "1280"), QString("1280"));
+  QCOMPARE(withGLSymbol("glError", "GLenum", "99"), QString("99"));
+}
 
 void TestDebugGraphics::simplePathsOnly() {
   Inputs inputs;
@@ -260,6 +294,291 @@ void TestDebugGraphics::readsAreAtomic() {
   QTRY_COMPARE(client.state(), DapClient::State::Running);
   QVERIFY(read.isEmpty());
   client.stop(true);
+}
+
+void TestDebugGraphics::clientDestroyed() {
+  DebugGraphicsPanel panel;
+  auto *input = panel.findChild<QLineEdit *>("debugGraphicsVertices");
+  auto *read = panel.findChild<QPushButton *>("debugGraphicsRead");
+  QVERIFY(input && read);
+  {
+    DapClient client;
+    DapVariable local;
+    local.name = "positions";
+    panel.setFrameContext(&client, 100);
+    panel.suggestInputs({local});
+    QCOMPARE(input->text(), local.name);
+    QVERIFY(read->isEnabled());
+  }
+  QVERIFY(input->text().isEmpty());
+  QVERIFY(!read->isEnabled());
+
+  Reader reader;
+  QSignalSpy ready(&reader, &Reader::ready);
+  {
+    DapClient client;
+    QVERIFY(client.start(adapter(), {"--stop-on-launch"}));
+    QTRY_COMPARE(client.state(), DapClient::State::Ready);
+    client.launch(QJsonObject{{"program", "test"}});
+    QTRY_COMPARE(client.state(), DapClient::State::Stopped);
+    Inputs inputs;
+    inputs.pixels = "glPixels";
+    QSignalSpy failed(&reader, &Reader::failed);
+    reader.read(&client, 1, inputs);
+    QCOMPARE(failed.size(), 1);
+    QVERIFY(failed.first().first().toString().contains("cannot read memory"));
+    inputs.pixels.clear();
+    inputs.vertices = "glPositions";
+    reader.read(&client, 1, inputs);
+    QVERIFY(reader.busy());
+  }
+  QVERIFY(!reader.busy());
+  QVERIFY(ready.isEmpty());
+}
+
+void TestDebugGraphics::graphicsTabLifecycle() {
+  DapClient client, python;
+  client.setAdapterMetadata("cppdbg-gdb", "cppdbg");
+  python.setAdapterMetadata("debugpy", "python");
+  DebugPanel panel;
+  panel.applyTheme(Theme());
+  panel.resize(1160, 460);
+  panel.show();
+  auto *page = panel.findChild<DebugGraphicsPanel *>();
+  auto *view = panel.findChild<DebugGraphicsView *>();
+  auto *input = panel.findChild<QLineEdit *>("debugGraphicsPixels");
+  auto *pin = panel.findChild<QPushButton *>("debugGraphicsPin");
+  auto *read = panel.findChild<QPushButton *>("debugGraphicsRead");
+  auto *status = panel.findChild<QLabel *>("debugGraphicsStatus");
+  QToolButton *tab = nullptr, *console = nullptr, *threads = nullptr;
+  for (auto *button : panel.findChildren<QToolButton *>("debugInspectorTab")) {
+    if (button->text() == "OpenGL")
+      tab = button;
+    if (button->text() == "Console")
+      console = button;
+    if (button->text() == "Concurrency")
+      threads = button;
+  }
+  QVERIFY(page && view && input && pin && read && status && tab && console &&
+          threads);
+  QVERIFY(!tab->isVisible());
+  panel.setDapClient(&client);
+  QVERIFY(tab->isVisible());
+  QVERIFY(client.start(adapter(), arguments));
+  QTRY_COMPARE(client.state(), DapClient::State::Ready);
+  client.launch(QJsonObject{{"program", "test"}});
+  QTRY_VERIFY(read->isEnabled());
+  auto *tree = panel.findChild<QTreeWidget *>("debugVariablesTree");
+  QTRY_VERIFY(tree->topLevelItemCount() > 0 &&
+              tree->topLevelItem(0)->childCount() > 0);
+  const QPersistentModelIndex row =
+      tree->indexFromItem(tree->topLevelItem(0)->child(0));
+  QMenu menu;
+  page->addInputMenu(menu, "mesh.update()", row);
+  QVERIFY(menu.isEmpty());
+  page->addInputMenu(menu, "((scene).meshes)[0].image", row);
+  QVERIFY(!menu.isEmpty());
+  auto *select = menu.actions().first()->menu();
+  QVERIFY(select && select->actions().size() == 4);
+  select->actions().last()->trigger();
+  QVERIFY(page->isVisible());
+  QCOMPARE(input->text(), QString("scene.meshes[0].image"));
+  QVERIFY(!pin->isEnabled());
+  input->selectAll();
+  QTest::keyClicks(input, "glPixels");
+  read->click();
+  QTRY_VERIFY(pin->isEnabled());
+  pin->click();
+  QCOMPARE(view->image().size(), QSize(2, 2));
+  QCOMPARE(view->changedPixels(), 0);
+
+  input->selectAll();
+  QTest::keyClicks(input, "glTruncated");
+  read->click();
+  QTRY_VERIFY(status->text().contains("Incomplete pixel buffer"));
+  QCOMPARE(view->image().pixel(1, 0), qRgba(12, 13, 14, 15));
+  QVERIFY(pin->isChecked());
+  input->selectAll();
+  QTest::keyClicks(input, "glGetError()");
+  read->click();
+  QVERIFY(status->text().contains("variable, field or constant index"));
+  QVERIFY(read->isEnabled());
+
+  // Both of the pages after Console must still open when it is detached.
+  QAction *detach = nullptr;
+  for (auto *action : panel.findChildren<QAction *>())
+    if (action->text() == "Detach")
+      detach = action;
+  QVERIFY(detach);
+  detach->trigger();
+  threads->click();
+  QVERIFY(!page->isVisible());
+  tab->click();
+  QVERIFY(page->isVisible());
+  console->click();
+  QVERIFY(page->isVisible() && tab->isChecked());
+  detach->trigger();
+  tab->click();
+  QVERIFY(page->isVisible());
+
+  panel.setDapClient(&python);
+  QVERIFY(!tab->isVisible() && !page->isVisible());
+  QVERIFY(input->text().isEmpty() && view->image().isNull());
+  QVERIFY(!pin->isChecked() && !pin->isEnabled());
+  client.stop(true);
+}
+
+void TestDebugGraphics::layoutAndLiveRefresh() {
+  DapClient client;
+  QVERIFY(client.start(adapter(), arguments));
+  QTRY_COMPARE(client.state(), DapClient::State::Ready);
+  client.launch(QJsonObject{{"program", "test"}});
+  QTRY_COMPARE(client.state(), DapClient::State::Stopped);
+  client.getStackTrace(client.currentThreadId());
+  QTRY_VERIFY(!client.cachedStackFrames(client.currentThreadId()).isEmpty());
+  const auto frame = client.cachedStackFrames(client.currentThreadId()).first();
+  DebugGraphicsPanel panel;
+  panel.applyTheme(Theme());
+  panel.resize(1420, 450);
+  panel.show();
+  panel.setFrameContext(&client, frame.id);
+  auto *layout = panel.findChild<QPushButton *>("debugGraphicsLayout");
+  auto *read = panel.findChild<QPushButton *>("debugGraphicsRead");
+  auto *live = panel.findChild<QCheckBox *>("debugGraphicsLive");
+  auto *points = panel.findChild<QTableWidget *>("debugGraphicsPointTable");
+  auto *matrix = panel.findChild<QTableWidget *>("debugGraphicsMatrixTable");
+  auto *status = panel.findChild<QLabel *>("debugGraphicsStatus");
+  auto *basis = panel.findChild<QLabel *>("debugGraphicsBasis");
+  auto *vertices = panel.findChild<QLineEdit *>("debugGraphicsVertices");
+  auto *transform = panel.findChild<QLineEdit *>("debugGraphicsMatrix");
+  auto *view = panel.findChild<DebugGraphicsView *>();
+  QVERIFY(layout && read && live && points && matrix && status && basis &&
+          vertices && transform && view);
+  QTest::keyClicks(vertices, "glPositions");
+  QTest::keyClicks(transform, "glTransform");
+  bool configured = false;
+  QTimer::singleShot(0, &panel, [&]() {
+    auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+    if (!dialog)
+      return;
+    const auto spins = dialog->findChildren<QSpinBox *>();
+    auto *buttons = dialog->findChild<QDialogButtonBox *>();
+    auto *order = dialog->findChild<QComboBox *>();
+    if (spins.size() < 3 || !buttons || !order) {
+      dialog->reject();
+      return;
+    }
+    spins.at(0)->setValue(2);
+    spins.at(1)->setValue(3);
+    order->setCurrentIndex(1);
+    configured = true;
+    buttons->button(QDialogButtonBox::Ok)->click();
+  });
+  layout->click();
+  QVERIFY(configured);
+  read->click();
+  QVERIFY(!read->isEnabled());
+  panel.dataChanged();
+  QVERIFY(read->isEnabled());
+  QVERIFY(status->text().contains("Values changed"));
+  read->click();
+  QTRY_VERIFY(read->isEnabled());
+  QCOMPARE(points->rowCount(), 3);
+  QCOMPARE(points->item(2, 1)->text(), QString("2"));
+  QCOMPARE(matrix->item(0, 3)->text(), QString("2"));
+  QVERIFY(!status->isVisible());
+  QVERIFY(read->mapTo(&panel, QPoint()).y() <
+          view->mapTo(&panel, QPoint()).y());
+  panel.resize(1420, 165);
+  QTRY_VERIFY(read->mapTo(&panel, QPoint()).x() <
+              view->mapTo(&panel, QPoint()).x());
+  panel.resize(1420, 500);
+  QTRY_VERIFY(read->mapTo(&panel, QPoint()).y() <
+              view->mapTo(&panel, QPoint()).y());
+
+  live->setChecked(false);
+  panel.dataChanged();
+  QVERIFY(status->text().contains("Snapshot"));
+  QVERIFY(read->isEnabled());
+  live->setChecked(true);
+  QVERIFY(!read->isEnabled());
+  QTRY_VERIFY(read->isEnabled());
+  QVERIFY(!status->isVisible());
+  panel.setFrameContext(&client, frame.id + 1);
+  QVERIFY(status->text().contains("different function or thread"));
+  panel.hide();
+  panel.setFrameContext(&client, frame.id);
+  QVERIFY(read->isEnabled());
+  panel.show();
+  QTRY_VERIFY(!status->isVisible());
+
+  // A matrix on its own describes the origin and three basis directions.
+  points->setCurrentCell(2, 0);
+  vertices->selectAll();
+  QTest::keyClick(vertices, Qt::Key_Backspace);
+  read->click();
+  QTRY_VERIFY(basis->isVisible());
+  QVERIFY(basis->text().contains("Origin → (2, 0, 0, 1)"));
+  QVERIFY(!view->isVisible());
+  QCOMPARE(points->rowCount(), 0);
+  QCOMPARE(matrix->item(0, 4)->text(), QString("2"));
+  client.stop(true);
+}
+
+void TestDebugGraphics::viewportNavigation() {
+  DebugGraphicsView view(nullptr);
+  view.resize(600, 400);
+  view.show();
+  Snapshot draw;
+  draw.positions = {{-1, -1, 0, 1}, {1, -1, 0, 1}, {0, 1, 0, 1}};
+  draw.image = QImage(16, 8, QImage::Format_ARGB32);
+  draw.image.fill(qRgb(100, 120, 255));
+  view.setDraw(Projection(draw), draw.image);
+  const QRectF fit = view.viewportRect();
+  QTest::keyClick(&view, Qt::Key_Plus);
+  QVERIFY(view.viewportRect().width() > fit.width());
+  const auto center = view.viewportRect().center();
+  QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(250, 150));
+  QTest::mouseMove(&view, QPoint(270, 180));
+  QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(270, 180));
+  QCOMPARE(view.viewportRect().center(), center + QPointF(20, 30));
+  QTest::keyClick(&view, Qt::Key_Home);
+  QCOMPARE(view.viewportRect(), fit);
+  QSignalSpy vertex(&view, &DebugGraphicsView::vertexPicked);
+  QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier,
+                    fit.bottomLeft().toPoint());
+  QCOMPARE(vertex.size(), 1);
+  QCOMPARE(vertex.first().first().toInt(), 0);
+}
+
+void TestDebugGraphics::probePinnedPixels() {
+  DebugGraphicsView view(nullptr);
+  view.resize(600, 400);
+  view.show();
+  QImage image(2, 2, QImage::Format_ARGB32);
+  image.fill(qRgba(5, 6, 8, 0));
+  view.setDraw({}, image);
+  view.pin(true);
+  image.setPixel(0, 1, qRgba(20, 2, 8, 150));
+  view.setDraw({}, image);
+  QCOMPARE(view.changedPixels(), 1);
+  view.setMode(DebugGraphicsView::Difference);
+  const QRectF fit = view.viewportRect();
+  const auto sample =
+      fit.center() + QPointF(-fit.width() / 4, fit.height() / 4);
+  QSignalSpy probe(&view, &DebugGraphicsView::probeChanged);
+  QTest::mouseMove(&view, sample.toPoint());
+  QTRY_VERIFY(!probe.isEmpty());
+  const auto text = probe.last().first().toString();
+  QVERIFY(text.contains("Pixel (0, 0)"));
+  QVERIFY(text.contains("Pinned RGBA 5, 6, 8, 0 → current 20, 2, 8, 150"));
+  QVERIFY(text.contains("Absolute change 15, 4, 0, 150"));
+  view.setMode(DebugGraphicsView::Alpha);
+  const QImage alpha = view.grab().toImage();
+  QCOMPARE(alpha.pixelColor((sample * alpha.devicePixelRatio()).toPoint()),
+           QColor(150, 150, 150));
+  view.pin(false);
+  QCOMPARE(view.changedPixels(), -1);
 }
 
 QTEST_MAIN(TestDebugGraphics)

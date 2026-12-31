@@ -1608,6 +1608,10 @@ void TextArea::updateExtraSelections() {
 
     for (auto it = breakpointsByLine.cbegin(); it != breakpointsByLine.cend();
          ++it) {
+      // The gutter already shows the breakpoint. Stacking both background
+      // tints on the execution line makes the source hard to read.
+      if (it.key() == m_debugExecutionLine)
+        continue;
       QTextBlock block = document()->findBlockByNumber(it.key() - 1);
       if (!block.isValid()) {
         continue;
@@ -1638,7 +1642,7 @@ void TextArea::updateExtraSelections() {
       QColor debugColor = mainWindow
                               ? mainWindow->getTheme().debugCurrentLineColor
                               : QColor(255, 193, 7);
-      debugColor.setAlpha(95);
+      debugColor.setAlpha(55);
       selection.format.setBackground(debugColor);
       selection.format.setProperty(QTextFormat::FullWidthSelection, true);
       selection.cursor = QTextCursor(debugBlock);
@@ -2558,11 +2562,16 @@ void TextArea::paintEvent(QPaintEvent *event) {
   if (!m_debugInlineValues.isEmpty() && m_debugInlineStopLine > 0 &&
       !m_debugInlineFile.isEmpty()) {
     QPainter painter(viewport());
-    QFontMetrics fm(mainFont);
-    QFont ghostFont = mainFont;
-    ghostFont.setItalic(true);
-    painter.setFont(ghostFont);
-    painter.setPen(QColor(110, 150, 200, 190));
+    const QFontMetrics fm(mainFont);
+    painter.setFont(mainFont);
+    const auto theme = mainWindow ? mainWindow->getTheme()
+                                  : ThemeEngine::instance().classicTheme();
+    const auto ink = [&](const QColor &accent) {
+      const auto fill = ColorContrast::mix(theme.backgroundColor, accent, 0.13);
+      return qMakePair(fill, ColorContrast::ensure(accent, fill));
+    };
+    const auto normal = ink(theme.infoColor);
+    const auto paused = ink(theme.debugPausedColor);
 
     const int firstLine = m_debugInlineFirstLine > 0
                               ? m_debugInlineFirstLine
@@ -2580,14 +2589,29 @@ void TextArea::paintEvent(QPaintEvent *event) {
         const QString text =
             debugInlineTextForLine(block.text(), m_debugInlineValues);
         if (!text.isEmpty()) {
-          QTextCursor blockStart(block);
-          blockStart.setPosition(block.position());
-          const int xPos = cursorRect(blockStart).left() +
-                           fm.horizontalAdvance(block.text()) +
-                           fm.horizontalAdvance(QStringLiteral("    "));
-          painter.drawText(xPos, static_cast<int>(geom.top()),
-                           qMax(0, viewport()->width() - xPos), fm.height(),
-                           Qt::AlignVCenter | Qt::AlignLeft, text);
+          // The layout knows about tabs, syntax fonts and the last visual
+          // row of a wrapped statement. A raw string width misses all three.
+          QTextCursor end(block);
+          end.movePosition(QTextCursor::EndOfBlock);
+          const QRect caret = cursorRect(end);
+          const int gap = fm.horizontalAdvance(QLatin1Char(' ')) * 3;
+          const int x = caret.right() + gap;
+          const int available = viewport()->width() - x - 12;
+          if (available > fm.horizontalAdvance(QStringLiteral("…"))) {
+            const QString label =
+                fm.elidedText(text, Qt::ElideRight, available);
+            const QRect badge(x, caret.top(), fm.horizontalAdvance(label) + 10,
+                              caret.height());
+            const auto &colors =
+                lineNumber == m_debugInlineStopLine ? paused : normal;
+            painter.setBrush(colors.first);
+            painter.setPen(Qt::NoPen);
+            painter.drawRoundedRect(badge, 3, 3);
+            painter.setPen(colors.second);
+            painter.drawText(
+                badge.adjusted(5, 0, -5, 0),
+                Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, label);
+          }
         }
       }
       block = block.next();

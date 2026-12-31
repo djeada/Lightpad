@@ -533,6 +533,9 @@ QString
 DebugValueInspector::itemDisplayValue(const QTreeWidgetItem *item) const {
   QString text =
       displayValue(item->data(0, RawValue).toString(), item->text(2));
+  if (m_displayFormat->currentIndex() == 0)
+    text =
+        DebugValueFormatter::withGLSymbol(item->text(0), item->text(2), text);
   if (text.isEmpty() && item->data(0, Reference).toInt() > 0) {
     const int count = item->data(0, IndexedCount).toInt();
     text = count > 0 ? tr("[%1 elements]").arg(count) : QStringLiteral("{…}");
