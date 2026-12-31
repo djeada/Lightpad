@@ -286,6 +286,7 @@ set(project_headers
     core/lightpadtabwidget.h
     ui/widgets/elidingtoolbutton.h
     ui/workspaceicons.h
+    ui/hierarchypanel.h
     ui/mainwindow.h
     ui/mainwindow_internal.h
     ui/paneltypography.h
@@ -617,6 +618,7 @@ set(project_sources
     definition/languagelspdefinitionprovider.cpp
     definition/symbolnavigationservice.cpp
     core/lightpadtabwidget.cpp
+    ui/hierarchypanel.cpp
     ui/mainwindow.cpp
     ui/mainwindow_database.cpp
     ui/mainwindow_ai.cpp

@@ -6,9 +6,13 @@
 #include "syntax/cppsyntaxplugin.h"
 #include "syntax/syntaxpluginregistry.h"
 #include "ui/dialogs/referencesdialog.h"
+#include "ui/hierarchypanel.h"
 #include "ui/mainwindow.h"
 
+#include <QDockWidget>
+#include <QLabel>
 #include <QMenu>
+#include <QPushButton>
 #include <QTemporaryDir>
 #include <QTreeWidget>
 #include <QtTest>
@@ -32,6 +36,8 @@ private slots:
   void testInferredTypes();
   void testParameterHints();
   void testReferences();
+  void testHierarchyActions();
+  void testUnsupportedHierarchies();
   void testQuickFixes();
   void testWorkspaceEdits();
   void testActionsWithoutServer();
@@ -255,6 +261,49 @@ void TestMainWindow::testReferences() {
   QTest::keyClick(search, Qt::Key_Return);
   QVERIFY(!m_window->m_referencesDialog->isVisible());
   QCOMPARE(editor()->textCursor().blockNumber(), 1);
+}
+
+void TestMainWindow::testHierarchyActions() {
+  auto *calls = m_window->findChild<QAction *>("actionShowCallHierarchy");
+  auto *types = m_window->findChild<QAction *>("actionShowTypeHierarchy");
+  QVERIFY(calls && types);
+  QVERIFY(!calls->isEnabled() && !calls->statusTip().isEmpty());
+  start();
+  QTRY_VERIFY(calls->isEnabled() && types->isEnabled());
+  editor()->insertPlainText("unsaved ");
+  auto *original = editor();
+  calls->trigger();
+  auto *panel = m_window->findChild<HierarchyPanel *>();
+  QVERIFY(panel && panel->isVisible());
+  auto *tree = panel->findChild<QTreeWidget *>();
+  QTRY_VERIFY(panel->exportTree(false).contains("caller"));
+  QTest::keyClick(tree, Qt::Key_Down);
+  QVERIFY(panel->findChild<QPlainTextEdit *>()->toPlainText().contains("unsaved"));
+  QTest::keyClick(tree, Qt::Key_Return);
+  QTRY_COMPARE(editor()->textCursor().blockNumber(), 1);
+  QCOMPARE(editor(), original);
+  editor()->insertPlainText("edited ");
+  QTRY_VERIFY(panel->findChild<QLabel *>("hierarchyChanged")->isVisible());
+  types->trigger();
+  QTRY_VERIFY(panel->exportTree(false).contains("Base"));
+  QCOMPARE(m_window->findChildren<HierarchyPanel *>().size(), 1);
+  QVERIFY(panel->findChild<QPlainTextEdit *>()->toPlainText().contains("edited"));
+  m_window->m_languageFeatureManager->restartServer("cpp");
+  QTRY_VERIFY(types->isEnabled());
+  panel->findChild<QPushButton *>("hierarchyDirection")->click();
+  QTRY_VERIFY(panel->exportTree(false).contains("Derived"));
+  m_window->findChild<QDockWidget *>("hierarchyDock")->close();
+  QTRY_VERIFY(!m_window->findChild<HierarchyPanel *>());
+}
+
+void TestMainWindow::testUnsupportedHierarchies() {
+  start({});
+  QTRY_VERIFY(log().contains("didOpen"));
+  for (const auto *name : {"actionShowCallHierarchy", "actionShowTypeHierarchy"}) {
+    auto *action = m_window->findChild<QAction *>(name);
+    QVERIFY(action && !action->isEnabled());
+    QVERIFY(action->toolTip().contains("does not support"));
+  }
 }
 
 void TestMainWindow::testQuickFixes() {

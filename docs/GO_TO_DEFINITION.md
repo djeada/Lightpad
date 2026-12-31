@@ -167,6 +167,26 @@ Servers are started lazily — only when you first request a definition for that
 - **No results:** A status bar message says "No definition found".
 - **Server not installed:** A message tells you which server to install for the language.
 
+## Call and type hierarchies
+
+Place the cursor on a function and choose **Go → Show Call Hierarchy**.
+The first level lists its callers. Choose **Show Callees** to see what the
+function calls. For a class, **Go → Show Type Hierarchy** starts with its
+base classes. Choose **Show Derived Classes** to reverse the direction.
+Hover over a disabled command to see why it is unavailable.
+
+Use the arrow keys to select and expand rows. Each row shows the symbol,
+file and line. Selecting a row previews the code, including unsaved edits
+in open files. Press **Enter** to open that location. Branches load on
+expansion. A recursive entry ends that branch.
+
+The panel monitors edits in Lightpad and watches up to 256 files for
+external changes. It warns you when it cannot watch every file.
+Choose **Refresh** when the panel reports a change. If edits moved
+the original symbol, start a new search at its new position. **Export**
+copies or saves the loaded branches as plain text or a Mermaid flowchart.
+Expand the branches you want to include before exporting.
+
 ## Troubleshooting
 
 ### "Language server 'X' is not available"

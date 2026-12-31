@@ -2,6 +2,7 @@
 #include "../core/editor/documenttext.h"
 #include "../language/editorintelligence.h"
 #include "dialogs/referencesdialog.h"
+#include "hierarchypanel.h"
 #include "mainwindow_internal.h"
 #include <QCryptographicHash>
 #include <QSaveFile>
@@ -179,6 +180,19 @@ void MainWindow::setupNavigationMenus() {
   go->addAction(ui->actionGo_to_Line);
   go->addSeparator();
   add(tr("Go to Definition"), "F12", &MainWindow::goToDefinitionAtCursor);
+  go->setToolTipsVisible(true);
+  m_callHierarchyAction =
+      go->addAction(tr("Show Call Hierarchy"), this,
+                    [this]() { showHierarchyAtCursor(false); });
+  m_callHierarchyAction->setObjectName("actionShowCallHierarchy");
+  m_typeHierarchyAction =
+      go->addAction(tr("Show Type Hierarchy"), this,
+                    [this]() { showHierarchyAtCursor(true); });
+  m_typeHierarchyAction->setObjectName("actionShowTypeHierarchy");
+  connect(m_languageFeatureManager,
+          &LanguageFeatureManager::serverHealthChanged, this,
+          &MainWindow::refreshHierarchyActions);
+  refreshHierarchyActions();
   go->addSeparator();
   add(tr("Back"), "Alt+Left", &MainWindow::navigateBack);
   add(tr("Forward"), "Alt+Right", &MainWindow::navigateForward);
@@ -678,6 +692,11 @@ void MainWindow::setupEditorIntelligence() {
   };
   add(tr("Find References"), Qt::SHIFT | Qt::Key_F12,
       &EditorIntelligence::findReferences);
+  menu->setToolTipsVisible(true);
+  for (auto *action : {m_callHierarchyAction, m_typeHierarchyAction}) {
+    menu->addAction(action);
+    m_codeActions.append(action);
+  }
   add(tr("Quick Fix…"), Qt::CTRL | Qt::Key_Period,
       &EditorIntelligence::showCodeActions);
   add(tr("Parameter Hints"), Qt::CTRL | Qt::SHIFT | Qt::Key_Space,
@@ -693,6 +712,119 @@ void MainWindow::setupEditorIntelligence() {
     m_editorIntelligence->setInlayHintsEnabled(enabled);
     SettingsManager::instance().setValue("inlayHints", enabled);
   });
+}
+
+void MainWindow::refreshHierarchyActions() {
+  // The initial tab is set up before the navigation menus.
+  if (!m_callHierarchyAction)
+    return;
+
+  const auto *editor = getCurrentTextArea();
+  const QString path = activeEditorFilePath();
+  const auto *client = m_languageFeatureManager->clientForFile(path);
+  QString reason;
+  if (!editor || editor->isFilePreview() || path.isEmpty())
+    reason = tr("Open a saved source file to explore its hierarchy.");
+  else if (!client || !client->isReady())
+    reason = tr("No language server is ready for this file.");
+
+  const auto update = [&](QAction *action, const QString &capability,
+                          const QString &unsupported) {
+    QString message = reason;
+    if (message.isEmpty() && !client->supportsCapability(capability))
+      message = unsupported;
+    action->setEnabled(message.isEmpty());
+    action->setToolTip(message);
+    action->setStatusTip(message);
+  };
+  update(m_callHierarchyAction, "callHierarchy",
+         tr("The language server does not support call hierarchy."));
+  update(m_typeHierarchyAction, "typeHierarchy",
+         tr("The language server does not support type hierarchy."));
+}
+
+void MainWindow::showHierarchyAtCursor(bool types) {
+  refreshHierarchyActions();
+  QAction *action = types ? m_typeHierarchyAction : m_callHierarchyAction;
+  if (!action->isEnabled()) {
+    statusBar()->showMessage(action->statusTip(), 5000);
+    return;
+  }
+
+  m_hierarchySourcePath = activeEditorFilePath();
+  LspClient *client =
+      m_languageFeatureManager->clientForFile(m_hierarchySourcePath);
+  const auto *editor = getCurrentTextArea();
+  const auto cursor = editor->textCursor();
+  const QString uri = editor->getDocumentUri();
+  const QString title = types ? tr("Type Hierarchy") : tr("Call Hierarchy");
+  if (!m_hierarchyDock) {
+    m_hierarchyDock = new QDockWidget(title, this);
+    m_hierarchyDock->setAttribute(Qt::WA_DeleteOnClose);
+    m_hierarchyDock->setObjectName("hierarchyDock");
+    DockUtils::configureToolPanelDock(m_hierarchyDock);
+    m_hierarchyPanel = new HierarchyPanel(m_hierarchyDock);
+    m_hierarchyPanel->setClientProvider([this](LspClient *previous) {
+      // The user may have edited a caller in a different tab before refreshing.
+      auto *client =
+          m_languageFeatureManager->clientForFile(m_hierarchySourcePath);
+      if (!client)
+        client = previous;
+      for (const QString &path : m_pendingDiagnosticsEditors.keys()) {
+        if (client && m_languageFeatureManager->clientForFile(path) == client)
+          flushPendingLanguageServerChanges(path);
+      }
+      return client;
+    });
+    // Keep the spelling used by the tab. Servers on Windows may lowercase
+    // the drive letter, and a virtual document can have a local cache path.
+    const auto editorPath = [this](const QString &uri) {
+      const QUrl url(uri);
+      const auto path = QDir::cleanPath(url.toLocalFile());
+      for (auto *tabs : allTabWidgets()) {
+        for (int i = 0; tabs && i < tabs->count(); ++i) {
+          const QString open = tabs->getFilePath(i);
+          if (open.isEmpty())
+            continue;
+          if (!url.isLocalFile()) {
+            auto *page = tabs->getPage(i);
+            auto *area = page ? page->getTextArea() : nullptr;
+            if (area && QUrl(area->getDocumentUri()) == url)
+              return open;
+          }
+#ifdef Q_OS_WIN
+          else if (QDir::cleanPath(open).compare(path, Qt::CaseInsensitive) == 0)
+            return open;
+#endif
+        }
+      }
+      return url.isLocalFile() ? path : uri;
+    };
+    m_hierarchyPanel->setDocumentProvider([this, editorPath](const QString &uri) {
+      const auto *area = findEditorTab(editorPath(uri)).editor;
+      return area && !area->isFilePreview() ? area->document() : nullptr;
+    });
+    connect(m_hierarchyPanel, &HierarchyPanel::openLocation, this,
+            [this, editorPath](const QString &uri, int line, int character) {
+              DefinitionTarget target;
+              target.filePath = editorPath(uri);
+              target.sourceFilePath = m_hierarchySourcePath;
+              target.line = line + 1;
+              target.column = character;
+              jumpToTarget(target);
+              if (auto *area = getCurrentTextArea())
+                area->setFocus();
+            });
+    m_hierarchyDock->setWidget(m_hierarchyPanel);
+    addPreviewDock(m_hierarchyDock);
+  } else {
+    m_hierarchyDock->setWindowTitle(title);
+    m_hierarchyDock->show();
+    m_hierarchyDock->raise();
+  }
+  m_hierarchyPanel->start(client, types, uri,
+                          {cursor.blockNumber(), cursor.positionInBlock()});
+  m_hierarchyPanel->setFocus();
 }
 
 void MainWindow::showLocations(const QString &title,

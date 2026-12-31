@@ -3515,6 +3515,7 @@ void MainWindow::refreshEditorActions() {
         ui->actionSort_Lines_Ascending, ui->actionSort_Lines_Descending})
     action->setEnabled(editable);
   ui->actionCopy->setEnabled(editor);
+  refreshHierarchyActions();
 }
 
 void MainWindow::setupTextArea() {

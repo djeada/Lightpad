@@ -241,7 +241,7 @@ void MainWindow::addPreviewDock(QDockWidget *dock) {
   // Below a tall panel, only a strip would be left for the preview.
   const QList<QDockWidget *> others = {
       sourceControlDock, aiDock, conflictCenterDock, m_markdownPreviewDock,
-      m_latexPreviewDock};
+      m_latexPreviewDock, m_hierarchyDock};
   for (QDockWidget *other : others) {
     if (other && other != dock && !other->isHidden() && !other->isFloating() &&
         dockWidgetArea(other) == Qt::RightDockWidgetArea) {

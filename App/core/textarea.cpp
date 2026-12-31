@@ -1168,6 +1168,7 @@ void TextArea::contextMenuEvent(QContextMenuEvent *event) {
   });
 
   if (mainWindow) {
+    menu->setToolTipsVisible(true);
     for (QAction *action : mainWindow->codeActions())
       menu->addAction(action);
   }

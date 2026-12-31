@@ -1,3 +1,4 @@
+#include "hierarchypanel.h"
 #include "mainwindow_internal.h"
 
 void MainWindow::setupAutoSave() {
@@ -334,6 +335,7 @@ void MainWindow::retryLanguageServerForCurrentFile(
     const QString effectiveLanguage = effectiveLanguageIdForFile(filePath);
     m_languageFeatureManager->openDocument(filePath, effectiveLanguage,
                                            documentText(textArea->document()));
+    refreshHierarchyActions();
     updateLspStatusLabel(effectiveLanguage, "starting");
   } else {
     applyLanguageOverride(languageAssociation);
@@ -364,6 +366,7 @@ void MainWindow::notifyDiagnosticsFileOpened(const QString &filePath) {
   m_documentVersions[filePath] = 1;
   m_languageFeatureManager->setWorkspaceFolder(m_projectRootPath);
   m_languageFeatureManager->openDocument(filePath, languageId, text);
+  refreshHierarchyActions();
 }
 
 void MainWindow::notifyDiagnosticsFileChanged(const QString &filePath,
@@ -379,6 +382,8 @@ void MainWindow::notifyDiagnosticsFileChanged(const QString &filePath,
   int version = m_documentVersions.value(filePath, 0) + 1;
   m_documentVersions[filePath] = version;
   const QString uri = DiagnosticUtils::filePathToUri(filePath);
+  if (m_hierarchyPanel)
+    m_hierarchyPanel->markChanged(uri);
   if (m_diagnosticsManager) {
     m_diagnosticsManager->trackDocumentVersion(uri, version);
   }
