@@ -339,6 +339,21 @@ void handleRequest(Channel *channel, const QJsonObject &request) {
   } else if (command == "variables") {
     const QJsonObject args = request.value("arguments").toObject();
     const int reference = args["variablesReference"].toInt();
+    if (reference == 8100 || reference == 8101) {
+      // Interleaved xy + unused scalar, or a flattened row-major translation.
+      const QList<int> data =
+          reference == 8100
+              ? QList<int>{-1, -1, 99, 1, -1, 99, 0, 1, 99}
+              : QList<int>{1, 0, 0, 2, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+      QJsonArray rows;
+      for (int i = 0; i < data.size(); ++i)
+        rows.append(QJsonObject{{"name", QString("[%1]").arg(i)},
+                                {"type", "float"},
+                                {"value", QString::number(data.at(i))}});
+      sendResponse(channel, seq, command, true,
+                   QJsonObject{{"variables", rows}});
+      return;
+    }
     if (reference == 9999) {
       sendResponse(channel, seq, command, false, {},
                    "Object is no longer available");
@@ -433,7 +448,17 @@ void handleRequest(Channel *channel, const QJsonObject &request) {
     QJsonObject body;
     body["result"] = expression;
     body["variablesReference"] = 0;
-    if (expression == QLatin1String("matrix")) {
+    if (expression == "glPositions" || expression == "glTransform") {
+      const bool positions = expression == "glPositions";
+      body["type"] = positions ? "float [9]" : "float [16]";
+      body["variablesReference"] = positions ? 8100 : 8101;
+      body["indexedVariables"] = positions ? 9 : 16;
+    } else if (expression == "glPixels" || expression == "glTruncated") {
+      body["type"] = "const unsigned char [2][2][4]";
+    } else if (expression == "&(glPixels)" || expression == "&(glTruncated)") {
+      body["memoryReference"] =
+          expression == "&(glPixels)" ? "0x1000" : "0x2000";
+    } else if (expression == QLatin1String("matrix")) {
       body["result"] =
           "[[0.25, 1.25, 2.25], [10.25, 11.25], [20.25, 21.25, 22.25]]";
       body["type"] = "list";
@@ -524,6 +549,10 @@ void handleRequest(Channel *channel, const QJsonObject &request) {
     }
     QJsonObject body;
     body["address"] = QStringLiteral("0x1000");
+    if (request["arguments"].toObject()["memoryReference"] == "0x2000") {
+      body["unreadableBytes"] = 1;
+      bytes.chop(1);
+    }
     body["data"] = QString::fromLatin1(bytes.toBase64());
     sendResponse(channel, seq, command, true, body);
   } else if (command == "disassemble") {

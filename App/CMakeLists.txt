@@ -113,6 +113,8 @@ set(project_headers
     dap/debugconfiguration.h
     dap/watchmanager.h
     dap/debugsession.h
+    dap/graphicsdata.h
+    dap/graphicsreader.h
     dap/debugsettings.h
     git/gitintegration.h
     git/gitobjectdatabase.h
@@ -453,6 +455,8 @@ set(project_sources
     dap/debugconfiguration.cpp
     dap/watchmanager.cpp
     dap/debugsession.cpp
+    dap/graphicsdata.cpp
+    dap/graphicsreader.cpp
     dap/debugsettings.cpp
     git/gitintegration.cpp
     git/gitobjectdatabase.cpp

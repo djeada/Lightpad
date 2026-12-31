@@ -36,6 +36,7 @@
 #include "dap/debugsession.h"
 #include "dap/debugsettings.h"
 #include "dap/expressiontranslator.h"
+#include "dap/graphicsreader.h"
 #include "dap/watchmanager.h"
 #include "test_templates/testconfiguration.h"
 #include "ui/dockutils.h"
@@ -4506,6 +4507,9 @@ void TestDap::testVtkPythonObjectsAndArrays() {
 }
 
 void TestDap::testOpenGLCppObjectsAndMatrices() {
+  const QString skip = nativeCollectionSkipReason();
+  if (!skip.isEmpty())
+    QSKIP(qPrintable(skip));
   const QString compiler = QStandardPaths::findExecutable("c++");
   const QString gdb = QStandardPaths::findExecutable("gdb");
   if (compiler.isEmpty() || gdb.isEmpty() ||
@@ -4560,6 +4564,59 @@ void TestDap::testOpenGLCppObjectsAndMatrices() {
   QVERIFY(value.value.toUInt() > 0);
   QVERIFY(evaluateDebugObject(client, frame.id, "scene.texture", &value));
   QVERIFY(value.value.toUInt() > 0);
+  DebugGraphics::Reader reader;
+  QSignalSpy read(&reader, &DebugGraphics::Reader::ready);
+  QSignalSpy failed(&reader, &DebugGraphics::Reader::failed);
+  DebugGraphics::Inputs inputs;
+  inputs.vertices = "scene.vertices";
+  inputs.matrix = "scene.model";
+  inputs.pixels = "pixels";
+  inputs.width = inputs.height = 2;
+  reader.read(&client, frame.id, inputs);
+  QTRY_VERIFY_WITH_TIMEOUT(read.size() || failed.size(), 10000);
+  QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+  const auto draw = read.first().first().value<DebugGraphics::Snapshot>();
+  QCOMPARE(draw.positions.size(), 3);
+  QCOMPARE(draw.positions[0], QVector4D(-0.5f, -0.5f, 0, 1));
+  QVERIFY(draw.matrix.isIdentity());
+  QCOMPARE(draw.image.pixel(0, 0), qRgb(0, 0, 255));
+  QCOMPARE(draw.image.pixel(1, 0), qRgb(255, 255, 255));
+  QCOMPARE(draw.image.pixel(0, 1), qRgb(255, 0, 0));
+  QCOMPARE(draw.image.pixel(1, 1), qRgb(0, 255, 0));
+  inputs.pixels = "upload";
+  inputs.vertices.clear();
+  inputs.matrix.clear();
+  reader.read(&client, frame.id, inputs);
+  QTRY_VERIFY_WITH_TIMEOUT(read.size() == 2 || failed.size(), 10000);
+  QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+  QCOMPARE(read.last().first().value<DebugGraphics::Snapshot>().image,
+           draw.image);
+  inputs.pixels = "textureBytes";
+  inputs.vertices = "positions";
+  inputs.indices = "indices";
+  reader.read(&client, frame.id, inputs);
+  QTRY_VERIFY_WITH_TIMEOUT(read.size() == 3 || failed.size(), 10000);
+  QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+  const auto qtDraw = read.last().first().value<DebugGraphics::Snapshot>();
+  QCOMPARE(qtDraw.image, draw.image);
+  QCOMPARE(qtDraw.positions, draw.positions);
+  QCOMPARE(qtDraw.indices, QList<int>({0, 1, 2}));
+
+  inputs.width = 3;
+  reader.read(&client, frame.id, inputs);
+  QTRY_COMPARE(failed.size(), 1);
+  QVERIFY(
+      failed.takeFirst().first().toString().contains("end of the QByteArray"));
+  QCOMPARE(read.size(), 3);
+
+  inputs.pixels.clear();
+  inputs.indices.clear();
+  inputs.vertices = "mesh";
+  reader.read(&client, frame.id, inputs);
+  QTRY_VERIFY_WITH_TIMEOUT(read.size() == 4 || failed.size(), 10000);
+  QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+  QCOMPARE(read.last().first().value<DebugGraphics::Snapshot>().positions,
+           draw.positions);
   QVERIFY(evaluateDebugObject(client, frame.id, "scene.model", &value));
   QVERIFY(value.variablesReference > 0);
   DebugValueInspector inspector;
