@@ -421,6 +421,19 @@ void TestDebugGraphics::graphicsTabLifecycle() {
   tab->click();
   QVERIFY(page->isVisible());
 
+  // OpenGL drivers create worker threads. Resuming the whole process must
+  // remove the last stop's "Paused" label next to the "Running" status.
+  auto *selector = panel.findChild<QComboBox *>("debugThreadSelector");
+  QVERIFY(selector);
+  client.threadsReceived({{1, "PaperBoat"}, {2, "worker"}});
+  QVERIFY(selector->isVisible());
+  QVERIFY(selector->currentText().contains("Paused"));
+  client.continueExecution(1);
+  QTRY_COMPARE(client.state(), DapClient::State::Running);
+  QVERIFY(!selector->isVisible());
+  QCOMPARE(selector->count(), 0);
+  QVERIFY(pin->isChecked() && status->text().contains("Snapshot"));
+
   panel.setDapClient(&python);
   QVERIFY(!tab->isVisible() && !page->isVisible());
   QVERIFY(input->text().isEmpty() && view->image().isNull());

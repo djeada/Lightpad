@@ -2890,6 +2890,13 @@ void DebugPanel::onContinued() {
   m_currentFrameId = -1;
   WatchManager::instance().invalidateValues();
   m_threadSelector->setEnabled(false);
+  // Switching between paused threads also comes through here. Only discard
+  // the paused labels once the whole process resumes.
+  if (m_dapClient && m_dapClient->state() == DapClient::State::Running) {
+    m_threads.clear();
+    m_threadSelector->clear();
+    m_threadSelector->hide();
+  }
   rememberVariableExpansion();
   resetVariablesTree();
   updateSectionSummaries();
