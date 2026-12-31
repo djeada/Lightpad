@@ -60,7 +60,8 @@ public:
   ServerHealthStatus serverHealth(const QString &languageId) const;
   DiagnosticsServerConfig serverConfig(const QString &languageId) const;
   QString lastServerError(const QString &languageId) const;
-  void restartServer(const QString &languageId);
+  void restartServer(const QString &languageId,
+                     const QString &projectRoot = {});
   void setServerConfig(const DiagnosticsServerConfig &config);
 
   void loadSettingsOverrides();
