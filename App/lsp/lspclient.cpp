@@ -205,6 +205,24 @@ int LspClient::request(const QString &method, const QJsonObject &params,
   return id;
 }
 
+int LspClient::prepareHierarchy(bool types, const QString &uri,
+                                LspPosition position, QObject *context,
+                                Reply done) {
+  return request(types ? "textDocument/prepareTypeHierarchy"
+                       : "textDocument/prepareCallHierarchy",
+                 positionParams(uri, position), context, std::move(done));
+}
+
+int LspClient::requestHierarchy(bool types, bool outgoing,
+                                const QJsonObject &item, QObject *context,
+                                Reply done) {
+  const QString method =
+      types ? (outgoing ? "typeHierarchy/subtypes" : "typeHierarchy/supertypes")
+            : (outgoing ? "callHierarchy/outgoingCalls"
+                        : "callHierarchy/incomingCalls");
+  return request(method, {{"item", item}}, context, std::move(done));
+}
+
 void LspClient::cancelRequest(int id) {
   if (!m_callbacks.remove(id))
     return;
@@ -297,6 +315,8 @@ bool LspClient::supportsCapability(const QString &capability) const {
       {"definition", &LspServerCapabilities::definitionProvider},
       {"declaration", &LspServerCapabilities::declarationProvider},
       {"typeDefinition", &LspServerCapabilities::typeDefinitionProvider},
+      {"callHierarchy", &LspServerCapabilities::callHierarchyProvider},
+      {"typeHierarchy", &LspServerCapabilities::typeHierarchyProvider},
       {"references", &LspServerCapabilities::referencesProvider},
       {"rename", &LspServerCapabilities::renameProvider},
       {"documentSymbol", &LspServerCapabilities::documentSymbolProvider},
@@ -920,6 +940,10 @@ void LspClient::doInitialize() {
   textDocumentCaps["declaration"] = QJsonObject{{"dynamicRegistration", false}};
   textDocumentCaps["typeDefinition"] =
       QJsonObject{{"dynamicRegistration", false}};
+  textDocumentCaps["callHierarchy"] =
+      QJsonObject{{"dynamicRegistration", false}};
+  textDocumentCaps["typeHierarchy"] =
+      QJsonObject{{"dynamicRegistration", false}};
   textDocumentCaps["references"] = QJsonObject{{"dynamicRegistration", false}};
   textDocumentCaps["signatureHelp"] =
       QJsonObject{{"dynamicRegistration", false},
@@ -1021,6 +1045,10 @@ void LspClient::parseServerCapabilities(const QJsonObject &caps) {
   m_capabilities.declarationProvider = isTruthy(caps["declarationProvider"]);
   m_capabilities.typeDefinitionProvider =
       isTruthy(caps["typeDefinitionProvider"]);
+  m_capabilities.callHierarchyProvider =
+      isTruthy(caps["callHierarchyProvider"]);
+  m_capabilities.typeHierarchyProvider =
+      isTruthy(caps["typeHierarchyProvider"]);
   m_capabilities.referencesProvider = isTruthy(caps["referencesProvider"]);
   m_capabilities.renameProvider = isTruthy(caps["renameProvider"]);
   m_capabilities.documentSymbolProvider =

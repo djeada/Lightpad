@@ -38,6 +38,9 @@ private slots:
   void testLspServerCapabilitiesDefault();
   void testLspClientSupportsCapability();
   void testLspClientCapabilitiesAccessor();
+  void testHierarchyRequests_data();
+  void testHierarchyRequests();
+  void testHierarchyCancellationAndErrors();
 };
 
 void TestLspClient::initTestCase() {}
@@ -384,6 +387,8 @@ void TestLspClient::testLspServerCapabilitiesDefault() {
   QVERIFY(!caps.definitionProvider);
   QVERIFY(!caps.declarationProvider);
   QVERIFY(!caps.typeDefinitionProvider);
+  QVERIFY(!caps.callHierarchyProvider);
+  QVERIFY(!caps.typeHierarchyProvider);
   QVERIFY(!caps.referencesProvider);
   QVERIFY(!caps.renameProvider);
   QVERIFY(!caps.documentSymbolProvider);
@@ -403,6 +408,8 @@ void TestLspClient::testLspClientSupportsCapability() {
   QVERIFY(!client.supportsCapability("definition"));
   QVERIFY(!client.supportsCapability("declaration"));
   QVERIFY(!client.supportsCapability("typeDefinition"));
+  QVERIFY(!client.supportsCapability("callHierarchy"));
+  QVERIFY(!client.supportsCapability("typeHierarchy"));
   QVERIFY(!client.supportsCapability("references"));
   QVERIFY(!client.supportsCapability("rename"));
   QVERIFY(!client.supportsCapability("documentSymbol"));
@@ -423,6 +430,82 @@ void TestLspClient::testLspClientCapabilitiesAccessor() {
   QVERIFY(!caps.definitionProvider);
 
   QCOMPARE(client.state(), LspClient::State::Disconnected);
+}
+
+void TestLspClient::testHierarchyRequests_data() {
+  QTest::addColumn<bool>("types");
+  QTest::addColumn<bool>("outgoing");
+  QTest::addColumn<QString>("expected");
+  QTest::newRow("incoming") << false << false << QString("caller");
+  QTest::newRow("outgoing") << false << true << QString("callee");
+  QTest::newRow("supertypes") << true << false << QString("Base");
+  QTest::newRow("subtypes") << true << true << QString("Derived");
+}
+
+void TestLspClient::testHierarchyRequests() {
+  QFETCH(bool, types);
+  QFETCH(bool, outgoing);
+  QFETCH(QString, expected);
+  const QString uri = "file:///test%20project/main.cpp";
+  const LspPosition pos{7, 9};
+  QJsonArray rows;
+  auto receive = [&](const QJsonValue &result, const QString &error) {
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    rows = result.toArray();
+  };
+  LspClient client;
+  QVERIFY(client.start(FAKE_LSP_SERVER_PATH, {"--full"}));
+  QTRY_VERIFY(client.isReady());
+  QVERIFY(client.supportsCapability("callHierarchy"));
+  QVERIFY(client.supportsCapability("typeHierarchy"));
+  QVERIFY(client.prepareHierarchy(types, uri, pos, this, receive) > 0);
+  QTRY_COMPARE(rows.size(), 1);
+  const auto item = rows.first().toObject();
+  QCOMPARE(item["uri"].toString(), uri);
+  QCOMPARE(item["name"].toString(), types ? QString("Root") : QString("root"));
+  QCOMPARE(item["selectionRange"].toObject()["start"].toObject(), pos.toJson());
+  QVERIFY(item["data"].isObject());
+
+  rows = {};
+  QVERIFY(client.requestHierarchy(types, outgoing, item, this, receive) > 0);
+  QTRY_COMPARE(rows.size(), 1);
+  auto child = rows.first().toObject();
+  if (!types) {
+    QCOMPARE(child["fromRanges"].toArray().size(), 1);
+    child = child[outgoing ? "to" : "from"].toObject();
+  }
+  QCOMPARE(child["name"].toString(), expected);
+  QCOMPARE(child["data"], item["data"]);
+}
+
+void TestLspClient::testHierarchyCancellationAndErrors() {
+  const QString uri = "file:///test.cpp";
+  QStringList replies;
+  auto receive = [&](const QJsonValue &result, const QString &error) {
+    if (!error.isEmpty())
+      replies.append(error);
+    else if (result.isNull())
+      replies.append("empty");
+    else
+      replies.append(result.toArray().first().toObject()["name"].toString());
+  };
+  LspClient client;
+  QCOMPARE(client.prepareHierarchy(false, uri, {0, 0}, this, receive), -1);
+  QVERIFY(client.start(FAKE_LSP_SERVER_PATH, {"--full"}));
+  QTRY_VERIFY(client.isReady());
+  const int late = client.prepareHierarchy(false, uri, {51, 0}, this, receive);
+  QVERIFY(late > 0);
+  client.cancelRequest(late);
+  {
+    QObject context;
+    client.prepareHierarchy(false, uri, {0, 0}, &context, receive);
+  }
+  client.prepareHierarchy(true, uri, {0, 0}, this, receive);
+  client.prepareHierarchy(false, uri, {52, 0}, this, receive);
+  client.prepareHierarchy(false, uri, {53, 0}, this, receive);
+  // The fake server sends the error after the cancelled and orphaned replies.
+  QTRY_VERIFY(replies.contains("hierarchy failed"));
+  QCOMPARE(replies, QStringList({"Root", "empty", "hierarchy failed"}));
 }
 
 QTEST_MAIN(TestLspClient)

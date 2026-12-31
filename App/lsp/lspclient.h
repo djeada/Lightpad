@@ -184,6 +184,8 @@ struct LspServerCapabilities {
   bool definitionProvider = false;
   bool declarationProvider = false;
   bool typeDefinitionProvider = false;
+  bool callHierarchyProvider = false;
+  bool typeHierarchyProvider = false;
   bool referencesProvider = false;
   bool renameProvider = false;
   bool documentSymbolProvider = false;
@@ -258,6 +260,12 @@ public:
       std::function<void(const QJsonValue &result, const QString &error)>;
   int request(const QString &method, const QJsonObject &params,
               QObject *context, Reply done);
+  // Pass the complete item back to the server, including its opaque data.
+  // For types the outgoing direction means subtypes.
+  int prepareHierarchy(bool types, const QString &uri, LspPosition position,
+                       QObject *context, Reply done);
+  int requestHierarchy(bool types, bool outgoing, const QJsonObject &item,
+                       QObject *context, Reply done);
   // The error of a request that the server gave up because its view of the
   // project changed meanwhile. Asking again is what it expects.
   static QString outdatedError() { return QStringLiteral("content modified"); }

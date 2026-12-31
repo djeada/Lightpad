@@ -13,6 +13,10 @@
 #include <cstdlib>
 #include <string>
 #include <utility>
+#ifdef Q_OS_WIN
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 namespace {
 
@@ -49,7 +53,8 @@ void logLine(const QString &line) {
     return;
   }
   QFile file(g_logPath);
-  if (file.open(QIODevice::Append | QIODevice::Text)) {
+  // Keep the document's line endings intact when logging incremental edits.
+  if (file.open(QIODevice::Append)) {
     file.write(line.toUtf8() + "\n");
   }
 }
@@ -104,6 +109,104 @@ void respond(const QJsonValue &id, const QJsonValue &result) {
   message["id"] = id;
   message["result"] = result;
   writeMessage(message);
+}
+
+QJsonValue g_lateId;
+QJsonArray g_lateReply;
+
+void prepareHierarchy(const QJsonValue &id, const QJsonObject &params,
+                      bool types) {
+  // Special lines exercise large, superseded, empty and failed searches.
+  static bool indexing = true;
+  const auto pos = params["position"].toObject();
+  const int line = pos["line"].toInt();
+  const int col = pos["character"].toInt();
+  const auto range = rangeOf(line, col, col + 1);
+  QJsonObject item{{"uri", params["textDocument"].toObject()["uri"]},
+                   {"name", types ? "Root" : "root"},
+                   {"detail", "const Box<int> &"},
+                   {"kind", types ? 5 : 12},
+                   {"range", range},
+                   {"selectionRange", range},
+                   {"data", QJsonObject{{"origin", range}}}};
+  if (line == 50) {
+    item["name"] = "many";
+  } else if (line == 51) {
+    g_lateId = id;
+    item["name"] = "late";
+    g_lateReply = {item};
+    return;
+  } else if (line == 55) {
+    item["delayIncoming"] = true;
+  }
+  if (line == 54 && std::exchange(indexing, false))
+    writeMessage({{"jsonrpc", "2.0"},
+                  {"id", id},
+                  {"error", QJsonObject{{"code", -32801},
+                                        {"message", "indexing"}}}});
+  else if (line == 52)
+    respond(id, QJsonValue::Null);
+  else if (line == 53)
+    writeMessage({{"jsonrpc", "2.0"},
+                  {"id", id},
+                  {"error", QJsonObject{{"code", -32603},
+                                        {"message", "hierarchy failed"}}}});
+  else
+    respond(id, QJsonArray{item});
+
+  // Deliberately ignore cancellation and answer after the newer request.
+  if (!g_lateReply.isEmpty()) {
+    respond(g_lateId, g_lateReply);
+    g_lateReply = {};
+  }
+}
+
+QJsonArray hierarchyChildren(const QString &method, QJsonObject item) {
+  const auto origin = item["data"].toObject()["origin"].toObject();
+  if (origin.isEmpty())
+    return {};
+  const auto name = item["name"].toString();
+  const bool incoming = method == "callHierarchy/incomingCalls";
+  const bool outgoing = method == "callHierarchy/outgoingCalls";
+  QJsonArray result;
+  auto add = [&](const QString &child, const QJsonObject &range) {
+    item["name"] = child;
+    item["range"] = range;
+    item["selectionRange"] = range;
+    if (incoming || outgoing) {
+      const auto callSite = incoming ? range : origin;
+      result.append(QJsonObject{{incoming ? "from" : "to", item},
+                                {"fromRanges", QJsonArray{callSite}}});
+    } else {
+      result.append(item);
+    }
+  };
+  if (incoming && name == "many") {
+    const QUrl source(item["uri"].toString());
+    for (int i = 0; i < 5000; ++i) {
+      item["uri"] = source.resolved(QUrl(QString("file%1.cpp").arg(i))).toString();
+      add(QString("caller%1").arg(i), rangeOf(i + 100, 0, 1));
+    }
+  } else if (incoming && name == "root") {
+#ifdef Q_OS_WIN
+    // Language servers do not necessarily preserve the drive letter's case.
+    QString path = QUrl(item["uri"].toString()).toLocalFile();
+    if (path.size() > 2 && path[1] == ':') {
+      path[0] = path[0].toLower();
+      item["uri"] = QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded);
+    }
+#endif
+    add("caller", rangeOf(1, 0, 1));
+  } else if (incoming && name == "caller") {
+    add("root", origin);
+  } else if (outgoing && name == "root") {
+    add("callee", rangeOf(2, 0, 1));
+  } else if (method == "typeHierarchy/supertypes" && name == "Root") {
+    add("Base", rangeOf(3, 0, 1));
+  } else if (method == "typeHierarchy/subtypes" && name == "Root") {
+    add("Derived", rangeOf(4, 0, 1));
+  }
+  return result;
 }
 
 void publishDiagnostics(const QString &uri, const QString &text,
@@ -176,6 +279,11 @@ void handleDocument(const QString &method, const QString &uri, int version,
 } // namespace
 
 int main(int argc, char **argv) {
+#ifdef Q_OS_WIN
+  // LSP headers already include CRLF. Text mode would produce CRCRLF.
+  _setmode(_fileno(stdin), _O_BINARY);
+  _setmode(_fileno(stdout), _O_BINARY);
+#endif
   for (int i = 1; i < argc; ++i) {
     const QString arg = QString::fromLocal8Bit(argv[i]);
     if (arg == "--log" && i + 1 < argc) {
@@ -281,6 +389,12 @@ int main(int argc, char **argv) {
                                       {"message", QString("m%1").arg(type)}}}});
         capabilities["textDocumentSync"] = 2;
         capabilities["referencesProvider"] = true;
+        const auto client =
+            params["capabilities"].toObject()["textDocument"].toObject();
+        if (client["callHierarchy"].isObject())
+          capabilities["callHierarchyProvider"] = QJsonObject{};
+        if (client["typeHierarchy"].isObject())
+          capabilities["typeHierarchyProvider"] = true;
         capabilities["documentHighlightProvider"] = true;
         capabilities["inlayHintProvider"] = true;
         capabilities["codeActionProvider"] =
@@ -421,6 +535,19 @@ int main(int argc, char **argv) {
                                    QJsonObject{
                                        {"label", QJsonArray{12, 17}},
                                        {"documentation", "The second."}}}}}}}});
+    } else if (g_full && (method == "textDocument/prepareCallHierarchy" ||
+                          method == "textDocument/prepareTypeHierarchy")) {
+      prepareHierarchy(id, params, method == "textDocument/prepareTypeHierarchy");
+    } else if (g_full && (method.startsWith("callHierarchy/") ||
+                          method.startsWith("typeHierarchy/"))) {
+      const auto item = params["item"].toObject();
+      const auto children = hierarchyChildren(method, item);
+      if (method == "callHierarchy/incomingCalls" && item["delayIncoming"].toBool()) {
+        g_lateId = id;
+        g_lateReply = children;
+      } else {
+        respond(id, children);
+      }
     } else if (g_full && method == "textDocument/references") {
       const QString uri = params["textDocument"].toObject()["uri"].toString();
       respond(id, QJsonArray{locationFor(uri, 1), locationFor(uri, 0)});

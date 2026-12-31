@@ -186,7 +186,7 @@ add_dependencies(test_aifeatures fakedap_adapter)
 add_executable(fakelsp_server unit/fakelspserver_main.cpp)
 target_link_libraries(fakelsp_server PRIVATE Qt6::Core)
 foreach(target test_languagefeaturemanager test_symbolnavigation test_lspregression
-        test_editorintelligence)
+        test_editorintelligence test_lspclient)
     add_dependencies(${target} fakelsp_server)
     target_compile_definitions(${target} PRIVATE
         FAKE_LSP_SERVER_PATH="$<TARGET_FILE:fakelsp_server>")
