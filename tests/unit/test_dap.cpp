@@ -27,6 +27,7 @@
 
 #include <QCoreApplication>
 
+#include "build/cmakeproject.h"
 #include "core/logging/logger.h"
 #include "dap/adapters/genericdebugadapter.h"
 #include "dap/breakpointmanager.h"
@@ -36,10 +37,12 @@
 #include "dap/debugsession.h"
 #include "dap/debugsettings.h"
 #include "dap/expressiontranslator.h"
+#include "dap/graphicsreader.h"
 #include "dap/watchmanager.h"
 #include "test_templates/testconfiguration.h"
 #include "ui/dockutils.h"
 #include "ui/panels/debugconcurrencypanel.h"
+#include "ui/panels/debuggraphicsview.h"
 #include "ui/panels/debugpanel.h"
 #include "ui/panels/debugvalueformatter.h"
 #include "ui/panels/debugvalueinspector.h"
@@ -209,6 +212,7 @@ private slots:
   void testInspectorWithRealDebugpy();
   void testVtkPythonObjectsAndArrays();
   void testOpenGLCppObjectsAndMatrices();
+  void testQtOpenGLDraw();
   void testGdbLaunchEnvironmentPreservesGraphicsContext();
   void testGdbDebuggeeReadsStdinFromProvidedTerminal();
   void testGdbDebuggeeLaunchesWithoutTerminal();
@@ -4506,6 +4510,9 @@ void TestDap::testVtkPythonObjectsAndArrays() {
 }
 
 void TestDap::testOpenGLCppObjectsAndMatrices() {
+  const QString skip = nativeCollectionSkipReason();
+  if (!skip.isEmpty())
+    QSKIP(qPrintable(skip));
   const QString compiler = QStandardPaths::findExecutable("c++");
   const QString gdb = QStandardPaths::findExecutable("gdb");
   if (compiler.isEmpty() || gdb.isEmpty() ||
@@ -4560,6 +4567,59 @@ void TestDap::testOpenGLCppObjectsAndMatrices() {
   QVERIFY(value.value.toUInt() > 0);
   QVERIFY(evaluateDebugObject(client, frame.id, "scene.texture", &value));
   QVERIFY(value.value.toUInt() > 0);
+  DebugGraphics::Reader reader;
+  QSignalSpy read(&reader, &DebugGraphics::Reader::ready);
+  QSignalSpy failed(&reader, &DebugGraphics::Reader::failed);
+  DebugGraphics::Inputs inputs;
+  inputs.vertices = "scene.vertices";
+  inputs.matrix = "scene.model";
+  inputs.pixels = "pixels";
+  inputs.width = inputs.height = 2;
+  reader.read(&client, frame.id, inputs);
+  QTRY_VERIFY_WITH_TIMEOUT(read.size() || failed.size(), 10000);
+  QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+  const auto draw = read.first().first().value<DebugGraphics::Snapshot>();
+  QCOMPARE(draw.positions.size(), 3);
+  QCOMPARE(draw.positions[0], QVector4D(-0.5f, -0.5f, 0, 1));
+  QVERIFY(draw.matrix.isIdentity());
+  QCOMPARE(draw.image.pixel(0, 0), qRgb(0, 0, 255));
+  QCOMPARE(draw.image.pixel(1, 0), qRgb(255, 255, 255));
+  QCOMPARE(draw.image.pixel(0, 1), qRgb(255, 0, 0));
+  QCOMPARE(draw.image.pixel(1, 1), qRgb(0, 255, 0));
+  inputs.pixels = "upload";
+  inputs.vertices.clear();
+  inputs.matrix.clear();
+  reader.read(&client, frame.id, inputs);
+  QTRY_VERIFY_WITH_TIMEOUT(read.size() == 2 || failed.size(), 10000);
+  QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+  QCOMPARE(read.last().first().value<DebugGraphics::Snapshot>().image,
+           draw.image);
+  inputs.pixels = "textureBytes";
+  inputs.vertices = "positions";
+  inputs.indices = "indices";
+  reader.read(&client, frame.id, inputs);
+  QTRY_VERIFY_WITH_TIMEOUT(read.size() == 3 || failed.size(), 10000);
+  QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+  const auto qtDraw = read.last().first().value<DebugGraphics::Snapshot>();
+  QCOMPARE(qtDraw.image, draw.image);
+  QCOMPARE(qtDraw.positions, draw.positions);
+  QCOMPARE(qtDraw.indices, QList<int>({0, 1, 2}));
+
+  inputs.width = 3;
+  reader.read(&client, frame.id, inputs);
+  QTRY_COMPARE(failed.size(), 1);
+  QVERIFY(
+      failed.takeFirst().first().toString().contains("end of the QByteArray"));
+  QCOMPARE(read.size(), 3);
+
+  inputs.pixels.clear();
+  inputs.indices.clear();
+  inputs.vertices = "mesh";
+  reader.read(&client, frame.id, inputs);
+  QTRY_VERIFY_WITH_TIMEOUT(read.size() == 4 || failed.size(), 10000);
+  QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+  QCOMPARE(read.last().first().value<DebugGraphics::Snapshot>().positions,
+           draw.positions);
   QVERIFY(evaluateDebugObject(client, frame.id, "scene.model", &value));
   QVERIFY(value.variablesReference > 0);
   DebugValueInspector inspector;
@@ -4604,6 +4664,223 @@ void TestDap::testOpenGLCppObjectsAndMatrices() {
   client.continueExecution(client.currentThreadId());
   QVERIFY(waitForDebugSignal(exited));
   QCOMPARE(exited.last().first().toInt(), 0);
+  client.stop(true);
+}
+
+void TestDap::testQtOpenGLDraw() {
+  const QString skip = nativeCollectionSkipReason();
+  if (!skip.isEmpty())
+    QSKIP(qPrintable(skip));
+  if (qEnvironmentVariableIsEmpty("DISPLAY") ||
+      QStandardPaths::findExecutable("cmake").isEmpty())
+    QSKIP("Qt OpenGL needs CMake and DISPLAY (or xvfb-run)");
+  if (QProcess::execute("pkg-config", {"--exists", "Qt6Gui", "Qt6OpenGL"}) != 0)
+    QSKIP("Qt6 OpenGL development libraries are not installed");
+  const QString source = QFINDTESTDATA("../../examples/qt-opengl/main.cpp");
+  QVERIFY(!source.isEmpty());
+  const QString root = QFileInfo(source).absolutePath();
+  CMakeProject project;
+  const auto targets = project.parseExecutableTargets(root);
+  QCOMPARE(targets.size(), 1);
+  QCOMPARE(CMakeProject::targetForSource(targets, root, source),
+           QString("PaperBoat"));
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  QString output, error;
+  QVERIFY2(project.configure(root, dir.path(), &output, &error),
+           qPrintable(error));
+  QVERIFY2(project.build(dir.path(), 2, &output, &error), qPrintable(error));
+  DebugConfiguration config;
+  config.program = project.executablePathFor(targets.first(), dir.path());
+  config.cwd = dir.path();
+  config.env["QT_QPA_PLATFORM"] = "xcb";
+  auto adapter = DebugAdapterRegistry::instance().adapter("cppdbg-gdb");
+  DapClient client;
+  client.setAdapterMetadata("cppdbg-gdb", "cppdbg");
+  DebugPanel panel;
+  panel.applyTheme(Theme());
+  panel.resize(1440, 660);
+  panel.setDapClient(&client);
+  panel.show();
+  auto *tree = panel.findChild<QTreeWidget *>("debugVariablesTree");
+  QToolButton *glTab = nullptr, *variablesTab = nullptr;
+  for (auto *button : panel.findChildren<QToolButton *>("debugInspectorTab")) {
+    if (button->text() == "OpenGL")
+      glTab = button;
+    if (button->text().startsWith("Variables"))
+      variablesTab = button;
+  }
+  QVERIFY(glTab && glTab->isVisible() && variablesTab && tree);
+  glTab->click();
+  auto *read = panel.findChild<QPushButton *>("debugGraphicsRead");
+  auto *pin = panel.findChild<QPushButton *>("debugGraphicsPin");
+  auto *status = panel.findChild<QLabel *>("debugGraphicsStatus");
+  auto *summary = panel.findChild<QLabel *>("debugGraphicsSummary");
+  auto *tabs = panel.findChild<QTabWidget *>("debugGraphicsData");
+  auto *matrix = panel.findChild<QTableWidget *>("debugGraphicsMatrixTable");
+  auto *points = panel.findChild<QTableWidget *>("debugGraphicsPointTable");
+  auto *mode = panel.findChild<QComboBox *>("debugGraphicsMode");
+  auto *view = panel.findChild<DebugGraphicsView *>();
+  QVERIFY(read && pin && tabs && matrix && points && view && status &&
+          summary && mode);
+  QVERIFY(!read->isEnabled());
+  const auto capture = [&](const QString &name) {
+    const auto path = qEnvironmentVariable("LIGHTPAD_GL_SCREENSHOT");
+    if (!path.isEmpty()) {
+      QTest::qWait(50);
+      panel.grab().save(path + "-" + name + ".png");
+    }
+  };
+
+  QSignalSpy ready(&client, &DapClient::initialized);
+  QSignalSpy initialized(&client, &DapClient::adapterInitialized);
+  QSignalSpy stopped(&client, &DapClient::stopped);
+  QVERIFY(client.start(QStandardPaths::findExecutable("gdb"), gdbArguments()));
+  QVERIFY(waitForDebugSignal(ready) && waitForDebugSignal(initialized));
+  DapSourceBreakpoint breakpoint;
+  breakpoint.line = firstLineContaining(source, {"offsetX != boatX"});
+  QVERIFY(breakpoint.line > 0);
+  client.setBreakpoints(source, {breakpoint});
+  client.launch(adapter->launchArguments(config));
+  client.configurationDone();
+  QVERIFY(waitForDebugSignal(stopped));
+  QTRY_COMPARE(panel.findChild<QLineEdit *>("debugGraphicsPixels")->text(),
+               QString("pixels"));
+  QCOMPARE(panel.findChild<QLineEdit *>("debugGraphicsVertices")->text(),
+           QString("vertices"));
+  QCOMPARE(panel.findChild<QLineEdit *>("debugGraphicsIndices")->text(),
+           QString("indices"));
+  QCOMPARE(panel.findChild<QLineEdit *>("debugGraphicsMatrix")->text(),
+           QString("mvp"));
+  QVERIFY(read->isEnabled());
+  QVERIFY(!pin->isEnabled());
+  capture("ready");
+  read->click();
+  QTRY_VERIFY_WITH_TIMEOUT(read->isEnabled(), 10000);
+  QVERIFY2(pin->isEnabled(), qPrintable(status->text()));
+  QCOMPARE(mode->currentData().toInt(), int(DebugGraphicsView::Overlay));
+  QCOMPARE(points->rowCount(), 9);
+  QCOMPARE(matrix->item(0, 3)->text(), QString("2"));
+  QCOMPARE(view->image().size(), QSize(512, 288));
+  QVERIFY(summary->text().contains("6 triangles outside"));
+  QVERIFY(summary->text().contains("x > w"));
+  capture("clipped");
+  const auto initial = view->viewportRect();
+  const auto missingTip =
+      initial.center() + QPointF(initial.width(), -initial.height() * 0.315);
+  QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, missingTip.toPoint());
+  QCOMPARE(points->currentRow(), 5);
+  tabs->setCurrentWidget(matrix);
+  matrix->setCurrentCell(0, 3);
+  QCOMPARE(matrix->item(0, 4)->text(), QString("2"));
+  capture("ruler");
+  pin->click();
+  QCOMPARE(view->changedPixels(), 0);
+  capture("pinned");
+
+  variablesTab->click();
+  auto *errorValue =
+      tree->findItems("glError", Qt::MatchExactly | Qt::MatchRecursive)
+          .value(0);
+  QVERIFY(errorValue);
+  if (errorValue->text(2).contains("GLenum"))
+    QCOMPARE(errorValue->text(1), QString("GL_NO_ERROR (0)"));
+  QCOMPARE(errorValue->data(0, Qt::UserRole + 4).toString(), QString("0"));
+  capture("variables");
+  QAction *setValue = nullptr;
+  for (auto *action : tree->actions())
+    if (action->shortcut() == QKeySequence(Qt::Key_F2))
+      setValue = action;
+  QVERIFY(setValue);
+  // Use F2 twice. Keep the original frame and selected vertex through both
+  // repaints, including the intermediate stop with the boat partly clipped.
+  int partialPixels = 0;
+  for (const QString &next : {QStringLiteral("0.75"), QStringLiteral("0")}) {
+    variablesTab->click();
+    const auto offset = [tree] {
+      return tree->findItems("offsetX", Qt::MatchExactly | Qt::MatchRecursive)
+          .value(0);
+    };
+    QTRY_VERIFY(offset());
+    tree->setCurrentItem(offset());
+    QSignalSpy edited(&client, &DapClient::variableSet);
+    QTimer::singleShot(100, &panel, [next]() {
+      if (auto *dialog =
+              qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+        dialog->setTextValue(next);
+        dialog->accept();
+      }
+    });
+    setValue->trigger();
+    QTRY_COMPARE(edited.size(), 1);
+    QCOMPARE(edited.first().first().toString(), QString("offsetX"));
+    const int nextStop = stopped.size() + 1;
+    QVERIFY(QMetaObject::invokeMethod(&panel, "onContinue"));
+    QVERIFY(waitForDebugSignal(stopped, nextStop));
+    glTab->click();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        matrix->item(0, 3) && matrix->item(0, 3)->text() == next, 10000);
+    QCOMPARE(points->currentRow(), 5);
+    QCOMPARE(matrix->item(0, 4)->text(), next);
+    QVERIFY(matrix->item(0, 3)->toolTip().contains("Pinned 2"));
+    if (next == "0.75") {
+      QVERIFY(summary->text().contains("2 inside"));
+      QVERIFY(summary->text().contains("4 partly clipped"));
+      partialPixels = view->changedPixels();
+      QVERIFY(partialPixels > 0);
+      capture("partial");
+    }
+  }
+  QVERIFY(view->changedPixels() > partialPixels);
+  QVERIFY(view->changedPixels() > 10000);
+  QVERIFY(summary->text().contains("6 inside"));
+  QVERIFY(summary->text().contains("M(0, 3)  2 → 0"));
+  capture("fixed");
+
+  DapVariable value;
+  QVERIFY(
+      evaluateDebugObject(client, panel.currentFrameId(), "glError", &value));
+  QCOMPARE(value.value, QString("0"));
+  const auto viewport = view->viewportRect();
+  const auto tip = viewport.center() - QPointF(0, viewport.height() * 0.63 / 2);
+  QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, tip.toPoint());
+  QCOMPARE(tabs->currentWidget(), matrix);
+  QCOMPARE(points->currentRow(), 5);
+  QCOMPARE(matrix->item(1, 4)->text(), QString("0.63"));
+  matrix->setCurrentCell(1, 4);
+  QVERIFY(panel.findChild<QLabel *>("debugGraphicsDetails")
+              ->text()
+              .contains("clip.y = "));
+  capture("selected");
+  mode->setCurrentIndex(mode->findData(int(DebugGraphicsView::Motion)));
+  QCOMPARE(mode->currentText(), QString("Motion"));
+  QVERIFY(view->viewportRect().width() < viewport.width());
+  capture("motion");
+  const auto leftSail = view->viewportRect().center() -
+                        QPointF(view->viewportRect().width() * 0.06, 0);
+  QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, leftSail.toPoint());
+  auto *faces = panel.findChild<QTableWidget *>("debugGraphicsFaceTable");
+  QCOMPARE(tabs->currentWidget(), faces);
+  QCOMPARE(faces->currentRow(), 4);
+  capture("face");
+  tabs->setCurrentWidget(points);
+  mode->setCurrentIndex(mode->findData(int(DebugGraphicsView::Split)));
+  QCOMPARE(mode->currentText(), QString("Split"));
+  QSignalSpy probe(view, &DebugGraphicsView::probeChanged);
+  QTest::mouseMove(view,
+                   view->viewportRect().center().toPoint() - QPoint(20, 0));
+  QTRY_VERIFY(!probe.isEmpty());
+  const auto sample = probe.last().first().toString();
+  QVERIFY(sample.contains("Pinned RGBA"));
+  QVERIFY(sample.contains("→ current"));
+  capture("split");
+  mode->setCurrentIndex(mode->findData(int(DebugGraphicsView::Difference)));
+  capture("difference");
+  panel.resize(980, 380);
+  capture("compact");
+  pin->click();
+  QCOMPARE(view->changedPixels(), -1);
+  QCOMPARE(mode->findData(int(DebugGraphicsView::Split)), -1);
   client.stop(true);
 }
 

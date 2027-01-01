@@ -79,6 +79,7 @@ SQLite, PostgreSQL, MySQL/MariaDB and SQL Server, with a schema browser and resu
 - [Run and debug](docs/RUN_AND_DEBUG.md) the current file, or saved `launch.json` configurations and compounds
 - 39 templates for Python, Node.js/TypeScript, C/C++, Rust, Go, Java, .NET, Dart/Flutter, OCaml and tools
 - Any debugger that speaks the Debug Adapter Protocol, added as plain JSON
+- [Inspect an OpenGL draw](docs/USER_MANUAL.md#inspecting-an-opengl-draw) at a C++ breakpoint, trace a vertex through its matrix and compare two frames in the [Qt paper boat example](examples/qt-opengl)
 - [Cargo, Go and npm projects](docs/RUST_GO_NODEJS.md), a [test explorer](docs/TEST_EXPLORER.md), and [FastAPI and Flask backends](docs/PYTHON_BACKENDS.md)
 - Integrated terminal and Problems panel
 

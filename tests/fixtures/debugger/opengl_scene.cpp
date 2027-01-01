@@ -1,4 +1,5 @@
 
+#include <QByteArray>
 #include <QGuiApplication>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
@@ -7,8 +8,10 @@
 #include <QOpenGLShaderProgram>
 #include <QOpenGLVertexArrayObject>
 #include <QSurfaceFormat>
+#include <QVector3D>
 #include <array>
 #include <cstdio>
+#include <vector>
 
 struct Vertex {
   float position[3];
@@ -54,8 +57,16 @@ int main(int argc, char **argv) {
   gl->glBindTexture(GL_TEXTURE_2D, scene.texture);
   const unsigned char pixels[16] = {255, 0, 0,   255, 0,   255, 0,   255,
                                     0,   0, 255, 255, 255, 255, 255, 255};
+  const unsigned char *upload = pixels;
+  const QByteArray textureBytes(reinterpret_cast<const char *>(pixels),
+                                sizeof(pixels));
+  const QVector<QVector3D> positions{
+      {-0.5f, -0.5f, 0}, {0.5f, -0.5f, 0}, {0, 0.5f, 0}};
+  const QList<GLushort> indices{0, 1, 2};
+  const std::vector<std::array<float, 3>> mesh{
+      {-0.5f, -0.5f, 0}, {0.5f, -0.5f, 0}, {0, 0.5f, 0}};
   gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA,
-                   GL_UNSIGNED_BYTE, pixels);
+                   GL_UNSIGNED_BYTE, upload);
   QOpenGLShaderProgram shader;
   if (!shader.addShaderFromSourceCode(
           QOpenGLShader::Vertex,

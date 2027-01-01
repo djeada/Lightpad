@@ -39,6 +39,7 @@ private slots:
   void testResultsHideCredentials();
 
   void testDebugSnapshot();
+  void testDebugSessionSwitchKeepsPreviousProgram();
   void testDebugMissingAdapter();
   void testDebugSnapshotGoesStale();
   void testDebugSessionEndWhileReading();
@@ -430,6 +431,32 @@ void TestAiFeatures::testDebugSnapshot() {
   const QByteArray requests = file.readAll();
   QVERIFY(!requests.contains("\"evaluate\""));
   QVERIFY(!requests.contains("\"continue\""));
+  client.stop(false);
+}
+
+void TestAiFeatures::testDebugSessionSwitchKeepsPreviousProgram() {
+  QTemporaryDir dir;
+  const QString trace = dir.filePath("trace");
+  START_DEBUGGER("--stop-on-launch", "--trace", trace)
+  DapClient other;
+  collector.setClient(&other, "second");
+  QVERIFY(!collector.isStopped());
+  QSignalSpy changes(&collector, &AiDebugCollector::stoppedChanged);
+
+  // Wait for a later request to go through the first adapter before reading
+  // its trace. Changing focus must never send a DAP disconnect to it.
+  QSignalSpy result(&client, &DapClient::evaluateValueReceived);
+  client.evaluate("x", 1, "hover");
+  QTRY_COMPARE_WITH_TIMEOUT(result.size(), 1, 2000);
+  QFile file(trace);
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const auto requests = file.readAll();
+  QVERIFY(requests.contains("\"evaluate\""));
+  QVERIFY(!requests.contains("\"disconnect\""));
+
+  client.continueExecution(client.currentThreadId());
+  QTRY_COMPARE(client.state(), DapClient::State::Running);
+  QCOMPARE(changes.size(), 0);
   client.stop(false);
 }
 

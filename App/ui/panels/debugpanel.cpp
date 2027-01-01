@@ -10,6 +10,7 @@
 #include "../dialogs/styleddialog.h"
 #include "debugconcurrencypanel.h"
 #include "debugglyphs.h"
+#include "debuggraphicspanel.h"
 #include "debugvalueformatter.h"
 #include "debugvalueinspector.h"
 
@@ -252,7 +253,7 @@ QString inlineValueText(const DapVariable &var) {
   return DebugValueFormatter::summary(
       var.value.startsWith(QLatin1String("array("))
           ? QString(var.value).remove(QLatin1String("\\n")).simplified()
-          : var.value,
+          : DebugValueFormatter::withGLSymbol(var.name, var.type, var.value),
       96);
 }
 
@@ -375,6 +376,7 @@ void DebugPanel::applyTheme(const Theme &theme) {
     m_consoleValueInspector->applyTheme(theme);
   if (m_concurrencyPanel)
     m_concurrencyPanel->applyTheme(theme);
+  m_graphicsPanel->applyTheme(theme);
   if (m_processSelector)
     m_processSelector->setStyleSheet(UIStyleHelper::comboBoxStyle(theme));
 
@@ -857,12 +859,24 @@ void DebugPanel::setupUI() {
             WatchManager::instance().addWatch(expression);
           });
 
+  m_graphicsPanel = new DebugGraphicsPanel(this);
+  m_inspectorStack->addWidget(
+      scrollableInspectorPage(m_graphicsPanel, m_inspectorStack));
+
   const QStringList tabLabels = {tr("Call Stack"), tr("Variables"),
                                  tr("Watches"),    tr("Breakpoints"),
                                  tr("Console"),    tr("Concurrency")};
   for (int i = 0; i < tabLabels.size(); ++i) {
     tabBarLayout->addWidget(createInspectorTabButton(tabLabels.at(i), i));
   }
+  m_graphicsTab = createInspectorTabButton(tr("OpenGL"), tabLabels.size());
+  m_graphicsTab->setToolTip(
+      tr("Inspect C++ vertices, matrices and pixels at a breakpoint"));
+  m_graphicsTab->hide();
+  connect(m_graphicsPanel, &DebugGraphicsPanel::inputChosen, this, [this]() {
+    setCurrentInspectorTab(m_inspectorTabGroup->id(m_graphicsTab));
+  });
+  tabBarLayout->addWidget(m_graphicsTab);
   tabBarLayout->addStretch(1);
 
   auto *tabScroll = new QScrollArea(m_inspectorShell);
@@ -939,11 +953,21 @@ QWidget *DebugPanel::createInspectorPage(QWidget *content,
 }
 
 void DebugPanel::setCurrentInspectorTab(int index) {
-  if (!m_inspectorStack || index < 0 || index >= m_inspectorStack->count()) {
+  if (!m_inspectorStack || index < 0 || index >= m_inspectorTabButtons.size())
     return;
-  }
 
-  m_inspectorStack->setCurrentIndex(index);
+  // Detaching the console removes its page, but leaves its tab in the strip.
+  constexpr int console = 4;
+  if (m_consoleWindow && index == console) {
+    m_consoleWindow->showNormal();
+    m_consoleWindow->raise();
+    m_consoleWindow->activateWindow();
+    index = m_inspectorStack->currentIndex();
+    if (index >= console)
+      ++index;
+  }
+  m_inspectorStack->setCurrentIndex(
+      m_consoleWindow && index > console ? index - 1 : index);
   for (int i = 0; i < m_inspectorTabButtons.size(); ++i) {
     if (QToolButton *button = m_inspectorTabButtons.at(i)) {
       const QSignalBlocker blocker(button);
@@ -1385,12 +1409,23 @@ void DebugPanel::setupWatches() {
             if (!item)
               return;
 
+            const QPersistentModelIndex index =
+                m_watchTree->indexFromItem(item);
             QMenu menu;
             QAction *inspectAction = menu.addAction(tr("Inspect Value…"));
+            if (supportsNativeBuffers()) {
+              const auto expression =
+                  item->parent() ? item->data(0, Qt::UserRole + 5).toString()
+                                 : item->text(0);
+              m_graphicsPanel->addInputMenu(menu, expression, index);
+            }
             QAction *copyAction = menu.addAction(tr("Copy Value"));
             QAction *removeAction =
                 item->parent() ? nullptr : menu.addAction(tr("Remove Watch"));
-            QAction *chosen = menu.exec(m_watchTree->mapToGlobal(pos));
+            QAction *chosen =
+                menu.exec(m_watchTree->viewport()->mapToGlobal(pos));
+            if (!index.isValid())
+              return;
             if (chosen == inspectAction) {
               inspectVariableItem(item, true);
             } else if (chosen == copyAction) {
@@ -1839,6 +1874,9 @@ void DebugPanel::showVariablesContextMenu(const QPoint &pos) {
   if (supportsNativeBuffers() && !expression.isEmpty() &&
       DebugValueFormatter::canViewBuffer(item->text(2), memoryReference))
     inspectArray = menu.addAction(tr("View as Array / Buffer…"));
+  const QPersistentModelIndex index = m_variablesTree->indexFromItem(item);
+  if (supportsNativeBuffers())
+    m_graphicsPanel->addInputMenu(menu, expression, index);
   QAction *setValue = menu.addAction(tr("Set Value…"));
   setValue->setShortcut(QKeySequence(Qt::Key_F2));
   setValue->setEnabled(canSetVariable(item));
@@ -1882,7 +1920,7 @@ void DebugPanel::showVariablesContextMenu(const QPoint &pos) {
   }
 
   QAction *chosen = menu.exec(m_variablesTree->viewport()->mapToGlobal(pos));
-  if (!chosen) {
+  if (!chosen || !index.isValid()) {
     return;
   }
 
@@ -1961,6 +1999,7 @@ void DebugPanel::refreshAfterChange() {
   }
   m_dapClient->getScopes(m_currentFrameId);
   WatchManager::instance().evaluateAll(m_currentFrameId);
+  m_graphicsPanel->dataChanged();
 }
 
 void DebugPanel::inspectVariableItem(QTreeWidgetItem *item, bool watch,
@@ -2387,12 +2426,19 @@ void DebugPanel::updateSectionSummaries() {
       }
     }
 
-    QString stackLabel = tr("Stack");
-    if (!m_threads.isEmpty() || !m_stackFrames.isEmpty()) {
-      stackLabel =
-          tr("Stack (%1/%2)").arg(m_threads.size()).arg(m_stackFrames.size());
+    // Keep the process thread count separate from the selected stack depth.
+    setInspectorTabLabel(0, m_stackFrames.isEmpty()
+                                ? tr("Stack")
+                                : tr("Stack (%1)").arg(m_stackFrames.size()));
+    if (auto *stack = m_inspectorTabButtons.value(0)) {
+      const auto counts = m_threads.isEmpty() && m_stackFrames.isEmpty()
+                              ? QString()
+                              : tr("Process threads (%1)\nFrames shown (%2)")
+                                    .arg(m_threads.size())
+                                    .arg(m_stackFrames.size());
+      stack->setToolTip(counts);
+      stack->setAccessibleDescription(counts);
     }
-    setInspectorTabLabel(0, stackLabel);
     setInspectorTabLabel(1, scopeCount > 0
                                 ? tr("Variables (%1)").arg(scopeCount)
                                 : tr("Variables"));
@@ -2404,7 +2450,7 @@ void DebugPanel::updateSectionSummaries() {
     setInspectorTabLabel(3, breakpointTotal > 0
                                 ? tr("Breakpoints (%1)").arg(breakpointTotal)
                                 : tr("Breakpoints"));
-    setInspectorTabLabel(4, tr("Console"));
+    setInspectorTabLabel(4, m_consoleWindow ? tr("Console ↗") : tr("Console"));
   }
 
   if (m_exceptionBreakpointsButton) {
@@ -2453,6 +2499,7 @@ void DebugPanel::setDapClient(DapClient *client) {
   setProgramIoAvailable(false);
   m_consoleValueInspector->setDapClient(client);
   m_concurrencyPanel->setFrameContext(client, -1);
+  m_graphicsPanel->setFrameContext(client, -1);
   if (m_dapClient) {
     clearAll();
     for (DebugSession *session :
@@ -2703,6 +2750,7 @@ void DebugPanel::clearSessionState() {
   m_currentThreadId = 0;
   m_currentFrameId = -1;
   m_concurrencyPanel->setFrameContext(m_dapClient, -1);
+  m_graphicsPanel->setFrameContext(m_dapClient, -1);
   m_threadSelector->clear();
   m_threadSelector->setEnabled(false);
   m_threadSelector->setVisible(false);
@@ -2734,6 +2782,7 @@ void DebugPanel::setCurrentFrame(int frameId) {
   }
   m_currentFrameId = frameId;
   m_concurrencyPanel->setFrameContext(m_dapClient, frameId);
+  m_graphicsPanel->setFrameContext(m_dapClient, frameId);
 
   if (m_dapClient && m_dapClient->state() == DapClient::State::Stopped) {
     m_dapClient->getScopes(frameId);
@@ -2833,6 +2882,7 @@ void DebugPanel::onStopped(const DapStoppedEvent &event) {
 void DebugPanel::onContinued() {
   m_nativeArrayRequests.clear();
   m_concurrencyPanel->setFrameContext(m_dapClient, -1);
+  m_graphicsPanel->setFrameContext(m_dapClient, -1);
   emit executionLocationChanged(QString(), 0);
   clearInlineValues();
   m_stepInProgress = false;
@@ -2847,6 +2897,13 @@ void DebugPanel::onContinued() {
   m_currentFrameId = -1;
   WatchManager::instance().invalidateValues();
   m_threadSelector->setEnabled(false);
+  // Switching between paused threads also comes through here. Only discard
+  // the paused labels once the whole process resumes.
+  if (m_dapClient && m_dapClient->state() == DapClient::State::Running) {
+    m_threads.clear();
+    m_threadSelector->clear();
+    m_threadSelector->hide();
+  }
   rememberVariableExpansion();
   resetVariablesTree();
   updateSectionSummaries();
@@ -3274,7 +3331,9 @@ void DebugPanel::onVariablesReceived(int variablesReference,
   for (const DapVariable &var : variables) {
     QTreeWidgetItem *item = new QTreeWidgetItem();
     item->setText(0, var.name);
-    item->setText(1, DebugValueFormatter::summary(var.value));
+    item->setText(
+        1, DebugValueFormatter::summary(DebugValueFormatter::withGLSymbol(
+               var.name, var.type, var.value)));
     item->setText(2, var.type);
     item->setData(0, Qt::UserRole, var.variablesReference);
     item->setData(
@@ -3334,6 +3393,8 @@ void DebugPanel::onVariablesReceived(int variablesReference,
     if (!scopeName.contains(QLatin1String("global")) &&
         !scopeName.contains(QLatin1String("register")) &&
         !scopeName.contains(QLatin1String("static"))) {
+      if (supportsNativeBuffers())
+        m_graphicsPanel->suggestInputs(variables);
       for (const DapVariable &var : variables) {
         if (!var.name.isEmpty() && !var.value.isEmpty() &&
             !var.name.startsWith(QLatin1Char('['))) {
@@ -3879,6 +3940,11 @@ void DebugPanel::onConsoleInput() {
 }
 
 void DebugPanel::updateToolbarState() {
+  const bool native = supportsNativeBuffers();
+  if (!native && m_graphicsTab->isChecked())
+    setCurrentInspectorTab(1);
+  m_graphicsTab->setVisible(native);
+
   DapClient::State state =
       m_dapClient ? m_dapClient->state() : DapClient::State::Disconnected;
 
@@ -4218,7 +4284,9 @@ void DebugPanel::onWatchUpdated(const WatchExpression &watch) {
     item->setForeground(1, m_themeInitialized ? m_theme.errorColor
                                               : QColor(Qt::red));
   } else {
-    item->setText(1, DebugValueFormatter::summary(watch.value));
+    item->setText(
+        1, DebugValueFormatter::summary(DebugValueFormatter::withGLSymbol(
+               watch.expression, watch.type, watch.value)));
     item->setForeground(1, palette().color(QPalette::Text));
   }
   item->setText(2, watch.type);
@@ -4315,7 +4383,9 @@ void DebugPanel::populateWatchChildren(QTreeWidgetItem *parentItem,
   for (const DapVariable &var : children) {
     QTreeWidgetItem *childItem = new QTreeWidgetItem();
     childItem->setText(0, var.name);
-    childItem->setText(1, DebugValueFormatter::summary(var.value));
+    childItem->setText(
+        1, DebugValueFormatter::summary(DebugValueFormatter::withGLSymbol(
+               var.name, var.type, var.value)));
     childItem->setText(2, var.type);
     childItem->setData(0, Qt::UserRole + 1, var.variablesReference);
     childItem->setData(0, Qt::UserRole + 4, var.value);
@@ -4440,7 +4510,8 @@ void DebugPanel::onEvaluateResult(int requestSeq,
     if (m_hoverAnchor && m_hoverAnchor->isVisible()) {
       constexpr int kMaxHoverValueChars = 600;
       constexpr int kHoverLineChars = 100;
-      QString value = result.trimmed();
+      QString value = DebugValueFormatter::withGLSymbol(m_hoverExpression, type,
+                                                        result.trimmed());
       if (value.size() > kMaxHoverValueChars) {
         value = value.left(kMaxHoverValueChars) + QStringLiteral("…");
       }
@@ -4484,7 +4555,8 @@ void DebugPanel::onEvaluateResult(int requestSeq,
   m_consoleInspectorAction->setChecked(true);
   m_consoleValueInspector->setValue(value, m_currentFrameId,
                                     arrayLengthExpression(value));
-  const QString formatted = DebugValueFormatter::format(result);
+  const QString formatted = DebugValueFormatter::format(
+      DebugValueFormatter::withGLSymbol(displayExpression, type, result));
   QString line = displayExpression;
   if (!type.isEmpty())
     line += QString(" (%1)").arg(type);

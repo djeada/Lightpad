@@ -1848,6 +1848,8 @@ bool MainWindow::buildCMakeExecutableForSource(
     return false;
   }
 
+  const QString database = QDir(binaryDir).filePath("compile_commands.json");
+  const auto previousDatabase = QFileInfo(database).lastModified();
   QString configureOutput;
   if (CMakeProject::needsConfigure(binaryDir)) {
     if (!runBuildProcessWithProgress(
@@ -1864,11 +1866,19 @@ bool MainWindow::buildCMakeExecutableForSource(
   const QString buildTitle = targetName.isEmpty()
                                  ? tr("Building project…")
                                  : tr("Building %1…").arg(targetName);
-  if (!runBuildProcessWithProgress(
-          buildTitle, CMakeProject::buildCommand(binaryDir, jobs, targetName),
-          binaryDir, &buildOutput, errorMessage)) {
-    return false;
+  const bool built = runBuildProcessWithProgress(
+      buildTitle, CMakeProject::buildCommand(binaryDir, jobs, targetName),
+      binaryDir, &buildOutput, errorMessage);
+  // clangd may have opened a Qt source file before CMake supplied its include
+  // paths and defines. Reopen the affected documents with the new flags.
+  const auto updated = QFileInfo(database).lastModified();
+  if (m_languageFeatureManager && updated.isValid() &&
+      updated != previousDatabase) {
+    m_languageFeatureManager->restartServer("cpp", cmakeRoot);
+    m_languageFeatureManager->restartServer("c", cmakeRoot);
   }
+  if (!built)
+    return false;
 
   LOG_INFO(QString("CMake build output tail: %1")
                .arg(buildOutput.trimmed().section(QLatin1Char('\n'), -3, -1)));

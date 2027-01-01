@@ -38,6 +38,7 @@ private slots:
   void testQueuedDocumentUsesLatestText();
   void testReopenClosesBeforeOpening();
   void testRestartReopensAllDocuments();
+  void testRestartAfterBuildIsScopedToProject();
   void testCrashedServerIsReplaced();
   void testStaleDiagnosticsDropped();
   void testDiagnosticsForPathWithSpaces();
@@ -484,6 +485,39 @@ void TestLanguageFeatureManager::testRestartReopensAllDocuments() {
   QVERIFY(mgr.clientForFile(first) != nullptr);
   QVERIFY(mgr.clientForFile(first) != oldClient);
   QCOMPARE(mgr.clientForFile(first), mgr.clientForFile(second));
+}
+
+void TestLanguageFeatureManager::testRestartAfterBuildIsScopedToProject() {
+  QTemporaryDir workspace;
+  QVERIFY(workspace.isValid());
+  const QString project = workspace.filePath("app");
+  const QString sibling = workspace.filePath("app-tools");
+  const QString child = project + "/src";
+  for (const auto &root : {project, sibling, child}) {
+    QVERIFY(QDir().mkpath(root));
+    QFile file(root + "/CMakeLists.txt");
+    QVERIFY(file.open(QIODevice::WriteOnly));
+  }
+  DiagnosticsManager diagMgr;
+  LanguageFeatureManager mgr(&diagMgr);
+  const QString logPath = makeLogPath();
+  useFakeServer(mgr, logPath);
+  const QString first = project + "/main.cpp";
+  const QString second = child + "/window.cpp";
+  const QString third = sibling + "/tool.cpp";
+  for (const auto &path : {first, second, third})
+    mgr.openDocument(path, "cpp", "original");
+  QTRY_COMPARE_WITH_TIMEOUT(countLines(logPath, "textDocument/didOpen"), 3,
+                            5000);
+  auto *other = mgr.clientForFile(third);
+  mgr.changeDocument(second, 2, "unsaved");
+  mgr.restartServer("cpp", project);
+  QTRY_COMPARE_WITH_TIMEOUT(countLines(logPath, "textDocument/didOpen"), 5,
+                            5000);
+  QCOMPARE(mgr.clientForFile(third), other);
+  QVERIFY(readLog(logPath).contains(
+      QString("textDocument/didOpen %1 2 unsaved")
+          .arg(DiagnosticUtils::filePathToUri(second))));
 }
 
 void TestLanguageFeatureManager::testCrashedServerIsReplaced() {

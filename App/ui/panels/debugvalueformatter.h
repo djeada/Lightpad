@@ -10,6 +10,9 @@ enum class DisplayFormat { Natural, Decimal, Hexadecimal, Binary, Character };
 
 QString format(const QString &value, int width = 88);
 QString summary(const QString &value, int length = 160);
+// Keep the raw value for editing and copying. Only decorate display text.
+QString withGLSymbol(const QString &name, const QString &type,
+                     const QString &value);
 QString tableCell(const QString &value);
 QString scalar(const QString &value, const QString &type,
                DisplayFormat display);

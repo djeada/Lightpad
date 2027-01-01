@@ -7,7 +7,9 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
+#include <QSet>
 #include <QStandardPaths>
+#include <QUrl>
 
 namespace {
 QString protocolLanguageId(const QString &languageId, const QString &filePath) {
@@ -602,20 +604,36 @@ QStringList LanguageFeatureManager::trackedFilesForLanguage(
   return files;
 }
 
-void LanguageFeatureManager::restartServer(const QString &languageId) {
+void LanguageFeatureManager::restartServer(const QString &languageId,
+                                           const QString &projectRoot) {
+  QSet<QString> restarting;
   for (const QString &key : m_clients.keys()) {
-    if (m_clientLanguages.value(key) != languageId) {
+    if (m_clientLanguages.value(key) != languageId)
       continue;
+    if (!projectRoot.isEmpty()) {
+      // A subdirectory containing its own CMakeLists may use a separate
+      // server while sharing the top-level compilation database.
+      const QString root = QUrl(m_clients[key]->rootUri()).toLocalFile();
+      const QString path = QDir(projectRoot).relativeFilePath(root);
+      if (root.isEmpty() || path == ".." || path.startsWith("../") ||
+          QDir::isAbsolutePath(path))
+        continue;
     }
+    restarting.insert(key);
     auto *client = m_clients.take(key);
     client->disconnect(this);
     client->stop();
     client->deleteLater();
     m_pendingDocuments.remove(key);
   }
+  if (!projectRoot.isEmpty() && restarting.isEmpty())
+    return;
   m_serverHealth[languageId] = ServerHealthStatus::Unknown;
   emit serverHealthChanged(languageId, ServerHealthStatus::Unknown);
   for (const QString &filePath : trackedFilesForLanguage(languageId)) {
+    if (!projectRoot.isEmpty() &&
+        !restarting.contains(m_fileToClient.value(filePath)))
+      continue;
     if (auto *client = ensureClient(languageId, filePath)) {
       const QString key = m_fileToClient.value(filePath);
       queuePendingDocument(key, filePath);

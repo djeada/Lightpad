@@ -26,6 +26,7 @@
 class DapClient;
 class DebugValueInspector;
 class DebugConcurrencyPanel;
+class DebugGraphicsPanel;
 
 class DebugPanel : public QWidget {
   Q_OBJECT
@@ -253,6 +254,8 @@ private:
   QComboBox *m_threadSelector = nullptr;
   QComboBox *m_processSelector = nullptr;
   DebugConcurrencyPanel *m_concurrencyPanel = nullptr;
+  DebugGraphicsPanel *m_graphicsPanel = nullptr;
+  QToolButton *m_graphicsTab = nullptr;
 
   QPlainTextEdit *m_consoleOutput = nullptr;
   QLineEdit *m_consoleInput = nullptr;

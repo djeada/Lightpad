@@ -130,6 +130,51 @@ QString DebugValueFormatter::summary(const QString &value, int length) {
   return text.size() > length ? text.left(length) + QChar(0x2026) : text;
 }
 
+QString DebugValueFormatter::withGLSymbol(const QString &name,
+                                          const QString &type,
+                                          const QString &value) {
+  if (!type.contains("GLenum"))
+    return value;
+  static const QRegularExpression scalarType(
+      R"(^(?:(?:const|volatile)\s+)*GLenum(?:\s+(?:const|volatile))*$)");
+  if (!scalarType.match(type.trimmed()).hasMatch())
+    return value;
+  bool ok = false;
+  const uint code = value.toUInt(&ok, 0);
+  if (!ok)
+    return value;
+
+  // Zero also denotes GL_POINTS, GL_NONE and others. For error codes, use
+  // the variable name to disambiguate the numeric value.
+  static const QRegularExpression errorName(
+      R"((?:^|\.|->|::)(?:(?:last|graphics|gl)_?)?(?:error|err)$)",
+      QRegularExpression::CaseInsensitiveOption);
+  static const QHash<uint, QString> errors{
+      {0, "GL_NO_ERROR"},
+      {0x0500, "GL_INVALID_ENUM"},
+      {0x0501, "GL_INVALID_VALUE"},
+      {0x0502, "GL_INVALID_OPERATION"},
+      {0x0503, "GL_STACK_OVERFLOW"},
+      {0x0504, "GL_STACK_UNDERFLOW"},
+      {0x0505, "GL_OUT_OF_MEMORY"},
+      {0x0506, "GL_INVALID_FRAMEBUFFER_OPERATION"},
+      {0x0507, "GL_CONTEXT_LOST"}};
+  static const QHash<uint, QString> framebuffers{
+      {0x8219, "GL_FRAMEBUFFER_UNDEFINED"},
+      {0x8CD5, "GL_FRAMEBUFFER_COMPLETE"},
+      {0x8CD6, "GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT"},
+      {0x8CD7, "GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT"},
+      {0x8CDB, "GL_FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER"},
+      {0x8CDC, "GL_FRAMEBUFFER_INCOMPLETE_READ_BUFFER"},
+      {0x8CDD, "GL_FRAMEBUFFER_UNSUPPORTED"},
+      {0x8D56, "GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE"},
+      {0x8DA8, "GL_FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS"}};
+  const auto symbol = errorName.match(name).hasMatch()
+                          ? errors.value(code)
+                          : framebuffers.value(code);
+  return symbol.isEmpty() ? value : QString("%1 (%2)").arg(symbol, value);
+}
+
 QString DebugValueFormatter::tableCell(const QString &value) {
 
   static const QRegularExpression scalar(

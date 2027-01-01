@@ -64,6 +64,7 @@ private slots:
   void testDetection();
   void testFindProjectRoot();
   void testParseTargets();
+  void testQtExecutables();
   void testExecutablePathMapping();
   void testBinaryDirResolution();
   void testTargetForSource();
@@ -122,6 +123,28 @@ void TestCMakeProject::testParseTargets() {
   names.sort();
   const QStringList expectedNames = {"app", "tool"};
   QCOMPARE(names, expectedNames);
+}
+
+void TestCMakeProject::testQtExecutables() {
+  const QString root = m_dir.filePath("qt");
+  QVERIFY(QDir().mkpath(root));
+  writeFile(root + "/CMakeLists.txt",
+            "project(Viewport)\n"
+            "set(SOURCES main.cpp scene.cpp)\n"
+            "qt_add_executable(${PROJECT_NAME} WIN32 MACOSX_BUNDLE\n"
+            "    MANUAL_FINALIZATION ${SOURCES})\n"
+            "target_sources(Viewport PRIVATE shader.cpp)\n"
+            "QT6_ADD_EXECUTABLE(second other.cpp)\n"
+            "my_qt_add_executable(unrelated missing.cpp)\n"
+            "# qt_add_executable(disabled ignored.cpp)\n");
+  const auto targets = CMakeProject().parseExecutableTargets(root);
+  QCOMPARE(targets.size(), 2);
+  QCOMPARE(targets.first().sources,
+           QStringList({"main.cpp", "scene.cpp", "shader.cpp"}));
+  QCOMPARE(CMakeProject::targetForSource(targets, root, root + "/scene.cpp"),
+           QString("Viewport"));
+  QCOMPARE(CMakeProject::targetForSource(targets, root, root + "/other.cpp"),
+           QString("second"));
 }
 
 void TestCMakeProject::testExecutablePathMapping() {

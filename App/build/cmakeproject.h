@@ -33,8 +33,8 @@ public:
 
   static QString findProjectRoot(const QString &startPath);
 
-  // Parses add_executable()/add_library() declarations from the top-level
-  // CMakeLists.txt and the directories it adds, following plain variables.
+  // Parses add_executable() (including Qt 6 wrappers) and add_library() in
+  // the top-level CMakeLists.txt and its subdirectories, following variables.
   QList<CMakeTargetInfo> parseTargets(const QString &projectRoot) const;
 
   QList<CMakeTargetInfo>

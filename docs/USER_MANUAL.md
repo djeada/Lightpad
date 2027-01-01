@@ -234,6 +234,75 @@ tests are documented in [the graphics fixtures](../tests/fixtures/debugger/READM
 
 ![VTK coordinates in the debugger value inspector](debugger-vtk-inspector.png)
 
+### Inspecting an OpenGL draw
+
+Pause in a native C++ frame where the draw inputs are in scope. Open
+**Debug → OpenGL**, check the suggested names and choose **Read draw**.
+You can also right-click an entry in **Variables** or **Watches** and choose
+**Use in OpenGL**. Use simple paths such as `mesh.vertices`, `this->mvp` or
+`frames[0].pixels`. Calls and assignments are rejected.
+
+The [Qt paper boat example](../examples/qt-opengl) starts with a clear sky,
+no boat and no OpenGL error. Select the orange sail tip and the **Matrix**
+tab. Its clip-space x value is 2 while w is 1, so it lies beyond the right
+edge. Select a matrix row to see the dot product in the footer.
+
+![Six triangles to the right of the viewport, with the selected sail tip and matrix calculation](images/opengl-clipping.png)
+
+Use any combination of the following inputs. Start with one if you are
+unsure how the debugger presents your types.
+
+| Input | Data visible to the debugger |
+| --- | --- |
+| **Vertices** | Up to 256 positions in a flat array, vector rows such as `QVector3D`, or records with `position`, `pos` or x and y fields. For flat arrays, **Layout…** sets 2–4 components, stride and offset in scalars. A flat array can contain up to 4,096 scalars. |
+| **Indices** | Optional integer array of up to 1,536 entries. With no indices, consecutive groups of three positions form triangles. |
+| **Matrix** | A [`QMatrix4x4`](https://doc.qt.io/qt-6/qmatrix4x4.html) or a 16-element or 4 × 4 array. Raw arrays default to column-major order. Choose row-major in **Layout…** when appropriate. With no matrix, positions are already in clip space. |
+| **Pixels** | An in-memory byte buffer such as `GLubyte pixels[height][width][4]` after `glReadPixels`. Requires adapter support for reading memory. Specify width and height for flat arrays and pointers. Check the allocation size before reading a pointer. |
+
+With GDB and Qt 6 debug information, you can also use `QVector` or `QList`
+for positions and indices, and a `QByteArray` with explicit dimensions for
+pixels. Lightpad uses the container's visible storage and size fields and
+[GDB's array view](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Arrays.html).
+For STL containers such as `std::vector`, the debugger needs to expose indexed
+elements.
+
+Pixel formats are RGBA8, BGRA8, RGB8 and R8. By default the first row is
+the bottom row. Use **Layout…** to change the origin or set a padded row
+stride in bytes. The read limit is 16 MiB including padding. **Copy pixels**
+copies the current image at its original resolution without annotations.
+
+**Overlay** draws the projected triangles over the buffer. Click a vertex to
+select its table row. If it lies beyond a viewport edge, hover to read the
+distance. A ruler appears when there is room. Distances use framebuffer
+pixels when you supply an image and normalized device coordinates (NDC)
+otherwise. Zooming preserves the measurement.
+
+Click inside a triangle, even a dashed outline outside the viewport, to
+inspect its clipping, winding and signed area. When faces overlap, the
+solid area takes precedence over a dashed outline. Hover over the image
+to inspect coordinates and color. The pixel origin is the bottom left.
+Zoom with the wheel or `+` and `-`, drag to pan, and press `Home` to fit
+the draw.
+
+Choose **Pin** before stepping or changing a value. With **Live** enabled,
+the next pause in the same function and thread refreshes the draw while
+the tab is visible. A snapshot label tells you when data is from an earlier
+stop. **Unpin** releases the comparison.
+
+![Motion shows where vertex 5 moved, the changed matrix entry and the matching pixels](images/opengl-motion.png)
+
+- **Motion** traces a selected vertex when both draws have the same vertex
+  count and indices. The dashed outline represents the pinned geometry.
+- **Split** compares equal-sized images. Drag the divider or use the arrow
+  keys. Hover to read both RGBA samples at the same coordinate.
+- **Difference** shows absolute component changes and marks alpha changes
+  in brightness. **Alpha** displays current opacity in grayscale.
+
+The projection assumes `GL_TRIANGLES`, a matrix times a column vector,
+the standard OpenGL clip volume and a viewport covering the buffer. The
+debugger reads C++ data without making OpenGL calls. Check the pixel buffer
+for the actual result of shaders, culling, depth tests, scissoring and blending.
+
 ### Processes, Threads, and Async Tasks
 
 The debugger toolbar has separate process and thread selectors. Selecting a

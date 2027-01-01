@@ -196,9 +196,18 @@ QString RunTargetResolver::cmakeRootFor(const QString &filePath,
   }
 
   CMakeProject project;
+  // A target declared in add_subdirectory() often needs the parent's
+  // find_package(Qt6) and setup. Configure the workspace when it owns the
+  // file, while still allowing an independent project under examples/.
+  const auto workspaceTargets = project.parseExecutableTargets(outerRoot);
+  if (!CMakeProject::targetForSource(workspaceTargets, outerRoot, filePath)
+           .isEmpty())
+    return outerRoot;
   QDir dir = fileInfo.absoluteDir();
   while (true) {
     const QString candidate = dir.absolutePath();
+    if (candidate == outerRoot)
+      break;
     if (CMakeProject::isCMakeProject(candidate)) {
       const QList<CMakeTargetInfo> executables =
           project.parseExecutableTargets(candidate);
@@ -208,7 +217,7 @@ QString RunTargetResolver::cmakeRootFor(const QString &filePath,
         return candidate;
       }
     }
-    if (candidate == outerRoot || !dir.cdUp()) {
+    if (!dir.cdUp()) {
       break;
     }
   }

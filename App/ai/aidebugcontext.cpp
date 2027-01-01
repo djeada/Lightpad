@@ -94,7 +94,7 @@ void AiDebugCollector::setClient(DapClient *client,
     return;
   }
   if (m_client)
-    m_client->disconnect(this);
+    QObject::disconnect(m_client, nullptr, this, nullptr);
   m_client = client;
   m_session = sessionName;
   m_event = DapStoppedEvent();
