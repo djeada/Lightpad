@@ -44,6 +44,22 @@ private slots:
     QCOMPARE(ProjectSearch::fileNameScore("*.h", "deep/NeedleWidget.cpp"), -1);
   }
 
+  void combinesPathGlobsAndRankedNameTokens() {
+    write("tokens/src/Needle.cpp");
+    write("tokens/src/MyNeedle.cpp");
+    write("tokens/src/Needle.h");
+    write("tokens/lib/Needle.cpp");
+    auto config = options("  NEEDLE   tokens/src/*.cpp ");
+    config.scopePath = m_root.filePath("tokens");
+    const auto result = ProjectSearch::search(config);
+    QCOMPARE(result.matches.size(), 2);
+    QCOMPARE(result.matches.first().relativePath, "tokens/src/Needle.cpp");
+    QCOMPARE(result.matches.first().score, 1400);
+    QCOMPARE(result.matches.last().score, 1200);
+    config.caseSensitive = true;
+    QVERIFY(ProjectSearch::search(config).matches.isEmpty());
+  }
+
   void filenameAndContentAreDifferentSearches() {
     write("mode-tests/needle.txt", "unrelated");
     write("mode-tests/other.txt", "needle");

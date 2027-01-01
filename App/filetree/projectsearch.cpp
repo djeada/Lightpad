@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QRegularExpression>
 #include <algorithm>
+#include <optional>
 
 namespace {
 
@@ -104,20 +105,33 @@ bool withinRoot(const QString &root, const QString &path) {
          !relative.startsWith("../");
 }
 
-} // namespace
+struct NameToken {
+  QString text;
+  std::optional<QRegularExpression> glob;
+};
 
-int ProjectSearch::fileNameScore(const QString &query,
-                                 const QString &relativePath,
-                                 Qt::CaseSensitivity sensitivity) {
-  const QString name = relativePath.section('/', -1);
-  const QStringList tokens = query.trimmed().split(
-      QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+QVector<NameToken> nameTokens(const QString &query,
+                              Qt::CaseSensitivity sensitivity) {
+  static const QRegularExpression whitespace(QStringLiteral("\\s+"));
+  QVector<NameToken> tokens;
+  const auto words = query.trimmed().split(whitespace, Qt::SkipEmptyParts);
+  for (const QString &text : words) {
+    NameToken token{text, std::nullopt};
+    if (text.contains('*') || text.contains('?'))
+      token.glob = globExpression(text, sensitivity);
+    tokens.append(token);
+  }
+  return tokens;
+}
+
+int scoreName(const QVector<NameToken> &tokens, const QString &relativePath,
+              const QString &name, Qt::CaseSensitivity sensitivity) {
   int score = 0;
-  for (const QString &token : tokens) {
-    if (token.contains('*') || token.contains('?')) {
-      const auto expression = globExpression(token, sensitivity);
-      if (!expression.match(token.contains('/') ? relativePath : name)
-               .hasMatch()) {
+  for (const auto &part : tokens) {
+    const QString &token = part.text;
+    if (part.glob) {
+      const auto &subject = token.contains('/') ? relativePath : name;
+      if (token != "*" && !part.glob->match(subject).hasMatch()) {
         return -1;
       }
       score += 600;
@@ -145,6 +159,15 @@ int ProjectSearch::fileNameScore(const QString &query,
     }
   }
   return score;
+}
+
+} // namespace
+
+int ProjectSearch::fileNameScore(const QString &query,
+                                 const QString &relativePath,
+                                 Qt::CaseSensitivity sensitivity) {
+  return scoreName(nameTokens(query, sensitivity), relativePath,
+                   relativePath.section('/', -1), sensitivity);
 }
 
 ProjectSearch::Results
@@ -179,8 +202,13 @@ ProjectSearch::search(const Options &options,
     return results;
   }
 
+  const auto sensitivity =
+      options.caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+  QVector<NameToken> tokens;
   QRegularExpression pattern;
-  if (options.mode == Mode::Contents) {
+  if (options.mode == Mode::FileNames) {
+    tokens = nameTokens(options.query, sensitivity);
+  } else {
     QString expression = options.regularExpression
                              ? options.query
                              : QRegularExpression::escape(options.query);
@@ -245,9 +273,7 @@ ProjectSearch::search(const Options &options,
         if (isDirectory && !options.includeDirectories) {
           continue;
         }
-        const int score = fileNameScore(
-            options.query, relative,
-            options.caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive);
+        const int score = scoreName(tokens, relative, name, sensitivity);
         if (score >= 0) {
           Match match;
           match.filePath = entry.absoluteFilePath();
@@ -256,9 +282,11 @@ ProjectSearch::search(const Options &options,
           match.score = score;
           results.matches.append(match);
 
-          if (results.matches.size() > 2 * limit) {
-            std::sort(results.matches.begin(), results.matches.end(),
-                      betterMatch);
+          if (results.matches.size() > 2LL * limit) {
+            // Only the final list needs to be sorted.
+            std::nth_element(results.matches.begin(),
+                             results.matches.begin() + limit,
+                             results.matches.end(), betterMatch);
             results.matches.resize(limit);
             results.truncated = true;
           }
