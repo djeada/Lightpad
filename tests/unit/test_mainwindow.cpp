@@ -1166,9 +1166,9 @@ void TestMainWindow::testLatexBuildPanelOpens() {
 
 #ifdef HAVE_PDF_SUPPORT
 void TestMainWindow::testLatexSyncFromChapterToPdfAndBack() {
-  m_window->resize(1400, 900);
   if (qgetenv("LIGHTPAD_TEST_TEX") != "1")
     QSKIP("Set LIGHTPAD_TEST_TEX=1 to run real TeX builds");
+  m_window->resize(800, 600);
   write("book.tex", "\\documentclass{article}\n\\begin{document}\n"
                     "First page.\\newpage\n\\input{part}\n\\end{document}\n");
   const auto chapter = write("part.tex", "% !TeX root = book.tex\n"
