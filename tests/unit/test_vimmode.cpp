@@ -615,6 +615,13 @@ void TestVimMode::testEditorCommandSignals() {
       commands << args.at(0).toString();
     return commands;
   };
+  QCOMPARE(run(":Vim<CR>"), QStringList({"Vim"}));
+  QCOMPARE(run(":Nvim<CR>"), QStringList({"Nvim"}));
+  QCOMPARE(run(":MarkdownPreview<CR>"), QStringList({"MarkdownPreview"}));
+  QCOMPARE(run(":LatexBuild<CR>"), QStringList({"LatexBuild"}));
+  QVERIFY(run(":Nvim -c quit<CR>").isEmpty());
+  QVERIFY(run(":%Vim<CR>").isEmpty());
+  QVERIFY(run(":Vim!<CR>").isEmpty());
   QCOMPARE(run(":w<CR>"), QStringList({"save"}));
   QCOMPARE(run(":wq<CR>"), QStringList({"save", "quit"}));
   QCOMPARE(run("ZZ"), QStringList({"save", "quit"}));

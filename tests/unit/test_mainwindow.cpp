@@ -15,6 +15,7 @@
 #include "ui/panels/breadcrumbwidget.h"
 #include "ui/panels/problemspanel.h"
 #include "ui/panels/spliteditorcontainer.h"
+#include "ui/panels/vimsession.h"
 
 #include "dap/breakpointmanager.h"
 #include <QAction>
@@ -56,6 +57,9 @@ private slots:
   void testNavigatingDoesNotRewritePythonText();
   void testSaveAllWritesDirtyEditorsAcrossGroups();
   void testCancelledSaveStopsLaunch();
+#ifndef Q_OS_WIN
+  void testOpenInNeovim();
+#endif
   void testRenameKeepsEncodingAndLineEndings();
   void testSaveAsRetiresOldPath();
   void testSaveCleanupOnlyAppliesAfterSuccess();
@@ -305,6 +309,53 @@ void TestMainWindow::testCancelledSaveStopsLaunch() {
   QCOMPARE(editor()->toPlainText(), QString("draft before"));
   QVERIFY(editor()->changesUnsaved());
 }
+
+#ifndef Q_OS_WIN
+void TestMainWindow::testOpenInNeovim() {
+  // A stand-in captures the real argv and working directory. No shell
+  // expansion is allowed, even for an option-like name with metacharacters.
+  const QString script = write("nvim", R"sh(#!/bin/sh
+printf '%s\n' "$PWD" "$@" > launch.txt
+read -r answer
+printf 'updated\n' > "$3"
+)sh");
+  QVERIFY(QFile::setPermissions(script, QFile::ReadOwner | QFile::ExeOwner));
+  const QByteArray oldPath = qgetenv("PATH");
+  const auto restore = qScopeGuard([&]() { qputenv("PATH", oldPath); });
+  qputenv("PATH", QFile::encodeName(m_dir->path()) + ":" + oldPath);
+
+  QVERIFY(QDir(m_dir->path()).mkpath("src"));
+  const QString path = write("src/-test $(echo unwanted).txt", "one\ntwo\n");
+  m_window->openFileAndAddToNewTab(path);
+  editor()->moveCursor(QTextCursor::Down);
+  editor()->insertPlainText("draft ");
+  auto *action = m_window->findChild<QAction *>("actionOpen_in_Neovim");
+  QVERIFY(action);
+  answerNextPrompt(ThemedMessageBox::Cancel);
+  action->trigger();
+  QVERIFY(!m_window->findChild<VimSession *>());
+  QVERIFY(editor()->changesUnsaved());
+  QCOMPARE(read(path), QByteArray("one\ntwo\n"));
+
+  answerNextPrompt(ThemedMessageBox::Yes);
+  action->trigger();
+  QPointer<VimSession> session = m_window->findChild<VimSession *>();
+  QVERIFY(session && session->isRunning());
+  QCOMPARE(read(path), QByteArray("one\ndraft two\n"));
+  const QByteArray expected = QFile::encodeName(m_dir->path()) + "\n+2\n--\n" +
+                              QFile::encodeName(path) + "\n";
+  QTRY_COMPARE(read(m_dir->filePath("launch.txt")), expected);
+  answerNextPrompt(ThemedMessageBox::No);
+  QVERIFY(!session->close());
+  answerNextPrompt(ThemedMessageBox::No);
+  QVERIFY(!m_window->close());
+  QVERIFY(session && session->isRunning());
+  session->sendText("finish", true);
+  QTRY_VERIFY(session.isNull());
+  QTRY_COMPARE(editor()->toPlainText(), QString("updated\n"));
+  QVERIFY(!editor()->changesUnsaved());
+}
+#endif
 
 void TestMainWindow::testRenameKeepsEncodingAndLineEndings() {
   const QString path = write("old.txt", "caf\xe9\r\nbar\r\n");

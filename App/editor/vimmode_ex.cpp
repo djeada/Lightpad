@@ -336,6 +336,19 @@ void VimMode::executeEx(const QString &command) {
     return;
   }
 
+  if (name == "Vim" || name == "Nvim" || name == "MarkdownPreview" ||
+      name == "LatexBuild") {
+    if (hasRange)
+      emit statusMessage("E481: No range allowed");
+    else if (bang)
+      emit statusMessage("E477: No ! allowed");
+    else if (!args.isEmpty())
+      emit statusMessage("E488: Trailing characters: " + args);
+    else
+      emit commandExecuted(name);
+    return;
+  }
+
   if (exMapCommand(name, rawArgs, bang))
     return;
 

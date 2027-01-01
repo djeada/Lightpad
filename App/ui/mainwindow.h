@@ -435,6 +435,7 @@ private:
   bool saveModifiedFiles(SaveScope scope);
   bool saveTabAs(LightpadTabWidget *tabWidget, int tabIndex,
                  const QString &presetPath = QString());
+  void openVimSession(bool neovim);
   QString resolveVimPath(const QString &path) const;
   void handleVimEditorCommand(TextArea *textArea, const QString &command);
   bool maybeSaveTab(LightpadTabWidget *tabWidget, int tabIndex);

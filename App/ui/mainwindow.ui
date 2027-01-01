@@ -400,6 +400,8 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
     <addaction name="actionToggle_Minimap"/>
     <addaction name="actionToggle_Word_Wrap"/>
     <addaction name="actionToggle_Vim_Mode"/>
+    <addaction name="actionOpen_in_Vim"/>
+    <addaction name="actionOpen_in_Neovim"/>
     <addaction name="actionPreview_Markdown"/>
     <addaction name="actionLaTeX_Build"/>
     <addaction name="separator"/>
@@ -850,6 +852,16 @@ qproperty-icon: url(":/resources/icons/wand_dark.png");
    </property>
    <property name="checkable">
     <bool>true</bool>
+   </property>
+  </action>
+  <action name="actionOpen_in_Vim">
+   <property name="text">
+    <string>Open in Vim</string>
+   </property>
+  </action>
+  <action name="actionOpen_in_Neovim">
+   <property name="text">
+    <string>Open in Neovim</string>
    </property>
   </action>
   <action name="actionFold_Current">

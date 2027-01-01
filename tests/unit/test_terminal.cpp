@@ -66,6 +66,10 @@ private slots:
   void testRunShowsOutputBeforeItEnds();
   void testErrorsHandleCarriageReturns();
   void testControlClickOpensLocations();
+#ifndef Q_OS_WIN
+  void testPtyMouseAndFocusReports();
+  void testPtyMouseModeReset();
+#endif
   void testRunOutputKeepsSplitCharacters();
   void testExternalRunCrashDoesNotBreakTerminal();
   void testNoEmbeddedCloseButton();
@@ -112,12 +116,16 @@ private slots:
   void testPtyUtf8SplitAcrossReadsIsDecoded();
   void testPtyWideCharactersTakeTwoColumns();
   void testPtyWideCharacterWrapsBeforeRightMargin();
+  void testPtyGraphemeRedraw();
+  void testPtyEraseAndDeleteUnicodeCells();
+  void testPtyUnicodeAtRightMargin();
   void testPtyAlternateScreenRestoresColors();
   void testPtyClearScreenKeepsScrollback();
   void testPtyPrivateModeSgrIsIgnored();
   void testPtyTrueColorSgr();
   void testScrollbackTrimKeepsScreenAddressable();
   void testPtyKeySequences();
+  void testFullScreenCursorAndShortcuts();
   void testPtyPasteData();
   void testPtyControlKeysOverrideApplicationShortcuts();
   void testNewTerminalStartsInDirectoryWithoutCd();
@@ -1142,13 +1150,6 @@ void TestTerminal::testIndicatorHiddenAfterNonPromptOutput() {
   terminal.stopShell();
 }
 
-namespace {
-QString withoutWidePlaceholders(QString text) {
-  text.remove(QChar(0x200B));
-  return text;
-}
-} // namespace
-
 void TestTerminal::testPtyCursorAddressingIsRelativeToScreen() {
   Terminal terminal;
   terminal.stopShell();
@@ -1260,8 +1261,7 @@ void TestTerminal::testPtyWideCharactersTakeTwoColumns() {
   terminal.onPtyReadyRead(QString::fromUtf8("日本語").toUtf8());
   terminal.onPtyReadyRead("\x1b[4D\x1b[1@X");
 
-  QCOMPARE(withoutWidePlaceholders(textEdit->toPlainText()),
-           QString::fromUtf8("日X本語"));
+  QCOMPARE(textEdit->toPlainText(), QString::fromUtf8("日X本語"));
 
   textEdit->selectAll();
   terminal.copySelectionToClipboard();
@@ -1277,8 +1277,58 @@ void TestTerminal::testPtyWideCharacterWrapsBeforeRightMargin() {
 
   terminal.onPtyReadyRead(QString::fromUtf8("日本語").toUtf8());
 
-  QCOMPARE(withoutWidePlaceholders(textEdit->toPlainText()),
-           QString::fromUtf8("日本\n語"));
+  QCOMPARE(textEdit->toPlainText(), QString::fromUtf8("日本\n語"));
+}
+
+void TestTerminal::testPtyGraphemeRedraw() {
+  Terminal terminal;
+  terminal.stopShell();
+  auto *edit = terminal.findChild<QPlainTextEdit *>("textEdit");
+
+  terminal.onPtyReadyRead(QStringLiteral("e\u0301中😀Z").toUtf8());
+  QCOMPARE(terminal.m_ansiColumn, 6);
+  terminal.onPtyReadyRead("\x1b[2Gxy");
+  QCOMPARE(edit->toPlainText(), QStringLiteral("e\u0301xy😀Z"));
+  terminal.onPtyReadyRead("\x1b[5G!");
+  QCOMPARE(edit->toPlainText(), QStringLiteral("e\u0301xy !Z"));
+  terminal.onPtyReadyRead("\rX");
+  QCOMPARE(edit->toPlainText(), QStringLiteral("Xxy !Z"));
+
+  terminal.onPtyReadyRead(QStringLiteral("\r\n👩").toUtf8());
+  terminal.onPtyReadyRead(QStringLiteral("\u200d").toUtf8());
+  terminal.onPtyReadyRead(QStringLiteral("💻!").toUtf8());
+  QCOMPARE(terminal.m_ansiColumn, 3);
+  QCOMPARE(edit->document()->lastBlock().text(), QStringLiteral("👩\u200d💻!"));
+}
+
+void TestTerminal::testPtyEraseAndDeleteUnicodeCells() {
+  Terminal terminal;
+  terminal.stopShell();
+  auto *edit = terminal.findChild<QPlainTextEdit *>("textEdit");
+
+  terminal.onPtyReadyRead(QStringLiteral("A😀e\u0301中Z").toUtf8());
+  terminal.onPtyReadyRead("\x1b[2G\x1b[2P");
+  QCOMPARE(edit->toPlainText(), QStringLiteral("Ae\u0301中Z"));
+  terminal.onPtyReadyRead("\x1b[3G\x1b[X");
+  QCOMPARE(edit->toPlainText(), QStringLiteral("Ae\u0301  Z"));
+  terminal.onPtyReadyRead("\x1b[2G\x1b[1K");
+  QCOMPARE(edit->toPlainText(), QStringLiteral("    Z"));
+}
+
+void TestTerminal::testPtyUnicodeAtRightMargin() {
+  Terminal terminal;
+  terminal.stopShell();
+  terminal.m_terminalColumns = 4;
+  auto *edit = terminal.findChild<QPlainTextEdit *>("textEdit");
+
+  terminal.onPtyReadyRead("abce");
+  terminal.onPtyReadyRead(QStringLiteral("\u0301").toUtf8());
+  QCOMPARE(terminal.m_ansiColumn, 4);
+  terminal.onPtyReadyRead(QStringLiteral("123😀!").toUtf8());
+  QCOMPARE(edit->toPlainText(), QStringLiteral("abce\u0301\n123\n😀!"));
+
+  terminal.onPtyReadyRead("\r\x1b[3@X");
+  QCOMPARE(edit->toPlainText(), QStringLiteral("abce\u0301\n123\nX"));
 }
 
 void TestTerminal::testPtyAlternateScreenRestoresColors() {
@@ -1388,6 +1438,28 @@ void TestTerminal::testPtyKeySequences() {
   QCOMPARE(sequence(Qt::Key_Up, Qt::NoModifier), QByteArray("\x1bOA"));
   terminal.onPtyReadyRead("\x1b[?1l");
   QCOMPARE(sequence(Qt::Key_Up, Qt::NoModifier), QByteArray("\x1b[A"));
+}
+
+void TestTerminal::testFullScreenCursorAndShortcuts() {
+  Terminal terminal;
+  terminal.stopShell();
+  auto *view = terminal.findChild<QPlainTextEdit *>();
+  QKeyEvent build(QEvent::ShortcutOverride, Qt::Key_F5, Qt::NoModifier);
+  QVERIFY(!terminal.shouldTerminalConsumeShortcut(&build));
+  terminal.onPtyReadyRead("\x1b[?1049h\x1b[2 q");
+  QVERIFY(terminal.shouldTerminalConsumeShortcut(&build));
+  QCOMPARE(terminal.m_cursorStyle, 2);
+  terminal.onPtyReadyRead("\x1b[?25l\x1b[6 ");
+  QVERIFY(!terminal.m_cursorShown);
+  terminal.onPtyReadyRead("q\x1b[?25h");
+  QVERIFY(terminal.m_cursorShown);
+  QCOMPARE(terminal.m_cursorStyle, 6);
+  terminal.onPtyReadyRead("\x1b[4 q\x1b[99 q");
+  QCOMPARE(terminal.m_cursorStyle, 4);
+  terminal.onPtyReadyRead("\x1b[?1049l");
+  QCOMPARE(terminal.m_cursorStyle, 0);
+  QCOMPARE(view->cursorWidth(), 2);
+  QVERIFY(!terminal.shouldTerminalConsumeShortcut(&build));
 }
 
 void TestTerminal::testPtyPasteData() {
@@ -1529,7 +1601,7 @@ void TestTerminal::testPtyWideCharAtMarginWithoutAutoWrapTerminates() {
   terminal.onPtyReadyRead(
       QString::fromUtf8("\x1b[?7l\x1b[999G\u4e2dx").toUtf8());
 
-  QCOMPARE(withoutWidePlaceholders(textEdit->toPlainText()), QString("    x"));
+  QCOMPARE(textEdit->toPlainText(), QString("    x"));
   QCOMPARE(terminal.m_ansiRow, 0);
 }
 
@@ -1824,6 +1896,88 @@ void TestTerminal::testErrorsHandleCarriageReturns() {
   QVERIFY2(lines.contains("99%") && !lines.contains("10%"), qPrintable(text));
 #endif
 }
+
+#ifndef Q_OS_WIN
+void TestTerminal::testPtyMouseAndFocusReports() {
+  // Capture what a real TUI receives, including escapes and button releases.
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("events");
+  Terminal terminal;
+  terminal.stopShell();
+  terminal.clear();
+  terminal.setShellProfile(ShellProfile(
+      "capture", "/bin/sh",
+      {"-c", "stty raw -echo && printf '\\033[?1002;1006;1004h' && "
+             "exec cat > \"$1\"",
+       "capture", path}));
+  QVERIFY(terminal.startShell(dir.path()));
+  QTRY_VERIFY(terminal.m_reportFocus);
+  auto *edit = terminal.findChild<QPlainTextEdit *>();
+  auto *viewport = edit->viewport();
+  const qreal margin = edit->document()->documentMargin();
+  const QFontMetricsF metrics(edit->font());
+  const QPointF first(margin + 1, margin + 1);
+  const QPointF next(margin + 2.5 * metrics.horizontalAdvance('M'),
+                     margin + 1.5 * metrics.lineSpacing());
+  QFocusEvent out(QEvent::FocusOut), in(QEvent::FocusIn);
+  terminal.eventFilter(edit, &out);
+  terminal.eventFilter(edit, &in);
+  terminal.onPtyReadyRead("\x1b[?1004l");
+  terminal.eventFilter(edit, &out);
+
+  auto mouse = [&](QEvent::Type type, QPointF pos, Qt::MouseButton button,
+                   Qt::MouseButtons buttons, Qt::KeyboardModifiers mods = {}) {
+    QMouseEvent event(type, pos, pos, button, buttons, mods);
+    return terminal.eventFilter(viewport, &event);
+  };
+  QVERIFY(!mouse(QEvent::MouseButtonPress, first, Qt::LeftButton,
+                 Qt::LeftButton, Qt::ShiftModifier));
+  QVERIFY(mouse(QEvent::MouseButtonPress, first, Qt::LeftButton,
+                Qt::LeftButton, Qt::ControlModifier));
+  QVERIFY(mouse(QEvent::MouseMove, first, Qt::NoButton, Qt::LeftButton));
+  QVERIFY(mouse(QEvent::MouseMove, next, Qt::NoButton, Qt::LeftButton));
+  QVERIFY(mouse(QEvent::MouseButtonRelease, next, Qt::LeftButton,
+                Qt::NoButton));
+  QVERIFY(mouse(QEvent::MouseMove, first, Qt::NoButton, Qt::NoButton));
+  terminal.onPtyReadyRead("\x1b[?1003h");
+  QVERIFY(mouse(QEvent::MouseMove, first, Qt::NoButton, Qt::NoButton));
+  QWheelEvent wheel(next, next, {}, QPoint(0, -120), Qt::NoButton,
+                    Qt::NoModifier, Qt::NoScrollPhase, false);
+  QVERIFY(terminal.eventFilter(viewport, &wheel));
+
+  terminal.onPtyReadyRead("\x1b[?1006;1003l\x1b[?1000h");
+  QVERIFY(mouse(QEvent::MouseButtonPress, first, Qt::RightButton,
+                Qt::RightButton));
+  QVERIFY(mouse(QEvent::MouseMove, next, Qt::NoButton, Qt::RightButton));
+  QVERIFY(mouse(QEvent::MouseButtonRelease, first, Qt::RightButton,
+                Qt::NoButton));
+  auto captured = [&]() {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+  };
+  QTRY_COMPARE(captured(), QByteArray("\x1b[O\x1b[I\x1b[<16;1;1M"
+                                     "\x1b[<32;3;2M\x1b[<0;3;2m"
+                                     "\x1b[<35;1;1M\x1b[<65;3;2M"
+                                     "\x1b[M\"!!\x1b[M#!!"));
+}
+
+void TestTerminal::testPtyMouseModeReset() {
+  Terminal terminal;
+  terminal.stopShell();
+  auto *viewport = terminal.findChild<QPlainTextEdit *>()->viewport();
+  for (const auto &reset : {QByteArray("\x1b[?1003;1004;1006l"),
+                            QByteArray("\x1b[!p"), QByteArray("\033c")}) {
+    terminal.onPtyReadyRead("\x1b[?1003;1004;1006h");
+    QVERIFY(viewport->hasMouseTracking());
+    terminal.onPtyReadyRead(reset);
+    QCOMPARE(terminal.m_mouseMode, 0);
+    QVERIFY(!terminal.m_reportFocus);
+    QVERIFY(!terminal.m_sgrMouse);
+    QVERIFY(!viewport->hasMouseTracking());
+  }
+}
+#endif
 
 void TestTerminal::testControlClickOpensLocations() {
   QTemporaryDir dir;

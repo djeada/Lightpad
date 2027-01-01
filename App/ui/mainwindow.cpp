@@ -3,6 +3,7 @@
 #include "../language/editorintelligence.h"
 #include "ai/aipanel.h"
 #include "mainwindow_internal.h"
+#include "panels/vimsession.h"
 #include "panels/databasepanel.h"
 #include <QCryptographicHash>
 #include <QDataStream>
@@ -91,6 +92,10 @@ MainWindow::MainWindow(QWidget *parent)
   ui->actionOpen_File->setShortcut(QKeySequence::Open);
   ui->actionQuit->setShortcut(QKeySequence("Ctrl+Q"));
   ui->actionReset_Font_Size->setShortcut(QKeySequence("Ctrl+0"));
+  connect(ui->actionOpen_in_Vim, &QAction::triggered, this,
+          [this]() { openVimSession(false); });
+  connect(ui->actionOpen_in_Neovim, &QAction::triggered, this,
+          [this]() { openVimSession(true); });
   connect(ui->actionLaTeX_Build, &QAction::triggered, this,
           &MainWindow::previewLatexDocument);
   if (ui->actionEdit_Test_Configurations) {
@@ -580,6 +585,13 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         event->ignore();
         return;
       }
+    }
+  }
+
+  for (auto *session : findChildren<VimSession *>()) {
+    if (session->isRunning() && !VimSession::confirmStop(this)) {
+      event->ignore();
+      return;
     }
   }
 

@@ -16,6 +16,7 @@
 
 class QLabel;
 class QAction;
+class QTextBlock;
 class QTextCursor;
 #ifndef Q_OS_WIN
 class TerminalPty;
@@ -36,8 +37,10 @@ class Terminal : public QWidget {
   friend class TestTerminal;
 
 public:
+  // An explicit program runs once, without starting an interactive shell first.
   explicit Terminal(QWidget *parent = nullptr,
-                    const QString &workingDirectory = QString());
+                    const QString &workingDirectory = QString(),
+                    const ShellProfile &program = {});
   ~Terminal();
 
   void
@@ -170,6 +173,11 @@ private:
   void setFontSize(int pointSize);
   void updateCwdLabel();
   bool handleCommonInputKey(QKeyEvent *keyEvent);
+  bool handlePtyMouse(QEvent *event);
+  QPoint mouseCell(const QPointF &position) const;
+  int wheelSteps(int delta, int stepSize);
+  void setMouseMode(int mode);
+  void resetInputReporting();
   bool handlePtyKeyPress(QKeyEvent *keyEvent);
   QByteArray ptyKeySequence(QKeyEvent *keyEvent) const;
   bool shouldTerminalConsumeShortcut(QKeyEvent *keyEvent) const;
@@ -197,7 +205,8 @@ private:
   void resetAnsiState();
   QTextCharFormat currentAnsiFormat() const;
   void ensureAnsiLineExists(int row);
-  QTextCursor ansiCursor(bool padToColumn = false);
+  QTextBlock ansiLine();
+  QTextCursor ansiCursor();
   void syncAnsiCursor(const QTextCursor &cursor);
   void syncAnsiCursorToDocumentEnd();
   int screenRows() const;
@@ -212,7 +221,9 @@ private:
   void scrollDown(int count, int top, int bottom);
   void lineFeed();
   void reverseIndex();
-  void writePrintable(const QString &text);
+  void writePrintable(QString text);
+  void joinSplitGrapheme(QString &text);
+  void putCells(const QString &text, int width, bool insert);
   void eraseInLine(int mode);
   void eraseInDisplay(int mode);
   void trimTrailingBlanksAfterCursor();
@@ -250,6 +261,7 @@ private:
   bool m_processRunning;
   bool m_shellStopRequested;
   bool m_restartShellAfterRun;
+  const bool m_oneShot;
   bool m_autoRestartEnabled;
   int m_restartAttempts;
   static const int kMaxRestartAttempts = 3;
@@ -297,6 +309,7 @@ private:
   bool m_applicationCursorKeys;
   bool m_bracketedPaste;
   bool m_cursorShown;
+  int m_cursorStyle = 0;
   bool m_processingPtyOutput;
   struct SavedCursor {
     int row = 0;
@@ -317,6 +330,11 @@ private:
   bool m_charsetG1Graphics;
   bool m_shiftOut;
   int m_wheelRemainder;
+  int m_mouseMode = 0;
+  bool m_sgrMouse = false;
+  bool m_reportFocus = false;
+  QPoint m_lastMouseCell;
+  Qt::MouseButtons m_reportedButtons;
   QTextDocumentFragment m_savedPrimaryScreen;
   QString m_pendingAnsiText;
   QStringDecoder m_ptyDecoder;
