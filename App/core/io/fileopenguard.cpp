@@ -104,21 +104,39 @@ QString decodeText(const QByteArray &bytes, TextFormat *format,
     detected.hasBom = bytes.startsWith(utf8Bom);
   }
 
-  const qsizetype crlfCount = text.count(QStringLiteral("\r\n"));
-  const qsizetype crCount = text.count(QLatin1Char('\r')) - crlfCount;
-  const qsizetype lfCount = text.count(QLatin1Char('\n')) - crlfCount;
-  if (crCount > crlfCount && crCount > lfCount) {
-    detected.lineEnding = QStringLiteral("\r");
-  } else if (crlfCount > lfCount) {
-    detected.lineEnding = QStringLiteral("\r\n");
-  } else if (lfCount > 0) {
-    detected.lineEnding = QStringLiteral("\n");
+  // Both encodings represent CR and LF as single bytes. Most source files
+  // need no normalization and can avoid scanning the wider decoded string.
+  if (!bytes.contains('\r')) {
+    if (format && bytes.contains('\n'))
+      detected.lineEnding = QStringLiteral("\n");
+  } else {
+    qsizetype crlfCount = 0, crCount = 0, lfCount = 0;
+    QChar *data = text.data();
+    qsizetype out = 0;
+    for (qsizetype i = 0; i < text.size(); ++i) {
+      if (data[i] == '\r') {
+        if (i + 1 < text.size() && data[i + 1] == '\n') {
+          ++crlfCount;
+          ++i;
+        } else {
+          ++crCount;
+        }
+        data[out++] = QLatin1Char('\n');
+      } else {
+        if (data[i] == '\n')
+          ++lfCount;
+        data[out++] = data[i];
+      }
+    }
+    text.truncate(out);
+    if (crCount > crlfCount && crCount > lfCount) {
+      detected.lineEnding = QStringLiteral("\r");
+    } else if (crlfCount > lfCount) {
+      detected.lineEnding = QStringLiteral("\r\n");
+    } else if (lfCount > 0) {
+      detected.lineEnding = QStringLiteral("\n");
+    }
   }
-  if (crlfCount > 0) {
-    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-  }
-  if (crCount > 0)
-    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
 
   if (format) {
     *format = detected;

@@ -1,11 +1,14 @@
 #include "completion/completionengine.h"
+#include "completion/completionwidget.h"
 #include "core/autosavemanager.h"
 #include "core/editor/documenttext.h"
+#include "core/editor/linenumberarea.h"
 #include "core/editor/multicursor.h"
 #include "core/lightpadpage.h"
 #include "core/lightpadtabwidget.h"
 #include "core/textarea.h"
 #include "editor/vimmode.h"
+#include "git/gitintegration.h"
 #include "latex/latexpreviewpanel.h"
 #include "settings/settingsmanager.h"
 #include "theme/themeengine.h"
@@ -26,6 +29,11 @@
 #include <QDateTime>
 #include <QDialogButtonBox>
 #include <QFile>
+#ifdef HAVE_PDF_SUPPORT
+#include <QPdfPageNavigator>
+#include <QPdfView>
+#endif
+#include <QProcess>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTextBlock>
@@ -46,6 +54,9 @@ private slots:
   void testCuttingWithSeveralCaretsCopiesFirst();
   void testBackPassesPlacesThatAreGone();
   void testLatexBuildPanelOpens();
+#ifdef HAVE_PDF_SUPPORT
+  void testLatexSyncFromChapterToPdfAndBack();
+#endif
   void testVimPreviewCommands();
   void testVimSetupOpensLightpadVimrc();
   void testBracketKeysIndentLines();
@@ -60,6 +71,8 @@ private slots:
   void testOpeningAFileKeepsEmptyRevisionTabs();
   void testSaveKeepsNoBreakSpaces();
   void testNavigatingDoesNotRewritePythonText();
+  void testPythonTabsAfterOrdinaryTyping();
+  void testPairingAfterEarlierEdits();
   void testSaveAllWritesDirtyEditorsAcrossGroups();
   void testCancelledSaveStopsLaunch();
 #ifndef Q_OS_WIN
@@ -85,6 +98,9 @@ private slots:
   void testChangedSizeWithSameTimestampIsAnExternalChange();
   void testSameSizeAndTimestampDoNotHideAReplacement();
   void testSqlCompletionUsesItsOwnWindow();
+  void testCompletionPopupCreatedOnDemand();
+  void testGitGutterReplacesAndClearsMarkers();
+  void testRestoredTabsDeferGitDiff();
   void testRevisionTabIsVisible();
   void testEditorPreferencesReachNewTabs();
   void testMultiCursorMatchesWholeCaseSensitiveWords();
@@ -284,6 +300,46 @@ void TestMainWindow::testNavigatingDoesNotRewritePythonText() {
   QVERIFY(!editor()->changesUnsaved());
   QTest::keyClicks(editor(), "x");
   QVERIFY(documentText(editor()->document()).contains(QChar(0xa0)));
+}
+
+void TestMainWindow::testPythonTabsAfterOrdinaryTyping() {
+  editor()->setLanguage("python");
+  editor()->setTabWidth(4);
+  editor()->setPlainText("ab");
+  editor()->moveCursor(QTextCursor::End);
+  QTest::keyClicks(editor(), "c");
+  editor()->insertPlainText("\t");
+  QTest::keyClicks(editor(), "d");
+  QCOMPARE(editor()->toPlainText(), QString("abc d"));
+
+  editor()->insertPlainText("\nx\t");
+  QTest::keyClicks(editor(), "y");
+  QCOMPARE(editor()->toPlainText(), QString("abc d\nx   y"));
+  editor()->undo();
+  QVERIFY(editor()->toPlainText().contains('\t'));
+  editor()->moveCursor(QTextCursor::End);
+  QTest::keyClicks(editor(), "z");
+  QCOMPARE(editor()->toPlainText(), QString("abc d\nx   yz"));
+}
+
+void TestMainWindow::testPairingAfterEarlierEdits() {
+  editor()->setLanguage("cpp");
+  editor()->setPlainText("head\nf");
+  editor()->moveCursor(QTextCursor::End);
+  QTest::keyClicks(editor(), "(");
+  QCOMPARE(editor()->toPlainText(), QString("head\nf()"));
+  QCOMPARE(editor()->m_pairScanStart, 5);
+
+  QTextCursor start(editor()->document());
+  start.insertText("/*");
+  QCOMPARE(editor()->m_pairScanStart, 0);
+  editor()->moveCursor(QTextCursor::End);
+  QTest::keyClicks(editor(), "((");
+  QCOMPARE(editor()->toPlainText(), QString("/*head\nf()(("));
+
+  editor()->setLanguage("python");
+  QTest::keyClicks(editor(), "(");
+  QCOMPARE(editor()->toPlainText(), QString("/*head\nf()((()"));
 }
 
 void TestMainWindow::testSaveAllWritesDirtyEditorsAcrossGroups() {
@@ -755,6 +811,79 @@ void TestMainWindow::testSameSizeAndTimestampDoNotHideAReplacement() {
   QCOMPARE(read(path), QByteArray("edited"));
   QCOMPARE(editor()->toPlainText(), QString("local before"));
   QVERIFY(editor()->changesUnsaved());
+}
+
+void TestMainWindow::testCompletionPopupCreatedOnDemand() {
+  auto *area = editor();
+  QVERIFY(area->completionEngine());
+  area->setLanguage("cpp");
+  QVERIFY(!area->m_completionWidget);
+  m_window->show();
+  m_window->activateWindow();
+  area->setFocus();
+  QTRY_VERIFY(area->hasFocus());
+
+  area->m_lastCompletionRequestPosition = area->textCursor().position();
+  area->m_lastCompletionRequestRevision = area->textVersion();
+  area->onCompletionsReady({});
+  QVERIFY(!area->m_completionWidget);
+  CompletionItem item;
+  item.label = "return";
+  area->onCompletionsReady({item});
+  auto *popup = area->m_completionWidget;
+  QVERIFY(popup);
+  QCOMPARE(popup->count(), 1);
+  area->hideCompletionPopup();
+  area->onCompletionsReady({item});
+  QCOMPARE(area->m_completionWidget, popup);
+}
+
+void TestMainWindow::testRestoredTabsDeferGitDiff() {
+  QCOMPARE(QProcess::execute("git", {"init", "-q", m_dir->path()}), 0);
+  m_window->setProjectRootPath(m_dir->path());
+  auto *git = m_window->getGitIntegration();
+  QVERIFY(git && git->isValidRepository());
+  const QString first = write("first.txt", "a");
+  const QString second = write("second.txt", "b");
+  const auto queried = [git](const QString &name) {
+    for (const auto &command : git->commandHistory()) {
+      if (command.args.value(0) == "diff" && command.args.contains("-U0") &&
+          command.args.last() == name)
+        return true;
+    }
+    return false;
+  };
+  m_window->m_restoringSession = true;
+  git->clearCommandHistory();
+  m_window->openFileAndAddToNewTab(first);
+  auto *tabs = m_window->currentTabWidget();
+  const int index = tabs->currentIndex();
+  m_window->openFileAndAddToNewTab(second);
+  m_window->m_restoringSession = false;
+  QVERIFY(!queried("first.txt"));
+  QVERIFY(!queried("second.txt"));
+  tabs->setCurrentIndex(index);
+  QVERIFY(queried("first.txt"));
+}
+
+void TestMainWindow::testGitGutterReplacesAndClearsMarkers() {
+  editor()->setPlainText("first\nsecond\n");
+  editor()->showLineNumbers(true);
+  auto *gutter = editor()->lineNumberArea;
+  QVERIFY(gutter);
+  const auto strip = [gutter] {
+    return gutter->grab(QRect(0, 0, 3, gutter->height())).toImage();
+  };
+  editor()->clearGitDiffLines();
+  const auto empty = strip();
+  QVERIFY(!empty.isNull());
+  editor()->setGitDiffLines({{2, 0}, {1, 0}, {1, 1}});
+  const auto marked = strip();
+  QVERIFY(marked != empty);
+  editor()->setGitDiffLines({{1, 1}, {2, 0}});
+  QCOMPARE(strip(), marked);
+  editor()->clearGitDiffLines();
+  QCOMPARE(strip(), empty);
 }
 
 void TestMainWindow::testSqlCompletionUsesItsOwnWindow() {
@@ -1339,6 +1468,42 @@ void TestMainWindow::testLatexBuildPanelOpens() {
   QCOMPARE(chapter.readAll(), QByteArray("New One\n"));
   m_window->m_latexPreviewDock->hide();
 }
+
+#ifdef HAVE_PDF_SUPPORT
+void TestMainWindow::testLatexSyncFromChapterToPdfAndBack() {
+  if (qgetenv("LIGHTPAD_TEST_TEX") != "1")
+    QSKIP("Set LIGHTPAD_TEST_TEX=1 to run real TeX builds");
+  m_window->resize(800, 600);
+  write("book.tex", "\\documentclass{article}\n\\begin{document}\n"
+                    "First page.\\newpage\n\\input{part}\n\\end{document}\n");
+  const auto chapter = write("part.tex", "% !TeX root = book.tex\n"
+                                         "\\noindent A second page.\\par\n");
+  m_window->openFileAndAddToNewTab(chapter);
+  m_window->previewLatexDocument();
+  auto *panel = m_window->m_latexPreviewPanel;
+  QVERIFY(panel);
+  QSignalSpy finished(panel, &LatexPreviewPanel::buildFinished);
+  panel->build();
+  QVERIFY(!finished.isEmpty() || finished.wait(60000));
+  QVERIFY2(finished.first().first().toBool(),
+           qPrintable(panel->findChild<QTextBrowser *>()->toPlainText()));
+  auto *sync = panel->findChild<QAction *>("latexSync");
+  QVERIFY(sync && sync->isEnabled());
+  editor()->moveCursor(QTextCursor::End);
+  editor()->moveCursor(QTextCursor::PreviousBlock);
+  sync->trigger();
+  QTRY_VERIFY(!editor());
+  auto *view =
+      m_window->currentTabWidget()->getCurrentPage()->findChild<QPdfView *>();
+  QVERIFY(view);
+  QTRY_COMPARE(view->pageNavigator()->currentPage(), 1);
+  sync->trigger();
+  QTRY_VERIFY(editor());
+  QCOMPARE(m_window->currentTabWidget()->getCurrentPage()->getFilePath(),
+           chapter);
+  QCOMPARE(editor()->textCursor().blockNumber(), 1);
+}
+#endif
 
 void TestMainWindow::testBackPassesPlacesThatAreGone() {
   const QByteArray text = QByteArray("line\n").repeated(200);

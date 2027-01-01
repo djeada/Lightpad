@@ -40,6 +40,33 @@ private slots:
     QCOMPARE(selectedChanges(results).first().after,
              QString::fromUtf8("😀 z\n  z aXb"));
   }
+  void denseMatchesShareOneLineAndKeepOffsets() {
+    const QString line = QStringLiteral("ab").repeated(10000);
+    const auto results = search(buffer("\n\n" + line + "\nend", "a", "xyz"));
+    QCOMPARE(results.matchCount, 10000);
+    const auto &hits = results.files.first().occurrences;
+    QCOMPARE(hits.last().location.lineNumber, 3);
+    QCOMPARE(hits.last().location.columnNumber, 19999);
+    QCOMPARE(hits.first().location.lineContent, line);
+    QVERIFY(hits.first().location.lineContent.constData() ==
+            hits.last().location.lineContent.constData());
+    QCOMPARE(selectedChanges(results).first().after,
+             "\n\n" + QStringLiteral("xyzb").repeated(10000) + "\nend");
+  }
+  void newlineAndEndOfBufferCoordinates() {
+    auto request = buffer("a\n\n", "\\n|\\z", "!");
+    request.options.regex = true;
+    const auto results = search(request);
+    QCOMPARE(results.matchCount, 3);
+    const auto &hits = results.files.first().occurrences;
+    QCOMPARE(hits.at(0).location.lineContent, "a");
+    QCOMPARE(hits.at(0).location.columnNumber, 2);
+    QCOMPARE(hits.at(1).location.lineNumber, 2);
+    QCOMPARE(hits.at(2).location.lineNumber, 3);
+    QCOMPARE(hits.at(2).location.columnNumber, 1);
+    QVERIFY(hits.at(2).location.lineContent.isEmpty());
+    QCOMPARE(selectedChanges(results).first().after, "a!!!");
+  }
   void unicodeWholeWords() {
     auto request =
         buffer(QString::fromUtf8("café caféine _café café_ café\u0301 café"),
@@ -216,6 +243,21 @@ private slots:
     auto changes = selectedChanges(search(request));
     QCOMPARE(changes.size(), 1);
     QCOMPARE(changes.first().afterBytes, "keep\r\nnew\nend\r");
+  }
+  void manyReplacementsAcrossMixedEndings() {
+    QTemporaryDir dir;
+    const auto path = dir.filePath("mixed");
+    write(path, "x\r\nx\rx\nx\r\nx");
+    Request request;
+    request.scope = Scope::Project;
+    request.files.rootPath = dir.path();
+    request.options.query = "x";
+    request.options.replacement = "a\nb";
+    const auto changes = selectedChanges(search(request));
+    QCOMPARE(changes.size(), 1);
+    QCOMPARE(changes.first().after, "a\nb\na\nb\na\nb\na\nb\na\nb");
+    QCOMPARE(changes.first().afterBytes,
+             "a\r\nb\r\na\r\nb\ra\r\nb\na\r\nb\r\na\r\nb");
   }
   void deselectionAndNoOpAreRespected() {
     auto results = search(buffer("cat cat cat", "cat", "dog"));

@@ -536,6 +536,21 @@ void TestLaunchConfigurations::testDebugPlanForModulesAndUndebuggableFiles() {
   const QString tex = writeFile("paper.tex", "\\documentclass{article}\n");
   const RunTarget texTarget =
       RunTargetResolver::resolve({tex, "latex", m_workspace->path(), {}, {}});
+  const QString part = writeFile("chapter.tex", "% !TeX root = paper.tex\n");
+  const auto chapter =
+      RunTargetResolver::resolve({part, "latex", m_workspace->path(), {}, {}});
+  QVERIFY(chapter.isValid());
+  QCOMPARE(chapter.filePath, tex);
+  QCOMPARE(chapter.workingDirectory, m_workspace->path());
+  QVERIFY(chapter.arguments.contains("-synctex=1"));
+  QCOMPARE(chapter.arguments.last(), QString("./paper.tex"));
+  assignment.templateId = "xelatex";
+  QVERIFY(
+      RunTemplateManager::instance().assignTemplateToFile(part, assignment));
+  const auto assigned =
+      RunTargetResolver::resolve({part, "latex", m_workspace->path(), {}, {}});
+  QCOMPARE(assigned.program, QString("xelatex"));
+  QCOMPARE(assigned.arguments.last(), part);
   QVERIFY(texTarget.isValid());
   plan = LaunchPlanner::debugPlanForFile(texTarget);
   QVERIFY(!plan.isValid());

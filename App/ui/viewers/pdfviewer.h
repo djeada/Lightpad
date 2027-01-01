@@ -37,7 +37,7 @@ private:
   void setupToolbar();
   void updatePageLabel();
   void updateZoomLabel();
-  void reloadPdf();
+  QPdfDocument::Error loadSnapshot(const QString &path, bool reload);
   double shownZoom() const;
 
   QPdfDocument *m_document;

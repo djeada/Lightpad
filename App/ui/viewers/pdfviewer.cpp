@@ -1,8 +1,56 @@
 #include "pdfviewer.h"
 #include "../dialogs/themedmessagebox.h"
 #include "viewerreload.h"
-#include <QFileInfo>
+#include <QBuffer>
+#include <QFile>
 #include <QPdfPageNavigator>
+#include <QScrollBar>
+#include <QTemporaryFile>
+#include <memory>
+
+static QPdfDocument::Error readPdfSnapshot(QPdfDocument &document,
+                                           const QString &path,
+                                           bool requireTrailer) {
+  using Error = QPdfDocument::Error;
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly))
+    return file.exists() ? Error::Unknown : Error::FileNotFound;
+
+  // Qt renders pages lazily. Reading from the original would keep it open
+  // and let a later build truncate the bytes behind the displayed pages.
+  constexpr qint64 kMemoryLimit = 16 * 1024 * 1024;
+  const qint64 size = file.size();
+  if (size <= 0)
+    return Error::InvalidFileFormat;
+  QIODevice *snapshot;
+  if (size > kMemoryLimit)
+    snapshot = new QTemporaryFile(&document);
+  else
+    snapshot = new QBuffer(&document);
+  if (!snapshot->open(QIODevice::ReadWrite))
+    return Error::Unknown;
+  while (file.pos() < size) {
+    const auto chunk = file.read(qMin<qint64>(size - file.pos(), 1024 * 1024));
+    if (chunk.isEmpty() || snapshot->write(chunk) != chunk.size())
+      return Error::Unknown;
+  }
+  if (file.size() != size)
+    return Error::DataNotYetAvailable;
+  file.close();
+
+  // PDFium can recover some unfinished files. Wait for the final trailer
+  // when replacing an already working preview.
+  if (requireTrailer && (!snapshot->seek(qMax<qint64>(0, size - 1024)) ||
+                         !snapshot->readAll().trimmed().endsWith("%%EOF")))
+    return Error::DataNotYetAvailable;
+  if (!snapshot->seek(0))
+    return Error::Unknown;
+  document.load(snapshot);
+  if (document.status() == QPdfDocument::Status::Ready && document.pageCount())
+    return Error::None;
+  return document.error() == Error::None ? Error::InvalidFileFormat
+                                         : document.error();
+}
 
 PdfViewer::PdfViewer(QWidget *parent)
     : QWidget(parent), m_document(nullptr), m_pdfView(nullptr),
@@ -38,16 +86,6 @@ void PdfViewer::setupUi() {
 
   setLayout(layout);
 
-  connect(m_document, &QPdfDocument::statusChanged, this,
-          [this](QPdfDocument::Status status) {
-            if (status == QPdfDocument::Status::Ready) {
-              updatePageLabel();
-              if (m_pageSpinBox) {
-                m_pageSpinBox->setRange(1, m_document->pageCount());
-                m_pageSpinBox->setValue(1);
-              }
-            }
-          });
   connect(m_pdfView->pageNavigator(), &QPdfPageNavigator::currentPageChanged,
           this, [this](int page) {
             const QSignalBlocker blocker(m_pageSpinBox);
@@ -59,7 +97,6 @@ void PdfViewer::setupUi() {
 PdfViewer::~PdfViewer() {
   // The view may still scroll while its parts are deleted.
   m_pdfView->pageNavigator()->disconnect(this);
-  m_document->disconnect(this);
 }
 
 void PdfViewer::setupToolbar() {
@@ -104,11 +141,7 @@ void PdfViewer::setupToolbar() {
 }
 
 bool PdfViewer::loadPdf(const QString &filePath) {
-  if (!m_document) {
-    return false;
-  }
-
-  QPdfDocument::Error error = m_document->load(filePath);
+  const auto error = loadSnapshot(filePath, false);
   if (error != QPdfDocument::Error::None) {
     QString errorMsg;
     switch (error) {
@@ -134,24 +167,44 @@ bool PdfViewer::loadPdf(const QString &filePath) {
   }
 
   m_filePath = filePath;
-  updatePageLabel();
-  updateZoomLabel();
-  reloadViewerOnChange(this, filePath, [this]() { reloadPdf(); });
+  reloadViewerOnChange(this, filePath,
+                       [this]() { loadSnapshot(m_filePath, true); });
 
   return true;
 }
 
-void PdfViewer::reloadPdf() {
-  // Keep the pages on screen while a tool is still writing the file.
-  QPdfDocument finished;
-  if (finished.load(m_filePath) != QPdfDocument::Error::None)
-    return;
+QPdfDocument::Error PdfViewer::loadSnapshot(const QString &path, bool reload) {
+  auto next = std::make_unique<QPdfDocument>(this);
+  const auto error = readPdfSnapshot(*next, path, reload);
+  if (error != QPdfDocument::Error::None)
+    return error;
+
   auto *navigator = m_pdfView->pageNavigator();
-  const int page = navigator->currentPage();
+  const int page = reload ? navigator->currentPage() : 0;
   const QPointF location = navigator->currentLocation();
-  if (m_document->load(m_filePath) != QPdfDocument::Error::None)
-    return;
-  navigator->jump(qBound(0, page, m_document->pageCount() - 1), location);
+  const int x = m_pdfView->horizontalScrollBar()->value();
+  const int y = m_pdfView->verticalScrollBar()->value();
+
+  auto *previous = m_document;
+  m_document = next.release();
+  m_pdfView->setDocument(m_document);
+  delete previous;
+
+  // Scrolling does not always update the navigator's within-page location.
+  const int target = qBound(0, page, m_document->pageCount() - 1);
+  if (reload && page == target) {
+    m_pdfView->horizontalScrollBar()->setValue(x);
+    m_pdfView->verticalScrollBar()->setValue(y);
+  }
+  if (navigator->currentPage() != target)
+    navigator->jump(target, reload && page == target ? location : QPointF());
+
+  const QSignalBlocker blocker(m_pageSpinBox);
+  m_pageSpinBox->setRange(1, m_document->pageCount());
+  m_pageSpinBox->setValue(target + 1);
+  updatePageLabel();
+  updateZoomLabel();
+  return QPdfDocument::Error::None;
 }
 
 double PdfViewer::shownZoom() const {

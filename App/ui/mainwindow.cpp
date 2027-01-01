@@ -180,10 +180,6 @@ MainWindow::MainWindow(QWidget *parent)
   setupBackendMenu();
   setupEditorIntelligence();
   setupCommandPalette();
-  setupGoToLineDialog();
-  setupGoToSymbolDialog();
-  setupFileQuickOpen();
-  setupRecentFilesDialog();
   setupBreadcrumb();
 
   for (QAction *menuAction : menuBar()->actions()) {
@@ -724,6 +720,9 @@ void MainWindow::loadSettings() {
     const QString resolvedRoot = resolveProjectRootForPath(lastProject);
     setProjectRootPath(resolvedRoot.isEmpty() ? lastProject : resolvedRoot);
     QDir::setCurrent(m_projectRootPath);
+  } else {
+    // Restoring a project already initialized Git for its root.
+    updateGitIntegrationForPath(QDir::currentPath());
   }
 
   loadTreeStateFromSettings(m_projectRootPath);
@@ -769,6 +768,13 @@ void MainWindow::loadSettings() {
   applyTreeExpandedStateToViews();
   restoreSessionUiState();
   m_restoringSession = false;
+  // Only the final active tab needs a diff and blame. Other tabs refresh
+  // through setupTextArea when first selected.
+  if (auto *tabs = currentTabWidget(); tabs && getCurrentTextArea()) {
+    const QString path = tabs->getFilePath(tabs->currentIndex());
+    if (!path.isEmpty())
+      refreshEditorGitDetails(path);
+  }
   m_globalSettingsLoaded = true;
 }
 
@@ -799,9 +805,9 @@ void MainWindow::saveSettings() {
   globalSettings.setValue(
       "markdownPreviewFilePath",
       m_markdownPreviewPanel ? m_markdownPreviewPanel->filePath() : QString());
-  globalSettings.setValue("latexPreviewFilePath",
-                          m_latexPreviewPanel ? m_latexPreviewPanel->filePath()
-                                              : QString());
+  globalSettings.setValue(
+      "latexPreviewFilePath",
+      m_latexPreviewPanel ? m_latexPreviewPanel->sourcePath() : QString());
   globalSettings.setValue("showFindReplacePanel",
                           findReplacePanel && findReplacePanel->isVisible());
   globalSettings.setValue("findReplaceOnlyFind",
@@ -1219,11 +1225,16 @@ void MainWindow::applyHighlightForFile(const QString &filePath) {
   textArea->setLanguage(languageId);
   textArea->updateSyntaxHighlightTags("", languageId);
 
-  updateGitGutterForCurrentFile(filePath);
+  if (!m_restoringSession) {
+    refreshEditorGitDetails(filePath);
+    m_gitStatusBarTimer.start();
+  }
+}
 
+void MainWindow::refreshEditorGitDetails(const QString &filePath) {
+  updateGitGutterForCurrentFile(filePath);
   showGitBlameForCurrentFile(isGitBlameEnabledForFile(filePath));
   updateInlineBlameForCurrentFile();
-  updateGitStatusBar();
 }
 
 QString MainWindow::effectiveLanguageIdForFile(const QString &filePath) {
@@ -1399,6 +1410,7 @@ void MainWindow::updateGitGutterForCurrentFile(const QString &path) {
 }
 
 void MainWindow::updateGitStatusBar() {
+  m_gitStatusBarTimer.stop();
   if (!m_gitIntegration) {
     return;
   }
@@ -2650,7 +2662,7 @@ bool MainWindow::save(const QString &filePath, bool isAutoSave) {
   return target.editor && saveTab(target.tabs, target.index, isAutoSave);
 }
 
-bool MainWindow::saveModifiedFiles(SaveScope scope) {
+bool MainWindow::saveModifiedFiles(SaveScope scope, const QString &folder) {
   // Decide which documents can be saved before writing any of them. Two
   // different drafts of a file need an explicit choice of pane.
   QHash<QString, TextArea *> drafts;
@@ -2663,6 +2675,11 @@ bool MainWindow::saveModifiedFiles(SaveScope scope) {
           (scope == SaveScope::NamedFiles && page->getFilePath().isEmpty()))
         continue;
       const QString path = QDir::cleanPath(page->getFilePath());
+      if (scope == SaveScope::LatexProject &&
+          ((!path.startsWith(folder + '/') &&
+            path != m_latexPreviewPanel->sourcePath()) ||
+           !LatexTools::isLatexFile(QFileInfo(path).suffix())))
+        continue;
       if (!path.isEmpty()) {
         if (auto *other = drafts.value(path)) {
           if (documentText(other->document()) == documentText(area->document()))
