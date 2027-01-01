@@ -7,6 +7,7 @@ SHELL := /bin/bash
 
 # Configuration
 BUILD_DIR := build
+COMPACT_BUILD_DIR ?= $(BUILD_DIR)-compact
 BINARY_NAME := Lightpad
 DEFAULT_BUILD_TYPE ?= Release
 INSTALL_SCRIPT := scripts/install-deps.sh
@@ -45,6 +46,7 @@ help:
 	@echo "  $(GREEN)build$(RESET)         - Build the project"
 	@echo "  $(GREEN)debug$(RESET)         - Build with debug symbols"
 	@echo "  $(GREEN)release$(RESET)       - Build optimized release version"
+	@echo "  $(GREEN)compact$(RESET)       - Build the size-optimized app without PDF or WebEngine"
 	@echo "  $(GREEN)run$(RESET)           - Run the application"
 	@echo "  $(GREEN)test$(RESET)          - Run tests via CTest"
 	@echo "  $(GREEN)clean$(RESET)         - Clean build directory"
@@ -142,6 +144,14 @@ all: build
 debug: DEFAULT_BUILD_TYPE := Debug
 release: DEFAULT_BUILD_TYPE := Release
 debug release: build
+
+# A separate cache keeps the normal build's features and test targets intact.
+.PHONY: compact
+compact: require-cmake
+	@"$(CMAKE)" -S . -B "$(COMPACT_BUILD_DIR)" -DCMAKE_BUILD_TYPE=MinSizeRel \
+		-DBUILD_TESTS=OFF -DENABLE_PDF_SUPPORT=OFF -DENABLE_WEBENGINE=OFF
+	@"$(CMAKE)" --build "$(COMPACT_BUILD_DIR)" --config MinSizeRel \
+		--target Lightpad --parallel $(BUILD_PARALLELISM)
 
 # Run the application
 .PHONY: run

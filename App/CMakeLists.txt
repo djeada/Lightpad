@@ -722,6 +722,8 @@ add_library(lightpad_objects OBJECT
     ${project_resources})
 set_target_properties(lightpad_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(lightpad_objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_precompile_headers(lightpad_objects PRIVATE
+    <QObject> <QStringList> <QHash> <QJsonObject> <QRegularExpression> <QWidget>)
 
 target_link_libraries(lightpad_objects
     PUBLIC
@@ -750,6 +752,38 @@ add_executable(Lightpad main.cpp)
 target_link_libraries(Lightpad PRIVATE lightpad_objects)
 target_compile_definitions(Lightpad PRIVATE
     LIGHTPAD_VERSION="${LIGHTPAD_VERSION}")
+
+# Discard unused sections in optimized executables. Tests still link the
+# complete object library and keep their public symbols.
+set(optimized "$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>")
+if(MSVC)
+    foreach(target lightpad_objects Lightpad)
+        target_compile_options(${target} PRIVATE "$<${optimized}:/Gy;/Gw>")
+    endforeach()
+    target_link_options(Lightpad PRIVATE "$<${optimized}:/OPT:REF;/OPT:ICF>")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    if(APPLE)
+        target_link_options(Lightpad PRIVATE "$<${optimized}:LINKER:-dead_strip>")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        foreach(target lightpad_objects Lightpad)
+            target_compile_options(${target} PRIVATE
+                "$<${optimized}:-ffunction-sections;-fdata-sections>")
+        endforeach()
+        target_link_options(Lightpad PRIVATE "$<${optimized}:LINKER:--gc-sections>"
+            "$<$<CONFIG:MinSizeRel>:-s>")
+    endif()
+endif()
+
+# Keep link-time optimization out of the edit/build loop and test binaries.
+if(NOT BUILD_TESTS AND
+   (CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel"))
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT can_optimize_link LANGUAGES CXX)
+    if(can_optimize_link)
+        set_target_properties(lightpad_objects Lightpad PROPERTIES
+            INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL TRUE)
+    endif()
+endif()
 
 if(APPLE)
     set_target_properties(Lightpad PROPERTIES MACOSX_BUNDLE TRUE)
