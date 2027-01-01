@@ -169,6 +169,8 @@ QString SearchReplace::fileKey(const QString &path) {
 }
 
 QString SearchReplace::normalizedText(const QString &text) {
+  if (!text.contains('\r'))
+    return text;
   QString result = text;
   result.replace("\r\n", "\n");
   result.replace('\r', '\n');

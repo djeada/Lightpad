@@ -229,6 +229,11 @@ ProjectSearch::search(const Options &options,
     }
   }
 
+  // A single-line literal cannot cross a line break. Run the same Unicode
+  // matcher once per file, keeping regex anchors and CR queries line-local.
+  const bool scanFile = !options.regularExpression &&
+                        !options.query.contains('\n') &&
+                        !options.query.contains('\r');
   const QVector<Glob> includes = parseGlobs(options.includes);
   const QVector<Glob> excludes = parseGlobs(options.excludes);
   const QDir rootDir(root);
@@ -319,35 +324,44 @@ ProjectSearch::search(const Options &options,
       }
       int lineNumber = 0;
       qsizetype lineStart = 0;
-      while (lineStart <= content.size()) {
-        if (cancelled()) {
-          break;
-        }
-        const qsizetype newline = content.indexOf('\n', lineStart);
-        QString line =
-            content.mid(lineStart, newline < 0 ? -1 : newline - lineStart);
-        if (line.endsWith('\r')) {
+      qsizetype lineEnd = -1;
+      QStringView line;
+      const auto nextLine = [&] {
+        lineStart = lineEnd + 1;
+        lineEnd = content.indexOf('\n', lineStart);
+        if (lineEnd < 0)
+          lineEnd = content.size();
+        line = QStringView(content).mid(lineStart, lineEnd - lineStart);
+        if (line.endsWith(u'\r'))
           line.chop(1);
-        }
         ++lineNumber;
-        auto matches = pattern.globalMatch(line);
+      };
+      do {
+        if (cancelled())
+          return results;
+        if (!scanFile)
+          nextLine();
+        const auto base = lineStart;
+        auto matches = pattern.globalMatch(scanFile ? content : line.toString());
         while (matches.hasNext()) {
-          if (cancelled()) {
-            break;
-          }
+          if (cancelled())
+            return results;
           const auto found = matches.next();
           if (results.matches.size() >= limit) {
             results.truncated = true;
             return results;
           }
+          const auto offset = base + found.capturedStart();
+          while (offset > lineEnd)
+            nextLine();
           Match match;
           match.filePath = entry.absoluteFilePath();
           match.relativePath = relative;
           match.line = lineNumber;
-          match.column = found.capturedStart() + 1;
+          match.column = offset - lineStart + 1;
           match.length = found.capturedLength();
           const int previewOffset = qMax(0, match.column - 1 - 70);
-          match.preview = line.mid(previewOffset, 240);
+          match.preview = line.mid(previewOffset, 240).toString();
           match.previewStart = match.column - 1 - previewOffset;
           match.previewLength = qMin(match.length, int(match.preview.size()) -
                                                        match.previewStart);
@@ -360,11 +374,7 @@ ProjectSearch::search(const Options &options,
           }
           results.matches.append(match);
         }
-        if (newline < 0) {
-          break;
-        }
-        lineStart = newline + 1;
-      }
+      } while (!scanFile && lineEnd < content.size());
     }
   }
   std::sort(results.matches.begin(), results.matches.end(), betterMatch);
