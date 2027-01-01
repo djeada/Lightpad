@@ -303,9 +303,11 @@ void TestMainWindow::testPairingAfterEarlierEdits() {
   editor()->moveCursor(QTextCursor::End);
   QTest::keyClicks(editor(), "(");
   QCOMPARE(editor()->toPlainText(), QString("head\nf()"));
+  QCOMPARE(editor()->m_pairScanStart, 5);
 
   QTextCursor start(editor()->document());
   start.insertText("/*");
+  QCOMPARE(editor()->m_pairScanStart, 0);
   editor()->moveCursor(QTextCursor::End);
   QTest::keyClicks(editor(), "((");
   QCOMPARE(editor()->toPlainText(), QString("/*head\nf()(("));
