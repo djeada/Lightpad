@@ -7,6 +7,9 @@
 
 namespace LatexBuild {
 
+// Retain the end of long transcripts where TeX writes its final diagnostics.
+inline constexpr qsizetype LogLimit = 4 * 1024 * 1024;
+
 struct Command {
   QString program;
   QStringList arguments;

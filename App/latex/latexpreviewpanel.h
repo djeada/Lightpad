@@ -28,7 +28,7 @@ public:
   static bool isLatexFile(const QString &extension);
 
   void setAutoBuild(bool enabled);
-  bool autoBuild() const { return m_autoBuild; }
+  bool autoBuild() const { return m_autoBuildCheck->isChecked(); }
 
 public slots:
   void build();
@@ -54,11 +54,13 @@ private:
   void setupUi();
   void setupToolbar(QVBoxLayout *layout);
   void refreshOutput();
+  void setBuilding(bool building);
   void finish(const QString &error);
   void onProcessFinished(const QString &error);
   bool reportDiagnostics(const QString &log);
   QString outputStem() const;
-  void appendLog(const QString &text, const QString &color = QString());
+  QString pdfPath() const;
+  void appendLog(const QString &text, const QString &color);
 
   QTextBrowser *m_logBrowser;
   QToolBar *m_toolbar;
@@ -78,11 +80,9 @@ private:
   QString m_basePath;
   QStringList m_reportedFiles;
   QAction *m_openPdfAction = nullptr;
-  QString pdfPath() const;
   QDateTime m_previousPdfTime;
   QString m_rootError;
   QString m_pendingSource;
-  bool m_autoBuild = false;
   bool m_building = false;
   bool m_saving = false;
   bool m_saveFailed = false;

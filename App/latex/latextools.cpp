@@ -27,11 +27,10 @@ static const QRegularExpression s_beginEnvRe(R"(\\begin\{([^}]*)\})");
 static const QRegularExpression s_endEnvRe(R"(\\end\{([^}]*)\})");
 static const QRegularExpression s_commentRe(R"((?:^|[^\\])%.*)");
 
-static const QRegularExpression s_logErrorRe(R"(^!\s+(.*))");
+static const QRegularExpression
+    s_logErrorRe(R"(^!\s+(?:LaTeX Error:\s+)?(.*))");
 static const QRegularExpression s_logFileLineErrorRe(
     R"(^((?:[A-Za-z]:)?[^:\s][^:]*\.[A-Za-z]+):(\d+):\s+(.*)$)");
-static const QRegularExpression
-    s_logLatexErrorRe(R"(^!\s+LaTeX Error:\s+(.*))");
 static const QRegularExpression s_logWarningRe(R"(^LaTeX Warning:\s+(.*))");
 static const QRegularExpression
     s_logPackageWarningRe(R"(^Package\s+(\S+)\s+Warning:\s+(.*))");
@@ -439,7 +438,9 @@ QList<LatexLogEntry> LatexTools::parseLatexLog(const QString &logContent) {
   QList<LatexLogEntry> entries;
   const QStringList lines = logContent.split('\n');
   // LaTeX prints "(file" when it opens one, and ")" when it is done with it.
-  static const QRegularExpression parenthesis(R"(\(([^\s()]+\.\w+)?|\))");
+  static const QRegularExpression parenthesis(
+      R"re(\((?:"([^"]+\.\w+)"|([^\s()"]+\.\w+))?|\))re");
+  static const QRegularExpression boxLines(R"(at lines?\s+(\d+))");
   static const QRegularExpression sourceQuote(R"(^(?:l\.\d+ |.+:\d+: ))");
   QStringList openFiles;
   QString currentFile;
@@ -458,7 +459,8 @@ QList<LatexLogEntry> LatexTools::parseLatexLog(const QString &logContent) {
       while (files.hasNext()) {
         const auto match = files.next();
         if (match.captured() != ")")
-          openFiles << match.captured(1);
+          openFiles << (match.capturedStart(1) >= 0 ? match.captured(1)
+                                                    : match.captured(2));
         else if (!openFiles.isEmpty())
           openFiles.removeLast();
       }
@@ -476,17 +478,6 @@ QList<LatexLogEntry> LatexTools::parseLatexLog(const QString &logContent) {
     QRegularExpressionMatch inputLineMatch = s_logInputLineRe.match(line);
     if (inputLineMatch.hasMatch())
       lineNum = inputLineMatch.captured(1).toInt();
-
-    QRegularExpressionMatch latexErrMatch = s_logLatexErrorRe.match(line);
-    if (latexErrMatch.hasMatch()) {
-      LatexLogEntry entry;
-      entry.lineNumber = lineNum;
-      entry.severity = 1;
-      entry.message = latexErrMatch.captured(1).trimmed();
-      entry.file = currentFile;
-      entries.append(entry);
-      continue;
-    }
 
     QRegularExpressionMatch fileLineMatch = s_logFileLineErrorRe.match(line);
     if (fileLineMatch.hasMatch()) {
@@ -509,11 +500,15 @@ QList<LatexLogEntry> LatexTools::parseLatexLog(const QString &logContent) {
       entry.message = errMatch.captured(1).trimmed();
       entry.file = currentFile;
 
-      if (lineNum == 0 && i + 1 < lines.size()) {
-        QRegularExpressionMatch nextLineMatch =
-            s_logLineNumberRe.match(lines[i + 1]);
-        if (nextLineMatch.hasMatch())
-          entry.lineNumber = nextLineMatch.captured(1).toInt();
+      // TeX can print a blank line and macro expansion context before l.N.
+      for (int j = i + 1;
+           entry.lineNumber == 0 && j < lines.size() && j <= i + 8; ++j) {
+        if (lines[j].startsWith('!') ||
+            s_logFileLineErrorRe.match(lines[j]).hasMatch())
+          break;
+        if (lines[j].startsWith("l."))
+          entry.lineNumber =
+              s_logLineNumberRe.match(lines[j]).captured(1).toInt();
       }
 
       entries.append(entry);
@@ -547,7 +542,7 @@ QList<LatexLogEntry> LatexTools::parseLatexLog(const QString &logContent) {
     QRegularExpressionMatch boxMatch = s_logOverfullRe.match(line);
     if (boxMatch.hasMatch()) {
       LatexLogEntry entry;
-      entry.lineNumber = lineNum;
+      entry.lineNumber = boxLines.match(line).captured(1).toInt();
       entry.severity = 3;
       entry.message = line.trimmed();
       entry.file = currentFile;

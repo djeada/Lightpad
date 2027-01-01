@@ -1,17 +1,16 @@
 #include "latexpreviewpanel.h"
 #include "../theme/colorcontrast.h"
+#include "../ui/dialogs/themedmessagebox.h"
 #include "latextools.h"
 #include <QAction>
 #include <QCheckBox>
 #include <QDir>
 #include <QFileInfo>
 #include <QMap>
-#include <QScrollBar>
-#include <utility>
-
-#include "../ui/dialogs/themedmessagebox.h"
 #include <QMenu>
+#include <QScrollBar>
 #include <QToolButton>
+#include <utility>
 
 LatexPreviewPanel::LatexPreviewPanel(QWidget *parent) : QWidget(parent) {
   setupUi();
@@ -134,8 +133,12 @@ void LatexPreviewPanel::setupToolbar(QVBoxLayout *layout) {
 
   m_autoBuildCheck = new QCheckBox(tr("Auto-build"), this);
   m_autoBuildCheck->setToolTip(tr("Automatically build on save"));
-  connect(m_autoBuildCheck, &QCheckBox::toggled, this,
-          &LatexPreviewPanel::setAutoBuild);
+  connect(m_autoBuildCheck, &QCheckBox::toggled, this, [this](bool enabled) {
+    if (!enabled) {
+      m_buildTimer.stop();
+      m_rebuild = false;
+    }
+  });
   settings->addWidget(m_autoBuildCheck);
 
   m_statusLabel = new QLabel(tr("Ready"), this);
@@ -187,12 +190,17 @@ bool LatexPreviewPanel::isLatexFile(const QString &extension) {
 }
 
 void LatexPreviewPanel::setAutoBuild(bool enabled) {
-  m_autoBuild = enabled;
   m_autoBuildCheck->setChecked(enabled);
-  if (!enabled) {
-    m_buildTimer.stop();
-    m_rebuild = false;
-  }
+}
+
+void LatexPreviewPanel::setBuilding(bool building) {
+  m_building = building;
+  m_buildAction->setText(building ? tr("Stop") : tr("Build"));
+  for (auto *action :
+       {m_cleanAction, m_buildDirectory, m_glossaries, m_shellEscape})
+    action->setEnabled(!building);
+  m_engineCombo->setEnabled(!building);
+  refreshOutput();
 }
 
 void LatexPreviewPanel::build() {
@@ -204,17 +212,12 @@ void LatexPreviewPanel::build() {
   }
 
   m_buildTimer.stop();
-  m_building = true;
-  m_saveFailed = false;
   m_logBrowser->clear();
-  m_buildAction->setText(tr("Stop"));
-  for (auto *action : {m_cleanAction, m_buildDirectory, m_glossaries,
-                       m_shellEscape, m_openPdfAction})
-    action->setEnabled(false);
-  m_engineCombo->setEnabled(false);
+  m_saveFailed = false;
+  m_saving = true;
+  setBuilding(true);
   emit buildStarted();
 
-  m_saving = true;
   const QString previousFolder = m_basePath;
   emit aboutToBuild(previousFolder);
   // A chapter may now name a different main document.
@@ -222,6 +225,8 @@ void LatexPreviewPanel::build() {
   if (!m_saveFailed && m_rootError.isEmpty() && previousFolder != m_basePath)
     emit aboutToBuild(m_basePath);
   m_saving = false;
+  if (!m_pendingSource.isEmpty())
+    return finish(tr("Build stopped."));
   if (m_saveFailed)
     return finish(tr("Could not save all LaTeX sources. Build cancelled."));
   if (!m_rootError.isEmpty())
@@ -290,8 +295,10 @@ void LatexPreviewPanel::onProcessFinished(const QString &error) {
   // Its final .log also covers incremental builds with no console diagnostics.
   if (error.isEmpty()) {
     QFile finalLog(outputStem() + ".log");
-    if (QFileInfo(finalLog).isFile() && finalLog.open(QIODevice::ReadOnly))
-      log = QString::fromUtf8(finalLog.readAll());
+    if (QFileInfo(finalLog).isFile() && finalLog.open(QIODevice::ReadOnly)) {
+      finalLog.seek(qMax<qint64>(0, finalLog.size() - LatexBuild::LogLimit));
+      log = QString::fromUtf8(finalLog.read(LatexBuild::LogLimit));
+    }
   }
   const bool errors = reportDiagnostics(log);
   if (!error.isEmpty())
@@ -307,20 +314,14 @@ void LatexPreviewPanel::onProcessFinished(const QString &error) {
 }
 
 void LatexPreviewPanel::finish(const QString &error) {
-  m_building = false;
-  m_buildAction->setText(tr("Build"));
-  for (auto *action :
-       {m_cleanAction, m_buildDirectory, m_glossaries, m_shellEscape})
-    action->setEnabled(true);
-  m_engineCombo->setEnabled(true);
-  refreshOutput();
+  setBuilding(false);
   m_statusLabel->setText(error.isEmpty() ? tr("Build Succeeded")
                                          : tr("Build Failed"));
   appendLog(error.isEmpty() ? tr("Built %1").arg(pdfPath()) : error,
             error.isEmpty() ? "green" : "red");
   if (!m_pendingSource.isEmpty())
     setFilePath(std::exchange(m_pendingSource, {}));
-  else if (m_rebuild && m_autoBuild)
+  else if (m_rebuild && autoBuild())
     m_buildTimer.start();
   m_rebuild = false;
   emit buildFinished(error.isEmpty());
@@ -384,22 +385,24 @@ bool LatexPreviewPanel::reportDiagnostics(const QString &log) {
 }
 
 void LatexPreviewPanel::appendLog(const QString &text, const QString &color) {
-  if (color.isEmpty()) {
-    m_logBrowser->append(text);
-  } else {
-    const QColor readable = ColorContrast::ensure(
-        QColor(color), m_logBrowser->palette().color(QPalette::Base),
-        ColorContrast::SecondaryTextRatio);
-    m_logBrowser->append(QString("<span style=\"color: %1;\">%2</span>")
-                             .arg(readable.name(), text.toHtmlEscaped()));
-  }
+  const QColor readable = ColorContrast::ensure(
+      QColor(color), m_logBrowser->palette().color(QPalette::Base),
+      ColorContrast::SecondaryTextRatio);
+  QTextCharFormat format;
+  format.setForeground(readable);
+  QTextCursor cursor(m_logBrowser->document());
+  cursor.movePosition(QTextCursor::End);
+  if (!cursor.atBlockStart())
+    cursor.insertBlock();
+  cursor.insertText(text, format);
+  cursor.insertBlock();
 
   QScrollBar *sb = m_logBrowser->verticalScrollBar();
   sb->setValue(sb->maximum());
 }
 
 void LatexPreviewPanel::onSourceSaved(const QString &path) {
-  if (!m_autoBuild || m_saving || m_filePath.isEmpty())
+  if (!autoBuild() || m_saving || m_filePath.isEmpty())
     return;
   const QFileInfo file(path);
   if (!isLatexFile(file.suffix()) ||

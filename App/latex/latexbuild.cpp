@@ -159,6 +159,10 @@ Runner::~Runner() {
 }
 
 void Runner::start(const QString &folder, const QList<Command> &commands) {
+  if (commands.isEmpty()) {
+    emit finished(tr("No LaTeX command selected."));
+    return;
+  }
   m_stopped = false;
   m_commands = commands;
   m_process.setWorkingDirectory(folder);
@@ -193,6 +197,8 @@ void Runner::readOutput() {
   const QString text = m_decoder(m_process.readAll());
   if (!text.isEmpty()) {
     m_lastOutput += text;
+    if (m_lastOutput.size() > LogLimit)
+      m_lastOutput.remove(0, m_lastOutput.size() - LogLimit);
     emit output(text);
   }
 }

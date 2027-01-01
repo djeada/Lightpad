@@ -283,6 +283,7 @@ void TestLatexTools::testParseLatexLogErrors() {
     }
   }
   QVERIFY2(foundError, "Should parse LaTeX error from log");
+  QCOMPARE(entries.first().lineNumber, 3);
 }
 
 void TestLatexTools::testParseLatexLogFileLineErrors() {
@@ -321,6 +322,7 @@ void TestLatexTools::testParseLatexLogOverfull() {
   QVERIFY(!entries.isEmpty());
   QCOMPARE(entries[0].severity, 3);
   QVERIFY(entries[0].message.contains("Overfull"));
+  QCOMPARE(entries[0].lineNumber, 10);
 }
 
 void TestLatexTools::testParseLatexLogPackageWarnings() {
@@ -669,6 +671,10 @@ void TestLatexTools::testMainFileForAnIncludedFile() {
 }
 
 void TestLatexTools::testLogNamesTheFile() {
+  const auto quoted = LatexTools::parseLatexLog(
+      "(\"./two words.tex\"\nLaTeX Warning: Text on input line 8.\n)\n");
+  QCOMPARE(quoted.size(), 1);
+  QCOMPARE(quoted.first().file, QString("./two words.tex"));
   // From pdfTeX, with a parenthesis left open in the text.
   const QString log =
       "(./main.tex\n"
