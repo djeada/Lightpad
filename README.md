@@ -132,6 +132,29 @@ cmake --build build
 
 Run the tests with `ctest --test-dir build --output-on-failure`.
 
+### Small build
+
+Run `make compact` to build just the application in `build-compact`. It keeps
+Markdown preview in Qt's text browser and omits the PDF viewer, Qt WebEngine
+and test binaries. Your normal build directory is unchanged.
+
+With CMake directly, run
+
+```bash
+cmake -S . -B build-compact -DCMAKE_BUILD_TYPE=MinSizeRel \
+  -DBUILD_TESTS=OFF -DENABLE_PDF_SUPPORT=OFF -DENABLE_WEBENGINE=OFF
+cmake --build build-compact --config MinSizeRel --target Lightpad --parallel
+```
+
+The compact profile uses `-Oz` and link-time optimization where supported.
+On Linux with GCC or Clang, the executable is stripped. To check its size and run the
+editor and assistant smoke test with system Qt libraries, use
+
+```bash
+wc -c build-compact/App/Lightpad
+QT_QPA_PLATFORM=offscreen python3 scripts/package_smoke_test.py build-compact/App/Lightpad
+```
+
 <details>
 <summary><b>Requirements</b></summary>
 
@@ -143,6 +166,7 @@ Run the tests with `ctest --test-dir build --output-on-failure`.
 - Optional: Qt6Pdf + Qt6PdfWidgets for the PDF viewer
   - Disable with `-DENABLE_PDF_SUPPORT=OFF`
 - Qt6WebEngineWidgets enables the browser-based Markdown preview when available.
+  - Use the built-in text browser instead with `-DENABLE_WEBENGINE=OFF`.
 
 </details>
 

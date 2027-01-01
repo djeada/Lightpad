@@ -42,6 +42,7 @@ private slots:
   void testCrlfIsDetectedAndRestoredOnEncode();
   void testCarriageReturnLineEndingsRoundTrip();
   void testLfFileStaysLf();
+  void testMixedLineEndings();
   void testAtomicWriteReplacesContentAndKeepsPermissions();
   void testAtomicWriteFailsForMissingDirectory();
 
@@ -292,6 +293,17 @@ void TestFileOpenGuard::testLfFileStaysLf() {
   const QString text = decodeText(QByteArray("a\nb\n"), &format);
   QCOMPARE(format.lineEnding, QStringLiteral("\n"));
   QCOMPARE(encodeText(text, &format), QByteArray("a\nb\n"));
+}
+
+void TestFileOpenGuard::testMixedLineEndings() {
+  TextFormat format;
+  QCOMPARE(decodeText("a\r\nb\rc\n", &format), QString("a\nb\nc\n"));
+  QCOMPARE(format.lineEnding, QString("\n"));
+  QCOMPARE(decodeText("a\r\rb\r\nc\n", &format), QString("a\n\nb\nc\n"));
+  QCOMPARE(format.lineEnding, QString("\r"));
+  QCOMPARE(decodeText("a\r\nb\r\nc\r"), QString("a\nb\nc\n"));
+  QCOMPARE(decodeText("one", &format), QString("one"));
+  QCOMPARE(format.lineEnding, defaultLineEnding());
 }
 
 void TestFileOpenGuard::testAtomicWriteReplacesContentAndKeepsPermissions() {

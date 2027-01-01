@@ -3,6 +3,7 @@
 
 #include <QColor>
 #include <QFont>
+#include <QHash>
 #include <QList>
 #include <QMap>
 #include <QPair>
@@ -78,7 +79,7 @@ private:
   QFont m_font;
   QColor m_backgroundColor;
   QColor m_textColor;
-  QList<QPair<int, int>> m_gitDiffLines;
+  QHash<int, int> m_gitDiffLines;
   QMap<int, QString> m_gitBlameLines;
   QMap<int, qint64> m_heatmapTimestamps;
   qint64 m_heatmapMinTimestamp = 0;

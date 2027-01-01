@@ -2,7 +2,8 @@ cmake_minimum_required(VERSION 3.16 FATAL_ERROR)
 
 project(Lightpad VERSION 0.1 LANGUAGES CXX)
 
-if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR AND
+   NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
@@ -20,8 +21,12 @@ option(BUILD_TESTS "Build the test suite" ON)
 
 option(ENABLE_PDF_SUPPORT "Enable PDF viewer support (requires Qt6Pdf)" ON)
 
+option(ENABLE_WEBENGINE "Use Qt WebEngine for Markdown preview when available" ON)
+
 find_package(Qt6 REQUIRED COMPONENTS Core Widgets Gui Network)
-find_package(Qt6 QUIET COMPONENTS WebEngineWidgets)
+if(ENABLE_WEBENGINE)
+    find_package(Qt6 QUIET COMPONENTS WebEngineWidgets)
+endif()
 if(ENABLE_PDF_SUPPORT)
     find_package(Qt6 QUIET COMPONENTS Pdf PdfWidgets)
 endif()
@@ -38,12 +43,16 @@ else()
     endif()
 endif()
 
-if(Qt6WebEngineWidgets_FOUND)
+if(ENABLE_WEBENGINE AND Qt6WebEngineWidgets_FOUND)
     set(HAVE_WEBENGINE TRUE)
     message(STATUS "WebEngine support: enabled")
 else()
     set(HAVE_WEBENGINE FALSE)
-    message(STATUS "WebEngine support: disabled (Qt6WebEngineWidgets not found)")
+    if(ENABLE_WEBENGINE)
+        message(STATUS "WebEngine support: disabled (Qt6WebEngineWidgets not found)")
+    else()
+        message(STATUS "WebEngine support: disabled (by option)")
+    endif()
 endif()
 
 find_package(ZLIB REQUIRED)

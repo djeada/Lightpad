@@ -1,3 +1,4 @@
+#include "core/lightpadpage.h"
 #include "filetree/gitfilesystemmodel.h"
 #include "git/gitintegration.h"
 #include <QDir>
@@ -15,6 +16,7 @@ class TestGitFileSystemModel : public QObject {
 private slots:
   void initTestCase();
   void cleanupTestCase();
+  void testSharedPageReusesGitStatus();
   void testStatusBadgeModified();
   void testStatusBadgeUntracked();
   void testStatusBadgeAdded();
@@ -76,6 +78,15 @@ void TestGitFileSystemModel::initTestCase() {
 }
 
 void TestGitFileSystemModel::cleanupTestCase() {}
+
+void TestGitFileSystemModel::testSharedPageReusesGitStatus() {
+  LightpadPage page;
+  page.setSharedFileSystemModel(m_model);
+  m_git->clearCommandHistory();
+  page.setGitIntegration(m_git);
+  page.updateModel();
+  QVERIFY(m_git->commandHistory().isEmpty());
+}
 
 void TestGitFileSystemModel::testStatusBadgeModified() {
   createTestFile("initial.txt", "modified content");

@@ -8,7 +8,6 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QStringDecoder>
-#include <algorithm>
 #include <limits>
 
 namespace {
@@ -52,33 +51,55 @@ bool decodeFile(const QByteArray &bytes, QString *content) {
   return controls <= count / 20;
 }
 
+// Both matches and edits are in ascending UTF-16 offsets. Copy each unchanged
+// span once, even when thousands of replacements change length.
+QString applyEdits(const QString &text, const QVector<SearchReplace::Edit> &edits,
+                   const QString &newline = {}) {
+  QString result;
+  result.reserve(text.size());
+  qsizetype previous = 0;
+  qsizetype extra = 0;
+  qsizetype crlf =
+      newline.isEmpty() ? -1 : text.indexOf(QStringLiteral("\r\n"));
+  // The search buffer has one LF for each CRLF on disk.
+  const auto originalOffset = [&](qsizetype offset) {
+    while (crlf >= 0 && crlf < offset + extra) {
+      ++extra;
+      crlf = text.indexOf(QStringLiteral("\r\n"), crlf + 2);
+    }
+    return offset + extra;
+  };
+  for (const auto &edit : edits) {
+    const auto start = originalOffset(edit.start);
+    result.append(QStringView(text).mid(previous, start - previous));
+    if (newline.isEmpty() || newline == "\n") {
+      result.append(edit.replacement);
+    } else {
+      QString replacement = edit.replacement;
+      result.append(replacement.replace('\n', newline));
+    }
+    previous = originalOffset(edit.start + edit.length);
+  }
+  result.append(QStringView(text).mid(previous));
+  return result;
+}
+
 QByteArray encodedChange(const SearchReplace::Change &change) {
-  QString original;
-  if (!decodeFile(change.source.bytes, &original))
-    return {};
-  QVector<int> offsets;
-  offsets.reserve(change.source.content.size() + 1);
-  for (int i = 0; i < original.size(); ++i) {
-    offsets.append(i);
-    if (original.at(i) == '\r' && i + 1 < original.size() &&
-        original.at(i + 1) == '\n')
-      ++i;
+  QByteArray result;
+  if (!change.source.bytes.contains('\r')) {
+    result = change.after.toUtf8();
+  } else {
+    QString original;
+    if (!decodeFile(change.source.bytes, &original))
+      return {};
+    const auto crlf = original.count(QStringLiteral("\r\n"));
+    const auto lf = original.count('\n') - crlf;
+    const auto cr = original.count('\r') - crlf;
+    const QString newline = crlf > 0 && crlf >= lf && crlf >= cr ? "\r\n"
+                            : cr > lf                            ? "\r"
+                                                                 : "\n";
+    result = applyEdits(original, change.edits, newline).toUtf8();
   }
-  offsets.append(original.size());
-  const int crlf = original.count("\r\n");
-  const int lf = original.count('\n') - crlf;
-  const int cr = original.count('\r') - crlf;
-  const QString newline = crlf > 0 && crlf >= lf && crlf >= cr ? "\r\n"
-                          : cr > lf                            ? "\r"
-                                                               : "\n";
-  for (auto it = change.edits.crbegin(); it != change.edits.crend(); ++it) {
-    QString replacement = it->replacement;
-    replacement.replace("\n", newline);
-    original.replace(offsets.at(it->start),
-                     offsets.at(it->start + it->length) - offsets.at(it->start),
-                     replacement);
-  }
-  QByteArray result = original.toUtf8();
   if (change.source.bytes.startsWith("\xef\xbb\xbf"))
     result.prepend("\xef\xbb\xbf");
   return result;
@@ -148,6 +169,8 @@ QString SearchReplace::fileKey(const QString &path) {
 }
 
 QString SearchReplace::normalizedText(const QString &text) {
+  if (!text.contains('\r'))
+    return text;
   QString result = text;
   result.replace("\r\n", "\n");
   result.replace('\r', '\n');
@@ -320,10 +343,10 @@ SearchReplace::search(const Request &request,
         request.scope == Scope::Selection && request.selectionEnd >= 0
             ? qBound(start, request.selectionEnd, int(source.content.size()))
             : source.content.size();
-    QVector<int> lineStarts{0};
-    for (int i = 0; i < source.content.size(); ++i)
-      if (source.content.at(i) == '\n')
-        lineStarts.append(i + 1);
+    int lineNumber = 0;
+    int lineStart = 0;
+    int lineEnd = -1;
+    QString lineContent;
     FileResult found;
     auto matches = expression.globalMatch(source.content, start);
     while (matches.hasNext()) {
@@ -349,19 +372,21 @@ SearchReplace::search(const Request &request,
         found.source = source;
       }
       const int offset = match.capturedStart();
-      const int line =
-          std::upper_bound(lineStarts.cbegin(), lineStarts.cend(), offset) -
-          lineStarts.cbegin() - 1;
-      const int newline = source.content.indexOf('\n', lineStarts.at(line));
+      // Only scan as far as the matches. Hits on the same line share one
+      // QString, which also bounds memory use for minified source files.
+      if (offset > lineEnd) {
+        do {
+          lineStart = lineEnd + 1;
+          lineEnd = source.content.indexOf('\n', lineStart);
+          if (lineEnd < 0)
+            lineEnd = source.content.size();
+          ++lineNumber;
+        } while (offset > lineEnd);
+        lineContent = source.content.mid(lineStart, lineEnd - lineStart);
+      }
       Occurrence occurrence;
-      occurrence.location = {
-          source.path,
-          line + 1,
-          offset - lineStarts.at(line) + 1,
-          offset,
-          int(match.capturedLength()),
-          source.content.mid(lineStarts.at(line),
-                             newline < 0 ? -1 : newline - lineStarts.at(line))};
+      occurrence.location = {source.path, lineNumber, offset - lineStart + 1,
+                             offset, int(match.capturedLength()), lineContent};
       occurrence.replacement = replacementText(request.options, match);
       const qint64 replacementBytes =
           occurrence.replacement.size() * qint64(sizeof(QChar));
@@ -389,21 +414,18 @@ SearchReplace::selectedChanges(const Results &results) {
   for (const auto &file : results.files) {
     Change change;
     change.source = file.source;
-    change.after = file.source.content;
+    const QStringView content(file.source.content);
     for (const auto &occurrence : file.occurrences) {
+      const auto &hit = occurrence.location;
       if (occurrence.selected &&
-          file.source.content.mid(occurrence.location.matchStart,
-                                  occurrence.location.matchLength) !=
-              occurrence.replacement) {
-        change.edits.append({occurrence.location.matchStart,
-                             occurrence.location.matchLength,
-                             occurrence.replacement});
+          content.mid(hit.matchStart, hit.matchLength) != occurrence.replacement) {
+        change.edits.append(
+            {hit.matchStart, hit.matchLength, occurrence.replacement});
       }
     }
-    for (auto it = change.edits.crbegin(); it != change.edits.crend(); ++it)
-      change.after.replace(it->start, it->length, it->replacement);
     if (change.edits.isEmpty())
       continue;
+    change.after = applyEdits(file.source.content, change.edits);
     if (!change.source.openBuffer)
       change.afterBytes = encodedChange(change);
     changes.append(change);
