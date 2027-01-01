@@ -145,8 +145,8 @@ cmake -S . -B build-compact -DCMAKE_BUILD_TYPE=MinSizeRel \
 cmake --build build-compact --config MinSizeRel --target Lightpad --parallel
 ```
 
-This enables link-time optimization on supported toolchains. On Linux with
-GCC or Clang, the executable is stripped. To check its size and run the
+The compact profile uses `-Oz` and link-time optimization where supported.
+On Linux with GCC or Clang, the executable is stripped. To check its size and run the
 editor and assistant smoke test with system Qt libraries, use
 
 ```bash

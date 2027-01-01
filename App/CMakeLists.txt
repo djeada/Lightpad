@@ -777,6 +777,17 @@ endif()
 # Keep link-time optimization out of the edit/build loop and test binaries.
 if(NOT BUILD_TESTS AND
    (CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel"))
+    # Pass the size setting to the link driver too, so LTO keeps it.
+    if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+        include(CheckCXXCompilerFlag)
+        check_cxx_compiler_flag("-Oz" LIGHTPAD_HAS_OZ)
+        if(LIGHTPAD_HAS_OZ)
+            foreach(target lightpad_objects Lightpad)
+                target_compile_options(${target} PRIVATE "$<$<CONFIG:MinSizeRel>:-Oz>")
+            endforeach()
+            target_link_options(Lightpad PRIVATE "$<$<CONFIG:MinSizeRel>:-Oz>")
+        endif()
+    endif()
     include(CheckIPOSupported)
     check_ipo_supported(RESULT can_optimize_link LANGUAGES CXX)
     if(can_optimize_link)
