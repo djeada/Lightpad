@@ -659,6 +659,7 @@ set(project_sources
     ui/dialogs/formattemplateselector.cpp
     ui/dialogs/shortcuts.cpp
     ui/panels/terminal.cpp
+    ui/panels/terminalinput.cpp
     ui/panels/vimsession.cpp
     ui/panels/terminalpty.cpp
     ui/panels/terminalview.cpp

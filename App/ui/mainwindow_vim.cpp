@@ -11,17 +11,20 @@
 
 void MainWindow::openVimSession(bool neovim) {
   const QString name = neovim ? "Neovim" : "Vim";
-  const QString command = neovim ? "nvim" : "vim";
+  QString command = neovim ? "nvim" : "vim";
+#ifdef Q_OS_WIN
+  // Only a native executable accepts these arguments without shell parsing.
+  command += ".exe";
+#endif
   const QString executable = QStandardPaths::findExecutable(command);
   if (executable.isEmpty()) {
     ThemedMessageBox::warning(
-        this, name, tr("Install %1 and make sure %2 is on PATH.")
-                        .arg(name, command));
+        this, name,
+        tr("Install %1 and make sure %2 is on PATH.").arg(name, command));
     return;
   }
 
-  auto *tabs = currentTabWidget();
-  auto *area = getCurrentTextArea();
+  QPointer<TextArea> area = getCurrentTextArea();
   QStringList arguments;
   QString title = name;
   if (area) {
@@ -29,17 +32,22 @@ void MainWindow::openVimSession(bool neovim) {
       statusBar()->showMessage(tr("Open an editable text file first."), 5000);
       return;
     }
-    const int index = tabs->currentIndex();
     if (area->changesUnsaved()) {
-      if (ThemedMessageBox::question(
-              this, name, tr("Save this file before opening it in %1?")
-                              .arg(name), ThemedMessageBox::Yes |
-                                              ThemedMessageBox::Cancel,
-              ThemedMessageBox::Yes) != ThemedMessageBox::Yes ||
-          !saveTab(tabs, index))
+      const auto answer = ThemedMessageBox::question(
+          this, name, tr("Save this file before opening it in %1?").arg(name),
+          ThemedMessageBox::Yes | ThemedMessageBox::Cancel,
+          ThemedMessageBox::Yes);
+      // The confirmation and Save As dialogs can both process tab changes.
+      if (answer != ThemedMessageBox::Yes || !area ||
+          area != getCurrentTextArea())
+        return;
+      auto *tabs = currentTabWidget();
+      if (!saveTab(tabs, tabs->currentIndex()) || !area ||
+          area != getCurrentTextArea())
         return;
     }
-    const QString path = tabs->getFilePath(index);
+    auto *tabs = currentTabWidget();
+    const QString path = tabs->getFilePath(tabs->currentIndex());
     if (!path.isEmpty()) {
       const QFileInfo file(path);
       title += " — " + file.fileName();
@@ -51,21 +59,28 @@ void MainWindow::openVimSession(bool neovim) {
   // The working directory determines relative builds and project discovery.
   // Never send a filename or command string through an interactive shell.
   const QString directory = resolveVimPath(".");
+  if (!QFileInfo(directory).isDir()) {
+    ThemedMessageBox::warning(this, name,
+                              tr("The working directory no longer exists. "
+                                 "Reopen the project and try again."));
+    return;
+  }
 #ifdef Q_OS_WIN
   // The Windows terminal uses pipes. Give the editor a real console instead.
   QProcess editor;
   editor.setProgram(executable);
   editor.setArguments(arguments);
   editor.setWorkingDirectory(directory);
-  editor.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *a) {
-    a->flags &= ~(DETACHED_PROCESS | CREATE_NO_WINDOW);
-    a->flags |= CREATE_NEW_CONSOLE;
-    a->startupInfo->dwFlags &= ~STARTF_USESTDHANDLES;
-  });
+  editor.setCreateProcessArgumentsModifier(
+      [](QProcess::CreateProcessArguments *a) {
+        a->flags &= ~(DETACHED_PROCESS | CREATE_NO_WINDOW);
+        a->flags |= CREATE_NEW_CONSOLE;
+        a->startupInfo->dwFlags &= ~STARTF_USESTDHANDLES;
+      });
   const bool started = editor.startDetached();
 #else
-  auto *session = new VimSession(
-      this, directory, ShellProfile(name, executable, arguments));
+  auto *session = new VimSession(this, directory,
+                                 ShellProfile(name, executable, arguments));
   const bool started = session->isRunning();
   if (started) {
     session->setWindowTitle(title);
@@ -117,8 +132,8 @@ void MainWindow::handleVimEditorCommand(TextArea *textArea,
     return true;
   };
 
-  if (command == "Vim" || command == "Nvim" ||
-      command == "MarkdownPreview" || command == "LatexBuild") {
+  if (command == "Vim" || command == "Nvim" || command == "MarkdownPreview" ||
+      command == "LatexBuild") {
     // Let command-line mode finish before changing focus or showing dialogs.
     later([this, area = QPointer<TextArea>(textArea), command]() {
       if (!area || area != getCurrentTextArea())

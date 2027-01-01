@@ -5,6 +5,7 @@
 #include "core/lightpadpage.h"
 #include "core/lightpadtabwidget.h"
 #include "core/textarea.h"
+#include "editor/vimmode.h"
 #include "latex/latexpreviewpanel.h"
 #include "settings/settingsmanager.h"
 #include "theme/themeengine.h"
@@ -43,6 +44,7 @@ private slots:
   void testCuttingWithSeveralCaretsCopiesFirst();
   void testBackPassesPlacesThatAreGone();
   void testLatexBuildPanelOpens();
+  void testVimPreviewCommands();
   void testBracketKeysIndentLines();
   void init();
   void cleanup();
@@ -354,6 +356,13 @@ printf 'updated\n' > "$3"
   QTRY_VERIFY(session.isNull());
   QTRY_COMPARE(editor()->toPlainText(), QString("updated\n"));
   QVERIFY(!editor()->changesUnsaved());
+
+  action->trigger();
+  session = m_window->findChild<VimSession *>();
+  QVERIFY(session && session->isRunning());
+  answerNextPrompt(ThemedMessageBox::Yes);
+  QVERIFY(m_window->close());
+  QTRY_VERIFY(session.isNull());
 }
 #endif
 
@@ -1183,6 +1192,24 @@ void TestMainWindow::testBracketKeysIndentLines() {
   editor->selectAll();
   QTest::keyClick(editor, Qt::Key_BracketRight, Qt::ControlModifier);
   QVERIFY(text().startsWith("    one\n") && text().contains("\n    two"));
+}
+
+void TestMainWindow::testVimPreviewCommands() {
+  m_window->openFileAndAddToNewTab(write("README.md", "# Chapter\n"));
+  const bool wasEnabled = editor()->isVimModeEnabled();
+  if (!wasEnabled)
+    m_window->on_actionToggle_Vim_Mode_triggered();
+  const auto restore = qScopeGuard([&]() {
+    if (!wasEnabled)
+      m_window->on_actionToggle_Vim_Mode_triggered();
+  });
+  QVERIFY(editor()->vimMode());
+  editor()->vimMode()->feedKeys(":MarkdownPreview<CR>");
+  QTRY_VERIFY(m_window->m_markdownPreviewDock);
+  m_window->openFileAndAddToNewTab(write("chapter.tex", "Chapter\n"));
+  QVERIFY(editor()->vimMode());
+  editor()->vimMode()->feedKeys(":LatexBuild<CR>");
+  QTRY_VERIFY(m_window->m_latexPreviewDock);
 }
 
 void TestMainWindow::testLatexBuildPanelOpens() {

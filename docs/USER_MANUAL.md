@@ -710,6 +710,55 @@ Lightpad supports VIM-style modal editing:
 3. See [KEYBOARD_SHORTCUTS.md](KEYBOARD_SHORTCUTS.md) for VIM commands
 4. Put your own mappings, abbreviations and `:set` options in the `vimrc` file next to Lightpad's `settings.json` (on Linux `~/.config/Lightpad/Lightpad/vimrc`); Lightpad runs it when Vim mode starts (`:e $MYVIMRC` opens it, `:source` reloads a file)
 
+### Vim and Neovim plugins
+
+Install `vim` or `nvim` on your PATH. Choose **View → Open in Vim** or
+**Open in Neovim**. Both actions are also in the command palette. From
+Lightpad's built-in Vim mode, type `:Vim` or `:Nvim`. You can leave that mode
+off and still use the menu.
+
+Lightpad asks to save a modified file before opening it at the current line.
+Cancel to keep working on the draft. A blank untitled buffer starts an empty
+session. The working directory is the project root, or the file's directory
+when no project is open. Check it with `:pwd` before building.
+
+On Linux and macOS the editor runs in its own Lightpad terminal window.
+The Windows action opens a separate console. Each session runs the installed
+editor's usual startup files, including its plugin manager. Use trusted
+configurations and projects. Plugins and build commands run as your user.
+
+| Task | In the Vim or Neovim session |
+| --- | --- |
+| Check configuration | Run `:echo $MYVIMRC`, `:scriptnames` and `:set runtimepath?`. Check a mapping with `:verbose nmap <F5>`. |
+| Load a package | Packages under `pack/*/start` load at startup. Use `:packadd name` for an optional package. |
+| Build and navigate errors | With a Makefile, run `:make`, then `:copen`, `:cnext` and `:cprev`. Use `:compiler`, `makeprg` and `errorformat` for other tools. |
+| Work across files | Use `:vsplit path`, `Ctrl+W` then `w`, or a configured picker. Try `:terminal` for an interactive build. |
+| Edit a rectangle | Press `Ctrl+V`, select with motions, then `x` to remove the block. Use `Ctrl+Shift+V` to paste from the desktop in the Lightpad terminal. |
+| Use a mouse | With `:set mouse=a`, the editor handles clicks, drags and scrolling. Hold Shift to select text locally in Lightpad. |
+| Render a document | Use the editor's configured preview plugin, or write with `:w` and switch to Lightpad's [Markdown preview](#markdown-preview) or [LaTeX build](#latex). |
+| Finish | Use `:wqa` to save and exit, or `:qa` to quit when there are no modified buffers. |
+
+For a CMake project with a configured `build` directory, try the following
+in the installed editor. This sets the build command for the current buffer.
+
+```vim
+:setlocal makeprg=cmake\ --build\ build
+:make!
+:cwindow
+```
+
+Lightpad and the editor have independent undo histories and unsaved buffers.
+Saving writes to disk. Lightpad reloads clean files and asks how to handle
+conflicting edits. Build diagnostics from `:make` stay in the editor's
+quickfix list. Terminal plugins may need additional tools, language servers,
+parsers or fonts. GUI-only extensions and inline image protocols are outside
+the Lightpad terminal's capabilities.
+
+To stay in Lightpad's built-in mode, use `:MarkdownPreview` or `:LatexBuild`
+to open its own panels. These commands also work in Lightpad mappings.
+The built-in mode uses the Lightpad `vimrc` described above and does not
+execute third-party Vimscript or Lua plugins.
+
 ## Language Server Protocol (LSP)
 
 For enhanced code intelligence:

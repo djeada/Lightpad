@@ -71,6 +71,7 @@ SQLite, PostgreSQL, MySQL/MariaDB and SQL Server, with a schema browser and resu
 ### Edit
 - Completion, hover, go to definition, references, rename, quick fixes, parameter hints, inferred types and diagnostics from [language servers](docs/LANGUAGE_SERVERS.md)
 - Multiple cursors, split editors, minimap, breadcrumbs, Vim mode and a command palette
+- [Open in Vim or Neovim](docs/USER_MANUAL.md#vim-and-neovim-plugins) with your own plugins, mappings and project builds
 - [Search and replace](docs/SEARCH_REPLACE.md) across selections, open editors or the project, with regex, previews and batch undo
 - [Recovery drafts](docs/DOCUMENT_RECOVERY.md) for unsaved and untitled documents
 - Viewers for images and optional PDFs, plus [CSV and TSV tables](docs/USER_MANUAL.md#csv-and-tsv-files) with column filters, numeric sorting and export

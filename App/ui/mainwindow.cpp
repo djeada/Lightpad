@@ -3,8 +3,8 @@
 #include "../language/editorintelligence.h"
 #include "ai/aipanel.h"
 #include "mainwindow_internal.h"
-#include "panels/vimsession.h"
 #include "panels/databasepanel.h"
+#include "panels/vimsession.h"
 #include <QCryptographicHash>
 #include <QDataStream>
 
@@ -588,11 +588,9 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     }
   }
 
-  for (auto *session : findChildren<VimSession *>()) {
-    if (session->isRunning() && !VimSession::confirmStop(this)) {
-      event->ignore();
-      return;
-    }
+  if (!VimSession::closeAll(this)) {
+    event->ignore();
+    return;
   }
 
   // Whatever is still unsaved now is given up.

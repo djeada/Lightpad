@@ -82,8 +82,9 @@ nnoremap <silent> <F5> :call BuildPreview()<CR>
 )vim"));
     }
 
-    ShellProfile profile(editor, program, {"-u", "init.vim", "-i", "NONE",
-                                           "-n", "--", "chapter one.txt"});
+    ShellProfile profile(
+        editor, program,
+        {"-u", "init.vim", "-i", "NONE", "-n", "--", "chapter one.txt"});
     for (const auto *variable : {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
                                  "XDG_STATE_HOME", "XDG_CACHE_HOME"})
       profile.environment.insert(variable, project.path());

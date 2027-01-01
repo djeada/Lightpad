@@ -20,7 +20,8 @@ public:
 
   bool start(const QString &program, const QStringList &arguments,
              const QString &workingDirectory,
-             const QMap<QString, QString> &environment);
+             const QMap<QString, QString> &environment,
+             bool requireDirectory = false);
   void stop();
   bool isRunning() const;
   qint64 processId() const;

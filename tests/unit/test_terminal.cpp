@@ -69,6 +69,7 @@ private slots:
 #ifndef Q_OS_WIN
   void testPtyMouseAndFocusReports();
   void testPtyMouseModeReset();
+  void testProgramRequiresWorkingDirectory();
 #endif
   void testRunOutputKeepsSplitCharacters();
   void testExternalRunCrashDoesNotBreakTerminal();
@@ -1898,20 +1899,35 @@ void TestTerminal::testErrorsHandleCarriageReturns() {
 }
 
 #ifndef Q_OS_WIN
+void TestTerminal::testProgramRequiresWorkingDirectory() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString missing = dir.filePath("removed");
+  const ShellProfile program("editor", "/bin/sh", {"-c", "exit 0"});
+  Terminal terminal(nullptr, missing, program);
+  QVERIFY(!terminal.isRunning());
+
+  // A directory can also disappear between the check and the child's chdir.
+  TerminalPty pty;
+  QSignalSpy finished(&pty, &TerminalPty::finished);
+  QVERIFY(pty.start(program.command, program.arguments, missing, {}, true));
+  QTRY_COMPARE(finished.size(), 1);
+  QCOMPARE(finished.first().first().toInt(), 126);
+}
+
 void TestTerminal::testPtyMouseAndFocusReports() {
   // Capture what a real TUI receives, including escapes and button releases.
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
   const QString path = dir.filePath("events");
-  Terminal terminal;
-  terminal.stopShell();
-  terminal.clear();
-  terminal.setShellProfile(ShellProfile(
-      "capture", "/bin/sh",
-      {"-c", "stty raw -echo && printf '\\033[?1002;1006;1004h' && "
-             "exec cat > \"$1\"",
-       "capture", path}));
-  QVERIFY(terminal.startShell(dir.path()));
+  Terminal terminal(
+      nullptr, dir.path(),
+      ShellProfile("capture", "/bin/sh",
+                   {"-c",
+                    "stty raw -echo && printf '\\033[?1002;1006;1004h' && "
+                    "exec cat > \"$1\"",
+                    "capture", path}));
+  QVERIFY(terminal.isRunning());
   QTRY_VERIFY(terminal.m_reportFocus);
   auto *edit = terminal.findChild<QPlainTextEdit *>();
   auto *viewport = edit->viewport();
@@ -1933,12 +1949,12 @@ void TestTerminal::testPtyMouseAndFocusReports() {
   };
   QVERIFY(!mouse(QEvent::MouseButtonPress, first, Qt::LeftButton,
                  Qt::LeftButton, Qt::ShiftModifier));
-  QVERIFY(mouse(QEvent::MouseButtonPress, first, Qt::LeftButton,
-                Qt::LeftButton, Qt::ControlModifier));
+  QVERIFY(mouse(QEvent::MouseButtonPress, first, Qt::LeftButton, Qt::LeftButton,
+                Qt::ControlModifier));
   QVERIFY(mouse(QEvent::MouseMove, first, Qt::NoButton, Qt::LeftButton));
   QVERIFY(mouse(QEvent::MouseMove, next, Qt::NoButton, Qt::LeftButton));
-  QVERIFY(mouse(QEvent::MouseButtonRelease, next, Qt::LeftButton,
-                Qt::NoButton));
+  QVERIFY(
+      mouse(QEvent::MouseButtonRelease, next, Qt::LeftButton, Qt::NoButton));
   QVERIFY(mouse(QEvent::MouseMove, first, Qt::NoButton, Qt::NoButton));
   terminal.onPtyReadyRead("\x1b[?1003h");
   QVERIFY(mouse(QEvent::MouseMove, first, Qt::NoButton, Qt::NoButton));
@@ -1947,19 +1963,19 @@ void TestTerminal::testPtyMouseAndFocusReports() {
   QVERIFY(terminal.eventFilter(viewport, &wheel));
 
   terminal.onPtyReadyRead("\x1b[?1006;1003l\x1b[?1000h");
-  QVERIFY(mouse(QEvent::MouseButtonPress, first, Qt::RightButton,
-                Qt::RightButton));
+  QVERIFY(
+      mouse(QEvent::MouseButtonPress, first, Qt::RightButton, Qt::RightButton));
   QVERIFY(mouse(QEvent::MouseMove, next, Qt::NoButton, Qt::RightButton));
-  QVERIFY(mouse(QEvent::MouseButtonRelease, first, Qt::RightButton,
-                Qt::NoButton));
+  QVERIFY(
+      mouse(QEvent::MouseButtonRelease, first, Qt::RightButton, Qt::NoButton));
   auto captured = [&]() {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
   };
   QTRY_COMPARE(captured(), QByteArray("\x1b[O\x1b[I\x1b[<16;1;1M"
-                                     "\x1b[<32;3;2M\x1b[<0;3;2m"
-                                     "\x1b[<35;1;1M\x1b[<65;3;2M"
-                                     "\x1b[M\"!!\x1b[M#!!"));
+                                      "\x1b[<32;3;2M\x1b[<0;3;2m"
+                                      "\x1b[<35;1;1M\x1b[<65;3;2M"
+                                      "\x1b[M\"!!\x1b[M#!!"));
 }
 
 void TestTerminal::testPtyMouseModeReset() {

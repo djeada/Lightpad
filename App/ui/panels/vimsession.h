@@ -12,7 +12,7 @@ public:
   VimSession(QWidget *parent, const QString &directory,
              const ShellProfile &editor);
 
-  static bool confirmStop(QWidget *parent);
+  static bool closeAll(QWidget *parent);
 
 protected:
   void closeEvent(QCloseEvent *event) override;
