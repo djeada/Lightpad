@@ -764,14 +764,119 @@ Configure editor behavior:
 - **Word wrap:** Wrap long lines
 - **Show whitespace:** Display space/tab characters
 
+## Integrated terminal
+
+Use **View → Toggle Terminal** to open the panel. **+ New** opens another
+shell in the active pane. The arrow beside it lists the detected shell
+profiles and offers **Split Terminal Right** or **Merge Terminal Tabs**.
+Click a pane before using the shared **Clear** or **Stop** buttons.
+
+Press `Ctrl+Shift+F` to search the current terminal's scrollback. Select text
+first to search for it. **Aa** matches case, Enter and Shift+Enter move between
+matches, and Escape returns to the terminal. The search wraps, keeps your
+input intact and leaves `Ctrl+F` available to the running program.
+
+Use `Ctrl+Shift+C` and `Ctrl+Shift+V` for the desktop clipboard. In a
+full-screen terminal editor, `Ctrl+V` goes to the editor. When a program
+captures the mouse, hold Shift to select text locally. Use `Ctrl++`,
+`Ctrl+-` and `Ctrl+0` to adjust or reset the terminal font.
+
+When you replace a project, Lightpad opens a fresh terminal in the new
+directory. It keeps detected foreground jobs and running programs in their
+own tabs. Close a busy tab with its × button to confirm stopping the program.
+On Windows the built-in shell uses pipes, which limits foreground job
+detection. Save your work and exit interactive programs before quitting.
+
 ## VIM Mode
 
 Lightpad supports VIM-style modal editing:
 
-1. Enable VIM mode in **Preferences** → **Editor** → **VIM Mode**
+1. Enable VIM mode in **Preferences** → **Editor** → **Built-in Vim mode**
 2. The editor starts in Normal mode
 3. See [KEYBOARD_SHORTCUTS.md](KEYBOARD_SHORTCUTS.md) for VIM commands
 4. Put your own mappings, abbreviations and `:set` options in the `vimrc` file next to Lightpad's `settings.json` (on Linux `~/.config/Lightpad/Lightpad/vimrc`); Lightpad runs it when Vim mode starts (`:e $MYVIMRC` opens it, `:source` reloads a file)
+
+### Vim and Neovim plugins
+
+Install `vim` or `nvim` on your PATH or select its executable in Setup. Choose **View → Open in Vim** or
+**Open in Neovim**. Both actions are also in the command palette. From
+Lightpad's built-in Vim mode, type `:Vim` or `:Nvim`. You can leave that mode
+off and still use the menu.
+
+Lightpad asks to save a modified file before opening it at the current line.
+Cancel to keep working on the draft. A blank untitled buffer starts an empty
+session. The working directory is the project root, or the file's directory
+when no project is open. Check it with `:pwd` before building.
+
+On Linux and macOS the editor runs in its own Lightpad terminal window.
+The Windows action opens a separate console. By default each session runs the installed
+editor's usual startup files, including its plugin manager. Use trusted
+configurations and projects. Plugins and build commands run as your user.
+
+#### Bring an existing setup
+
+If your plugins already work in your usual terminal, try **Open in Vim** or
+**Open in Neovim** first. Leave the configuration fields empty to keep your
+normal startup files and plugin manager.
+
+For a separate setup, open **View → Vim and Neovim Setup…**, use the same
+button in **Preferences → Editor**, or type `:VimSetup` in built-in Vim mode.
+Settings are separate for each editor and apply to future sessions.
+
+1. Choose **Vim** or **Neovim**. Set **Executable** if the detected path is
+   missing or you need another version.
+2. Use **File…** for a single startup script. Use **Folder…** for a trusted
+   config directory with sibling modules, plugins or packages. The folder
+   should contain one of `vimrc`, `.vimrc` or `_vimrc` for Vim, or one of
+   `init.lua` or `init.vim` for Neovim. For a named Neovim 0.9+ setup,
+   enter its `NVIM_APPNAME` such as `nvim-work` and leave Configuration blank.
+3. For an unpacked plugin, use **Add Folder…** on the checkout containing
+   `plugin/`, `lua/` or `autoload/`. For a package collection, select the
+   directory containing `pack/`. Drag rows to set their order. Avoid adding
+   plugins already loaded by your plugin manager.
+4. Choose **Try Once**. This starts a blank session in your home directory.
+   Check `:scriptnames` and `:messages`. Your Lightpad draft and saved profile
+   stay unchanged. Startup scripts and plugins can still read and write files.
+5. Choose **Save**, then open a file from the View menu. To troubleshoot,
+   check **Start clean** and try again. **Reset This Editor** followed by
+   **Save** restores automatic discovery and leaves your files in place.
+
+See [porting Vim and Neovim plugins](PLUGIN_DEVELOPMENT.md#bringing-a-vim-or-neovim-plugin)
+for a working example, load order and how to share mappings with built-in mode.
+
+#### Work in the installed editor
+
+| Task | In the Vim or Neovim session |
+| --- | --- |
+| Check configuration | Run `:echo $MYVIMRC`, `:scriptnames` and `:set runtimepath?`. Check a mapping with `:verbose nmap <F5>`. |
+| Load a package | Packages under `pack/*/start` load at startup. Use `:packadd name` for an optional package. |
+| Build and navigate errors | With a Makefile, run `:make`, then `:copen`, `:cnext` and `:cprev`. Use `:compiler`, `makeprg` and `errorformat` for other tools. |
+| Work across files | Use `:vsplit path`, `Ctrl+W` then `w`, or a configured picker. Try `:terminal` for an interactive build. |
+| Edit a rectangle | Press `Ctrl+V`, select with motions, then `x` to remove the block. Use `Ctrl+Shift+V` to paste from the desktop in the Lightpad terminal. |
+| Use a mouse | With `:set mouse=a`, the editor handles clicks, drags and scrolling. Hold Shift to select text locally in Lightpad. |
+| Render a document | Use the editor's configured preview plugin, or write with `:w` and switch to Lightpad's [Markdown preview](#markdown-preview) or [LaTeX build](#latex). |
+| Finish | Use `:wqa` to save and exit, or `:qa` to quit when there are no modified buffers. |
+
+For a CMake project with a configured `build` directory, try the following
+in the installed editor. This sets the build command for the current buffer.
+
+```vim
+:setlocal makeprg=cmake\ --build\ build
+:make!
+:cwindow
+```
+
+Lightpad and the editor have independent undo histories and unsaved buffers.
+Saving writes to disk. Lightpad reloads clean files and asks how to handle
+conflicting edits. Build diagnostics from `:make` stay in the editor's
+quickfix list. Terminal plugins may need additional tools, language servers,
+parsers or fonts. GUI-only extensions and inline image protocols are outside
+the Lightpad terminal's capabilities.
+
+To stay in Lightpad's built-in mode, use `:MarkdownPreview` or `:LatexBuild`
+to open its own panels. These commands also work in Lightpad mappings.
+The built-in mode uses the Lightpad `vimrc` described above and does not
+execute third-party Vimscript or Lua plugins.
 
 ## Language Server Protocol (LSP)
 
@@ -802,7 +907,7 @@ See [Go to Definition](GO_TO_DEFINITION.md) for installation instructions for ea
 
 ## Plugins
 
-Lightpad supports plugins for extensibility:
+The following directories are for native Lightpad plugins. Use [Vim and Neovim Setup](#vim-and-neovim-plugins) for Vimscript or Lua plugins.
 
 ### Installing Plugins
 

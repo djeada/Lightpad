@@ -14,6 +14,86 @@ Plugins are Qt plugins that implement specific interfaces.
 Model servers and tools for the AI assistant use a separate interface; see
 [AI_EXTENSIONS.md](AI_EXTENSIONS.md).
 
+## Bringing a Vim or Neovim plugin
+
+You can keep your existing plugin and its tests. The installed editor runs
+Vimscript or Lua in a [Lightpad session](USER_MANUAL.md#vim-and-neovim-plugins).
+Use the Qt interfaces below if you need to change Lightpad's own editor UI.
+
+### Try a plugin straight from a checkout
+
+1. Open **View → Vim and Neovim Setup…**. Select the editor you develop for.
+2. Click **Add Folder…** and choose your checkout, or try the included
+   [examples/vim-plugin](../examples/vim-plugin). Select the directory **above**
+   `plugin/`. Lightpad keeps a path so your edits apply on the next launch.
+3. Choose **Try Once** and run `:verbose command LightpadBuild` for the
+   sample. The output should point to
+   [lightpad_build.vim](../examples/vim-plugin/plugin/lightpad_build.vim).
+   Check a real plugin with `:scriptnames` and `:messages`.
+4. Exit with `:qa`, click **Save**, and open a project file in that editor.
+   For a trusted project with a Makefile, run `:LightpadBuild`. The example
+   uses the current compiler settings and opens quickfix for diagnostics.
+   Set `:setlocal makeprg=cmake\ --build\ build` first for a configured
+   CMake build directory. Use `:cnext` and `:cprev` to navigate errors.
+
+The example leaves your shortcuts alone. To bind it in a Vimscript startup
+file, use the following mapping.
+
+```vim
+nmap <F5> <Plug>(LightpadBuild)
+```
+
+For Neovim's `init.lua`, use the command directly.
+
+```lua
+vim.keymap.set('n', '<F5>', '<cmd>LightpadBuild<CR>', { desc = 'Build project' })
+```
+
+### Keep one setup across environments
+
+- Leave Configuration empty for your usual plugin manager. If the manager
+  rebuilds `runtimepath` at startup, declare a local development checkout
+  through its own configuration instead of adding it twice.
+- Select a **Folder** to use an entire configuration, including sibling
+  `lua/`, `autoload/` and `pack/` trees. Select a **File** to pass just the
+  chosen startup script to `-u`. Only choose trusted code. Try Once runs it
+  with your normal user permissions.
+- Lightpad adds the config folder and extra folders in order to
+  `runtimepath` and `packpath` before startup. Existing paths are retained.
+  It adds `after/` directories at the end in reverse order. For an optional
+  package under `pack/vendor/opt/demo/`, use `:packadd demo`. Check the final
+  paths with `:set runtimepath?` and `:set packpath?`.
+- Use `$LIGHTPAD_EDITOR` in Vimscript or `vim.env.LIGHTPAD_EDITOR` in Lua
+  if your plugin needs a session-specific setting. It contains `vim` or
+  `nvim`. Use `has('nvim')` to decide whether Neovim APIs are available.
+  A Lua-only plugin needs Neovim. Install external providers, parsers and
+  executables as you would for a standalone editor.
+- If a mapping is missing, try `:verbose nmap <F5>`. If startup fails, use
+  **Start clean** to check the executable, then re-enable your setup and
+  test one plugin folder at a time. This switch skips custom startup files
+  and plugin folders.
+
+### Share shortcuts with built-in Vim mode
+
+Click **edit Lightpad’s vimrc** in Setup. Copy portable mappings and options
+into that file, or use `:source` for a file containing shared Vimscript
+bindings. For example, a Neovim `vim.keymap.set('i', 'jk', '<Esc>')` becomes
+`inoremap jk <Esc>`. Bind a command that needs the full plugin host to an
+editor session, or use Lightpad's own preview commands.
+
+```vim
+inoremap jk <Esc>
+nnoremap <leader>n :Nvim<CR>
+nnoremap <leader>v :Vim<CR>
+nnoremap <leader>p :MarkdownPreview<CR>
+nnoremap <leader>b :LatexBuild<CR>
+```
+
+Save the file and run `:source $MYVIMRC` in built-in mode to reload it.
+The built-in interpreter supports a [subset of Vim commands](KEYBOARD_SHORTCUTS.md).
+Lua callbacks, plugin managers and `<Plug>` mappings run inside the installed
+editor. A native Lightpad plugin uses the API below.
+
 ## Plugin Types
 
 ### Base Plugin (IPlugin)

@@ -7,23 +7,27 @@
 #include "core/lightpadpage.h"
 #include "core/lightpadtabwidget.h"
 #include "core/textarea.h"
+#include "editor/vimmode.h"
 #include "git/gitintegration.h"
 #include "latex/latexpreviewpanel.h"
 #include "settings/settingsmanager.h"
 #include "theme/themeengine.h"
 #include "ui/dialogs/shortcuts.h"
 #include "ui/dialogs/themedmessagebox.h"
+#include "ui/dialogs/vimsetupdialog.h"
 #include "ui/dockutils.h"
 #include "ui/mainwindow.h"
 #include "ui/panels/breadcrumbwidget.h"
 #include "ui/panels/problemspanel.h"
 #include "ui/panels/spliteditorcontainer.h"
+#include "ui/panels/vimsession.h"
 
 #include "dap/breakpointmanager.h"
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
+#include <QDialogButtonBox>
 #include <QFile>
 #ifdef HAVE_PDF_SUPPORT
 #include <QPdfPageNavigator>
@@ -53,6 +57,8 @@ private slots:
 #ifdef HAVE_PDF_SUPPORT
   void testLatexSyncFromChapterToPdfAndBack();
 #endif
+  void testVimPreviewCommands();
+  void testVimSetupOpensLightpadVimrc();
   void testBracketKeysIndentLines();
   void init();
   void cleanup();
@@ -69,6 +75,11 @@ private slots:
   void testPairingAfterEarlierEdits();
   void testSaveAllWritesDirtyEditorsAcrossGroups();
   void testCancelledSaveStopsLaunch();
+#ifndef Q_OS_WIN
+  void testOpenInNeovim();
+  void testVimSetupPreviewAndSave();
+  void testLaunchAfterChangingProject();
+#endif
   void testRenameKeepsEncodingAndLineEndings();
   void testSaveAsRetiresOldPath();
   void testSaveCleanupOnlyAppliesAfterSuccess();
@@ -361,6 +372,143 @@ void TestMainWindow::testCancelledSaveStopsLaunch() {
   QCOMPARE(editor()->toPlainText(), QString("draft before"));
   QVERIFY(editor()->changesUnsaved());
 }
+
+#ifndef Q_OS_WIN
+void TestMainWindow::testLaunchAfterChangingProject() {
+  const QString root = m_dir->path();
+  QTemporaryDir other;
+  QVERIFY(other.isValid());
+  Terminal *tab = m_window->launchTerminal("Server", root, true);
+  QVERIFY(tab);
+  MainWindow::TerminalLaunch launch;
+  launch.title = "Server";
+  launch.program = "/bin/sh";
+  launch.arguments = {"-c", "read answer"};
+  launch.workingDirectory = root;
+  launch.after = "touch stale-post-command";
+  m_window->startTerminalLaunch(tab, launch);
+  QTRY_VERIFY(tab->hasActiveRunProcess());
+
+  m_window->setProjectRootPath(other.path());
+  QVERIFY(m_window->isTerminalBusy(tab));
+  auto *current = m_window->launchTerminal("Server", other.path(), true);
+  QVERIFY(current && current != tab);
+  QVERIFY(tab->hasActiveRunProcess());
+  tab->stopProcess();
+  QVERIFY(!m_window->isTerminalBusy(tab));
+  QVERIFY(!QFileInfo::exists(m_dir->filePath("stale-post-command")));
+}
+
+void TestMainWindow::testVimSetupPreviewAndSave() {
+  auto &settings = SettingsManager::instance();
+  const auto previous = settings.getValue("vimProfiles");
+  auto restore = qScopeGuard([&]() {
+    settings.setValue("vimProfiles", previous);
+    settings.saveSettings();
+  });
+  settings.setValue("vimProfiles", QVariantMap{});
+  const auto script = write("test editor", R"sh(#!/bin/sh
+printf '%s\n' "$PWD" "$NVIM_APPNAME" "$@" > "$0.invocation"
+)sh");
+  QVERIFY(QFile::setPermissions(script, QFile::ReadOwner | QFile::ExeOwner));
+  const QString init = write("startup file.vim", "set number\n");
+  const auto path = write("draft.txt", "original\n");
+  m_window->openFileAndAddToNewTab(path);
+  editor()->insertPlainText("draft");
+  auto *action = m_window->findChild<QAction *>("actionVim_Setup");
+  QVERIFY(action);
+  action->trigger();
+  QPointer<VimSetupDialog> setup = m_window->findChild<VimSetupDialog *>();
+  QVERIFY(setup);
+  setup->selectEditor(true);
+  auto *page = setup->findChild<QWidget *>("neovimProfile");
+  QVERIFY(page);
+  auto *binary = page->findChild<QLineEdit *>("editorExecutable");
+  auto *startup = page->findChild<QLineEdit *>("startupFile");
+  auto *name = page->findChild<QLineEdit *>("nvimAppName");
+  auto *test = setup->findChild<QPushButton *>("tryVimProfile");
+  auto *buttons = setup->findChild<QDialogButtonBox *>();
+  QVERIFY(binary && startup && name && test && buttons);
+  binary->setText(script);
+  name->setText("nvim-test");
+  startup->setText("missing.vim");
+  buttons->button(QDialogButtonBox::Save)->click();
+  QVERIFY(setup->isVisible());
+  QVERIFY(VimProfile::load(true).executable.isEmpty());
+  startup->setText(init);
+  test->click();
+  const auto marker = script + ".invocation";
+  const auto args = QByteArray("\nnvim-test\n-u\n") + QFile::encodeName(init) + "\n";
+  QTRY_COMPARE(read(marker), QFile::encodeName(QDir::homePath()) + args);
+  QTRY_VERIFY(!m_window->findChild<VimSession *>());
+  QVERIFY(VimProfile::load(true).executable.isEmpty());
+  QCOMPARE(read(path), QByteArray("original\n"));
+  QVERIFY(editor()->changesUnsaved());
+
+  buttons->button(QDialogButtonBox::Save)->click();
+  QTRY_VERIFY(setup.isNull());
+  QCOMPARE(VimProfile::load(true).executable, script);
+  QVERIFY(VimProfile::load(false).executable.isEmpty());
+  answerNextPrompt(ThemedMessageBox::Yes);
+  m_window->openVimSession(true);
+  QTRY_COMPARE(read(marker), QFile::encodeName(m_dir->path()) + args +
+                                "+1\n--\n" + QFile::encodeName(path) + "\n");
+  QTRY_VERIFY(!m_window->findChild<VimSession *>());
+  QCOMPARE(read(path), QByteArray("draftoriginal\n"));
+}
+
+void TestMainWindow::testOpenInNeovim() {
+  // A stand-in captures the real argv and working directory. No shell
+  // expansion is allowed, even for an option-like name with metacharacters.
+  const QString script = write("nvim", R"sh(#!/bin/sh
+printf '%s\n' "$PWD" "$@" > launch.txt
+read -r answer
+printf 'updated\n' > "$3"
+)sh");
+  QVERIFY(QFile::setPermissions(script, QFile::ReadOwner | QFile::ExeOwner));
+  const QByteArray oldPath = qgetenv("PATH");
+  const auto restore = qScopeGuard([&]() { qputenv("PATH", oldPath); });
+  qputenv("PATH", QFile::encodeName(m_dir->path()) + ":" + oldPath);
+
+  QVERIFY(QDir(m_dir->path()).mkpath("src"));
+  const QString path = write("src/-test $(echo unwanted).txt", "one\ntwo\n");
+  m_window->openFileAndAddToNewTab(path);
+  editor()->moveCursor(QTextCursor::Down);
+  editor()->insertPlainText("draft ");
+  auto *action = m_window->findChild<QAction *>("actionOpen_in_Neovim");
+  QVERIFY(action);
+  answerNextPrompt(ThemedMessageBox::Cancel);
+  action->trigger();
+  QVERIFY(!m_window->findChild<VimSession *>());
+  QVERIFY(editor()->changesUnsaved());
+  QCOMPARE(read(path), QByteArray("one\ntwo\n"));
+
+  answerNextPrompt(ThemedMessageBox::Yes);
+  action->trigger();
+  QPointer<VimSession> session = m_window->findChild<VimSession *>();
+  QVERIFY(session && session->isRunning());
+  QCOMPARE(read(path), QByteArray("one\ndraft two\n"));
+  const QByteArray expected = QFile::encodeName(m_dir->path()) + "\n+2\n--\n" +
+                              QFile::encodeName(path) + "\n";
+  QTRY_COMPARE(read(m_dir->filePath("launch.txt")), expected);
+  answerNextPrompt(ThemedMessageBox::No);
+  QVERIFY(!session->close());
+  answerNextPrompt(ThemedMessageBox::No);
+  QVERIFY(!m_window->close());
+  QVERIFY(session && session->isRunning());
+  session->sendText("finish", true);
+  QTRY_VERIFY(session.isNull());
+  QTRY_COMPARE(editor()->toPlainText(), QString("updated\n"));
+  QVERIFY(!editor()->changesUnsaved());
+
+  action->trigger();
+  session = m_window->findChild<VimSession *>();
+  QVERIFY(session && session->isRunning());
+  answerNextPrompt(ThemedMessageBox::Yes);
+  QVERIFY(m_window->close());
+  QTRY_VERIFY(session.isNull());
+}
+#endif
 
 void TestMainWindow::testRenameKeepsEncodingAndLineEndings() {
   const QString path = write("old.txt", "caf\xe9\r\nbar\r\n");
@@ -1261,6 +1409,41 @@ void TestMainWindow::testBracketKeysIndentLines() {
   editor->selectAll();
   QTest::keyClick(editor, Qt::Key_BracketRight, Qt::ControlModifier);
   QVERIFY(text().startsWith("    one\n") && text().contains("\n    two"));
+}
+
+void TestMainWindow::testVimSetupOpensLightpadVimrc() {
+  const QString path = VimMode::defaultVimrcPath();
+  const QByteArray before = read(path);
+  m_window->showVimSetup();
+  auto *link = m_window->findChild<QLabel *>("editLightpadVimrc");
+  QVERIFY(link);
+  emit link->linkActivated("vimrc");
+  QTRY_COMPARE(m_window->activeEditorFilePath(), path);
+  auto *area = editor();
+  QVERIFY(area);
+  area->insertPlainText("nnoremap <leader>n :Nvim<CR>");
+  emit link->linkActivated("vimrc");
+  QCoreApplication::processEvents();
+  QCOMPARE(editor(), area);
+  QCOMPARE(read(path), before);
+}
+
+void TestMainWindow::testVimPreviewCommands() {
+  m_window->openFileAndAddToNewTab(write("README.md", "# Chapter\n"));
+  const bool wasEnabled = editor()->isVimModeEnabled();
+  if (!wasEnabled)
+    m_window->on_actionToggle_Vim_Mode_triggered();
+  const auto restore = qScopeGuard([&]() {
+    if (!wasEnabled)
+      m_window->on_actionToggle_Vim_Mode_triggered();
+  });
+  QVERIFY(editor()->vimMode());
+  editor()->vimMode()->feedKeys(":MarkdownPreview<CR>");
+  QTRY_VERIFY(m_window->m_markdownPreviewDock);
+  m_window->openFileAndAddToNewTab(write("chapter.tex", "Chapter\n"));
+  QVERIFY(editor()->vimMode());
+  editor()->vimMode()->feedKeys(":LatexBuild<CR>");
+  QTRY_VERIFY(m_window->m_latexPreviewDock);
 }
 
 void TestMainWindow::testLatexBuildPanelOpens() {

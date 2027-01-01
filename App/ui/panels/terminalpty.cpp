@@ -72,7 +72,8 @@ TerminalPty::~TerminalPty() {
 
 bool TerminalPty::start(const QString &program, const QStringList &arguments,
                         const QString &workingDirectory,
-                        const QMap<QString, QString> &environment) {
+                        const QMap<QString, QString> &environment,
+                        bool requireDirectory) {
   stop();
   if (m_running)
     return false; // A finished() handler already started a new session.
@@ -142,6 +143,9 @@ bool TerminalPty::start(const QString &program, const QStringList &arguments,
 
     if (!cwdBytes.isEmpty()) {
       if (::chdir(cwdBytes.constData()) != 0) {
+        // A build started from an editor must never silently run in $HOME.
+        if (requireDirectory)
+          _exit(126);
         int ignored = ::chdir(getenv("HOME") ? getenv("HOME") : "/");
         (void)ignored;
       }

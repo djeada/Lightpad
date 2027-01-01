@@ -3,6 +3,7 @@
 #include "../../run_templates/runtemplatemanager.h"
 #include "../../settings/theme.h"
 #include "../../theme/themeengine.h"
+#include "../dialogs/themedmessagebox.h"
 #include "../uistylehelper.h"
 #include "shellprofile.h"
 #include "terminal.h"
@@ -13,6 +14,9 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QMenu>
+#include <QPointer>
+#include <QShortcut>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QSplitter>
 #include <QStyle>
@@ -23,6 +27,10 @@
 #include <QVBoxLayout>
 
 namespace {
+bool hasRunningProgram(Terminal *terminal) {
+  return terminal->hasActiveRunProcess() || terminal->hasShellJob();
+}
+
 QString rgba(const QColor &color, qreal alpha) {
   if (!color.isValid())
     return QStringLiteral("transparent");
@@ -72,6 +80,24 @@ void TerminalTabWidget::setupUI() {
 
   m_splitter->addWidget(m_tabWidget);
   mainLayout->addWidget(m_splitter, 1);
+
+  // Clicking into the other split does not change either pane's tab index.
+  // The shared toolbar belongs to the left pane but targets the focused one.
+  connect(qApp, &QApplication::focusChanged, this,
+          [this](QWidget *, QWidget *now) {
+            if (!now || !isAncestorOf(now))
+              return;
+            for (QTabWidget *tabs : {m_tabWidget, m_splitTabWidget}) {
+              if (!tabs || !tabs->currentWidget())
+                continue;
+              if (tabs->currentWidget()->isAncestorOf(now) ||
+                  tabs->tabBar() == now) {
+                m_activeTabWidget = tabs;
+                updateRunningState();
+                break;
+              }
+            }
+          });
 }
 
 QTabWidget *TerminalTabWidget::createTabWidget() {
@@ -91,6 +117,10 @@ QTabWidget *TerminalTabWidget::createTabWidget() {
           &TerminalTabWidget::onTabCloseRequested);
   connect(tabWidget, &QTabWidget::currentChanged, this,
           &TerminalTabWidget::onCurrentTabChanged);
+  connect(tabWidget, &QTabWidget::tabBarClicked, this,
+          [this, tabWidget](int i) {
+            setCurrentTerminal(qobject_cast<Terminal *>(tabWidget->widget(i)));
+          });
   return tabWidget;
 }
 
@@ -107,13 +137,20 @@ void TerminalTabWidget::setupToolbar() {
   m_newTerminalButton = new QToolButton(m_toolbar);
   m_newTerminalButton->setObjectName("newTerminalButton");
   m_newTerminalButton->setText(tr("+ New"));
-  m_newTerminalButton->setToolTip(tr("New Terminal (Ctrl+Shift+`)"));
+  m_newTerminalButton->setToolTip(
+      tr("New Terminal (Ctrl+Shift+`) or choose a shell or split pane"));
   m_newTerminalButton->setIcon(QIcon());
   m_newTerminalButton->setAutoRaise(false);
   m_newTerminalButton->setCursor(Qt::PointingHandCursor);
-  m_newTerminalButton->setPopupMode(QToolButton::DelayedPopup);
+  m_newTerminalButton->setPopupMode(QToolButton::MenuButtonPopup);
   m_newTerminalButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
   m_newTerminalButton->setFixedHeight(26);
+
+  auto *newTab = new QShortcut(
+      QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_QuoteLeft), this);
+  newTab->setContext(Qt::WidgetWithChildrenShortcut);
+  connect(newTab, &QShortcut::activated, this,
+          &TerminalTabWidget::onNewTerminalClicked);
 
   setupShellProfileMenu();
   m_newTerminalButton->setMenu(m_shellProfileMenu);
@@ -169,13 +206,24 @@ void TerminalTabWidget::setupToolbar() {
 void TerminalTabWidget::setupShellProfileMenu() {
   m_shellProfileMenu = new QMenu(this);
 
-  const QVector<ShellProfile> &profiles =
-      ShellProfileManager::instance().availableProfiles();
-  for (const ShellProfile &profile : profiles) {
-    QAction *action = m_shellProfileMenu->addAction(profile.name);
-    connect(action, &QAction::triggered, this,
-            [this, name = profile.name]() { onShellProfileSelected(name); });
-  }
+  connect(m_shellProfileMenu, &QMenu::aboutToShow, this, [this]() {
+    m_shellProfileMenu->clear();
+    QAction *layout = m_shellProfileMenu->addAction(
+        isSplit() ? tr("Merge Terminal Tabs") : tr("Split Terminal Right"));
+    layout->setObjectName("toggleTerminalSplit");
+    connect(layout, &QAction::triggered, this, [this]() {
+      if (isSplit())
+        unsplit();
+      else
+        splitHorizontal();
+    });
+    m_shellProfileMenu->addSeparator();
+    for (const QString &name : availableShellProfiles()) {
+      QAction *action = m_shellProfileMenu->addAction(name);
+      connect(action, &QAction::triggered, this,
+              [this, name]() { onShellProfileSelected(name); });
+    }
+  });
 }
 
 Terminal *TerminalTabWidget::addNewTerminal(const QString &workingDirectory,
@@ -183,20 +231,24 @@ Terminal *TerminalTabWidget::addNewTerminal(const QString &workingDirectory,
   QString workDir =
       workingDirectory.isEmpty() ? m_currentWorkingDirectory : workingDirectory;
   return addTerminalToTabWidget(
-      m_activeTabWidget ? m_activeTabWidget : m_tabWidget, workDir,
-      title.isEmpty() ? generateTerminalName() : title);
+      m_activeTabWidget, workDir,
+      title.isEmpty() ? generateTerminalName() : title,
+      ShellProfileManager::instance().defaultProfile());
 }
 
 Terminal *
 TerminalTabWidget::addNewTerminalWithProfile(const QString &profileName,
                                              const QString &workingDirectory) {
-  QTabWidget *target = m_activeTabWidget ? m_activeTabWidget : m_tabWidget;
-  Terminal *terminal = addTerminalToTabWidget(
-      target,
+  const ShellProfile profile =
+      ShellProfileManager::instance().profileByName(profileName);
+  if (!profile.isValid()) {
+    emit errorOccurred(tr("Unknown shell profile: %1").arg(profileName));
+    return nullptr;
+  }
+  return addTerminalToTabWidget(
+      m_activeTabWidget,
       workingDirectory.isEmpty() ? m_currentWorkingDirectory : workingDirectory,
-      generateTerminalName(profileName));
-  terminal->setShellProfileByName(profileName);
-  return terminal;
+      generateTerminalName(profileName), profile);
 }
 
 void TerminalTabWidget::connectTerminal(Terminal *terminal) {
@@ -220,12 +272,13 @@ void TerminalTabWidget::connectTerminal(Terminal *terminal) {
           [this](int) { updateRunningState(); });
 }
 
-Terminal *
-TerminalTabWidget::addTerminalToTabWidget(QTabWidget *tabWidget,
-                                          const QString &workingDirectory,
-                                          const QString &tabName) {
-
-  Terminal *terminal = new Terminal(this, workingDirectory);
+Terminal *TerminalTabWidget::addTerminalToTabWidget(
+    QTabWidget *tabWidget, const QString &workingDirectory,
+    const QString &tabName, const ShellProfile &profile) {
+  Terminal *terminal = new Terminal(this, workingDirectory, profile,
+                                    Terminal::ProfileMode::InteractiveShell);
+  if (!m_terminalBackground.isEmpty())
+    terminal->applyTheme(m_terminalBackground, m_terminalForeground);
   connectTerminal(terminal);
 
   int index = tabWidget->addTab(terminal, tabName);
@@ -249,48 +302,34 @@ void TerminalTabWidget::installTabCloseButton(QTabWidget *tabWidget,
   button->setFocusPolicy(Qt::NoFocus);
   button->setFixedSize(QSize(18, 18));
   button->setStyleSheet(m_tabCloseButtonStyle);
-  connect(button, &QToolButton::clicked, this, [this, terminal]() {
-    int index = m_tabWidget->indexOf(terminal);
-    if (index < 0 && m_splitTabWidget) {
-      const int splitIndex = m_splitTabWidget->indexOf(terminal);
-      if (splitIndex >= 0) {
-        index = m_tabWidget->count() + splitIndex;
-      }
-    }
-    closeTerminal(index);
-  });
+  connect(button, &QToolButton::clicked, terminal,
+          [this, terminal]() { requestCloseTerminal(terminal); });
   tabWidget->tabBar()->setTabButton(tabWidget->indexOf(terminal),
                                     QTabBar::RightSide, button);
 }
 
-Terminal *TerminalTabWidget::currentTerminal() {
-  QTabWidget *tabs = m_activeTabWidget ? m_activeTabWidget : m_tabWidget;
-  Terminal *terminal = qobject_cast<Terminal *>(tabs->currentWidget());
-  if (!terminal && tabs != m_tabWidget) {
-    terminal = qobject_cast<Terminal *>(m_tabWidget->currentWidget());
+Terminal *TerminalTabWidget::currentTerminal() const {
+  return qobject_cast<Terminal *>(m_activeTabWidget->currentWidget());
+}
+
+QTabWidget *TerminalTabWidget::paneFor(Terminal *terminal) const {
+  for (QTabWidget *tabs : {m_tabWidget, m_splitTabWidget}) {
+    if (terminal && tabs && tabs->indexOf(terminal) >= 0)
+      return tabs;
   }
-  return terminal;
+  return nullptr;
 }
 
 bool TerminalTabWidget::setCurrentTerminal(Terminal *terminal) {
-  if (!terminal) {
+  QTabWidget *tabs = paneFor(terminal);
+  if (!tabs)
     return false;
-  }
-  for (QTabWidget *tabs : {m_tabWidget, m_splitTabWidget}) {
-    if (!tabs) {
-      continue;
-    }
-    const int index = tabs->indexOf(terminal);
-    if (index >= 0) {
-      tabs->setCurrentIndex(index);
-      m_activeTabWidget = tabs;
-      terminal->refreshTerminalSize();
-      terminal->setFocus(Qt::OtherFocusReason);
-      updateRunningState();
-      return true;
-    }
-  }
-  return false;
+  tabs->setCurrentWidget(terminal);
+  m_activeTabWidget = tabs;
+  terminal->refreshTerminalSize();
+  terminal->setFocus(Qt::OtherFocusReason);
+  updateRunningState();
+  return true;
 }
 
 Terminal *TerminalTabWidget::terminalAt(int index) {
@@ -312,58 +351,64 @@ int TerminalTabWidget::terminalCount() const {
          (m_splitTabWidget ? m_splitTabWidget->count() : 0);
 }
 
-void TerminalTabWidget::closeTerminal(int index) {
-  if (index < 0 || index >= terminalCount()) {
+void TerminalTabWidget::requestCloseTerminal(Terminal *terminal) {
+  QTabWidget *tabs = paneFor(terminal);
+  if (!tabs)
     return;
-  }
 
-  QTabWidget *tabWidget = m_tabWidget;
-  int localIndex = index;
-  if (index >= m_tabWidget->count() && m_splitTabWidget) {
-    tabWidget = m_splitTabWidget;
-    localIndex = index - m_tabWidget->count();
+  // Only an explicit UI close asks. A process may finish or tabs may move
+  // while the dialog is open, so resolve the original terminal again.
+  if (hasRunningProgram(terminal)) {
+    const QString title = tabs->tabText(tabs->indexOf(terminal));
+    QPointer<Terminal> guard(terminal);
+    if (ThemedMessageBox::question(
+            this, tr("Close Terminal"),
+            tr("Closing “%1” will stop its running program. Close it?")
+                .arg(title)) != ThemedMessageBox::Yes ||
+        !guard)
+      return;
+    tabs = paneFor(terminal);
+    if (!tabs)
+      return;
   }
+  closeTerminal(tabs->indexOf(terminal) +
+                (tabs == m_tabWidget ? 0 : m_tabWidget->count()));
+}
 
+void TerminalTabWidget::removeTerminal(Terminal *terminal) {
+  QTabWidget *tabs = paneFor(terminal);
+  if (!tabs)
+    return;
+  {
+    // Removing a tab in the background must not activate its pane.
+    const QSignalBlocker blocker(tabs);
+    tabs->removeTab(tabs->indexOf(terminal));
+  }
+  terminal->shutdown();
+  terminal->deleteLater();
+}
+
+void TerminalTabWidget::closeTerminal(int index) {
   Terminal *terminal = terminalAt(index);
-  if (terminal) {
-    terminal->stopProcess();
-    terminal->stopShell();
-    tabWidget->removeTab(localIndex);
-    terminal->deleteLater();
-  }
+  if (!terminal)
+    return;
 
-  if (m_splitTabWidget && m_splitTabWidget->count() == 0) {
-    m_splitTabWidget->setParent(nullptr);
-    m_splitTabWidget->deleteLater();
-    m_splitTabWidget = nullptr;
-    m_activeTabWidget = m_tabWidget;
-  }
-
-  if (terminalCount() == 0) {
+  const bool hadFocus = terminal->isAncestorOf(QApplication::focusWidget());
+  removeTerminal(terminal);
+  if (m_splitTabWidget && (!m_tabWidget->count() || !m_splitTabWidget->count()))
+    unsplit();
+  if (!terminalCount())
     addNewTerminal();
-  }
+  if (hadFocus)
+    setCurrentTerminal(currentTerminal());
+  updateRunningState();
 }
 
 void TerminalTabWidget::closeAllTerminals() {
-  while (terminalCount() > 0) {
-    Terminal *terminal = terminalAt(0);
-    if (terminal) {
-      terminal->stopProcess();
-      terminal->stopShell();
-      QTabWidget *tabs =
-          m_tabWidget->indexOf(terminal) >= 0 ? m_tabWidget : m_splitTabWidget;
-      if (tabs) {
-        tabs->removeTab(tabs->indexOf(terminal));
-      }
-      terminal->deleteLater();
-    }
-  }
-  if (m_splitTabWidget) {
-    m_splitTabWidget->setParent(nullptr);
-    m_splitTabWidget->deleteLater();
-    m_splitTabWidget = nullptr;
-  }
-  m_activeTabWidget = m_tabWidget;
+  while (terminalCount() > 0)
+    removeTerminal(terminalAt(terminalCount() - 1));
+  unsplit();
+  updateRunningState();
 }
 
 void TerminalTabWidget::clearCurrentTerminal() {
@@ -376,17 +421,15 @@ void TerminalTabWidget::clearCurrentTerminal() {
 bool TerminalTabWidget::runFile(const QString &filePath,
                                 const QString &languageId) {
   Terminal *terminal = currentTerminal();
-  if (!terminal) {
+  if (!terminal || hasRunningProgram(terminal))
     terminal = addNewTerminal();
-  }
 
   bool result = terminal->runFile(filePath, languageId);
 
   if (result) {
     const QString ext = QFileInfo(filePath).suffix().toLower();
     if (ext == "py" || ext == "pyw" || ext == "pyi") {
-      int index = m_tabWidget->indexOf(terminal);
-      if (index >= 0) {
+      if (QTabWidget *tabs = paneFor(terminal)) {
         RunTemplateManager &manager = RunTemplateManager::instance();
         FileTemplateAssignment assignment =
             manager.getAssignmentForFile(filePath);
@@ -410,7 +453,7 @@ bool TerminalTabWidget::runFile(const QString &filePath,
         } else {
           tabName = tr("Python");
         }
-        m_tabWidget->setTabText(index, tabName);
+        tabs->setTabText(tabs->indexOf(terminal), tabName);
       }
     }
   }
@@ -423,9 +466,8 @@ void TerminalTabWidget::executeCommand(const QString &command,
                                        const QString &workingDirectory,
                                        const QMap<QString, QString> &env) {
   Terminal *terminal = currentTerminal();
-  if (!terminal) {
-    terminal = addNewTerminal();
-  }
+  if (!terminal || hasRunningProgram(terminal))
+    terminal = addNewTerminal(workingDirectory);
 
   terminal->executeCommand(command, args, workingDirectory, env);
 }
@@ -437,7 +479,7 @@ void TerminalTabWidget::appendNotice(const QString &text, bool isError) {
 }
 
 QString TerminalTabWidget::currentRunTranscript() const {
-  Terminal *terminal = const_cast<TerminalTabWidget *>(this)->currentTerminal();
+  Terminal *terminal = currentTerminal();
   return terminal ? terminal->runTranscript() : QString();
 }
 
@@ -452,16 +494,23 @@ void TerminalTabWidget::setWorkingDirectory(const QString &directory) {
   m_currentWorkingDirectory = directory;
 
   Terminal *terminal = currentTerminal();
-  if (terminal) {
+  if (terminal && !hasRunningProgram(terminal))
     terminal->setWorkingDirectory(directory);
-  }
 }
 
 void TerminalTabWidget::resetForWorkspace(const QString &directory) {
   m_currentWorkingDirectory =
       directory.isEmpty() ? QDir::currentPath() : QDir::cleanPath(directory);
-  m_terminalCounter = 0;
-  closeAllTerminals();
+  // Keep editors and running programs attached to their original sessions.
+  for (int i = terminalCount() - 1; i >= 0; --i) {
+    Terminal *terminal = terminalAt(i);
+    if (!hasRunningProgram(terminal))
+      removeTerminal(terminal);
+  }
+  if (m_splitTabWidget && (!m_tabWidget->count() || !m_splitTabWidget->count()))
+    unsplit();
+  if (!terminalCount())
+    m_terminalCounter = 0;
   addNewTerminal(m_currentWorkingDirectory);
 }
 
@@ -539,7 +588,7 @@ void TerminalTabWidget::applyTheme(const Theme &theme) {
             "QWidget#terminalToolbar QToolButton:hover { color: %1; "
             "background: %2; border-color: %2; }"
             "QWidget#terminalToolbar QToolButton:disabled { color: %3; }"
-            "QToolButton::menu-indicator { image: none; width: 0; }")
+            "QToolButton#newTerminalButton { padding-right: 18px; }")
             .arg(raised.name(), accent.name(), border.name()));
   }
 
@@ -549,6 +598,8 @@ void TerminalTabWidget::applyTheme(const Theme &theme) {
                                     "}")
                                 .arg(splitHandle));
 
+  m_terminalBackground = bg.name();
+  m_terminalForeground = text.name();
   for (int i = 0; i < terminalCount(); ++i) {
     Terminal *terminal = terminalAt(i);
     if (terminal) {
@@ -618,6 +669,10 @@ void TerminalTabWidget::applyTabStyle(QTabWidget *tabWidget,
               "  background-color: %4;"
               "  border-bottom: 2px solid %3;"
               "}"
+              "QTabBar[inactivePane=\"true\"]::tab:selected {"
+              "  color: %2;"
+              "  border-bottom-color: transparent;"
+              "}"
               "QTabBar::tab:hover {"
               "  color: %3;"
               "  background-color: %4;"
@@ -642,11 +697,12 @@ void TerminalTabWidget::splitHorizontal() {
   if (!m_splitTabWidget) {
     m_splitTabWidget = createTabWidget();
     m_splitTabWidget->setObjectName("terminalSplitTabs");
+    m_splitTabWidget->setStyleSheet(m_tabWidget->styleSheet());
     m_splitter->addWidget(m_splitTabWidget);
     m_splitter->setSizes({width() / 2, width() / 2});
   }
   m_activeTabWidget = m_splitTabWidget;
-  addNewTerminal(m_currentWorkingDirectory);
+  setCurrentTerminal(addNewTerminal(m_currentWorkingDirectory));
 }
 
 bool TerminalTabWidget::isSplit() const {
@@ -657,21 +713,35 @@ void TerminalTabWidget::unsplit() {
   if (!m_splitTabWidget) {
     return;
   }
-  while (m_splitTabWidget->count() > 0) {
-    QWidget *widget = m_splitTabWidget->widget(0);
-    QString label = m_splitTabWidget->tabText(0);
-    QIcon icon = m_splitTabWidget->tabIcon(0);
-    m_splitTabWidget->removeTab(0);
-    int index = m_tabWidget->addTab(widget, icon, label);
-    if (Terminal *terminal = qobject_cast<Terminal *>(widget)) {
+  Terminal *selected = currentTerminal();
+  if (!selected)
+    selected = qobject_cast<Terminal *>(m_splitTabWidget->currentWidget());
+  const bool hadFocus =
+      selected && selected->isAncestorOf(QApplication::focusWidget());
+  QTabWidget *split = m_splitTabWidget;
+  m_activeTabWidget = m_tabWidget;
+  m_splitTabWidget = nullptr;
+  {
+    const QSignalBlocker left(m_tabWidget);
+    const QSignalBlocker right(split);
+    while (split->count() > 0) {
+      auto *terminal = qobject_cast<Terminal *>(split->widget(0));
+      const QString label = split->tabText(0);
+      const QIcon icon = split->tabIcon(0);
+      const QString tip = split->tabToolTip(0);
+      split->removeTab(0);
+      const int i = m_tabWidget->addTab(terminal, icon, label);
+      m_tabWidget->setTabToolTip(i, tip);
       installTabCloseButton(m_tabWidget, terminal);
     }
-    m_tabWidget->setCurrentIndex(index);
+    if (selected)
+      m_tabWidget->setCurrentWidget(selected);
   }
-  m_splitTabWidget->setParent(nullptr);
-  m_splitTabWidget->deleteLater();
-  m_splitTabWidget = nullptr;
-  m_activeTabWidget = m_tabWidget;
+  split->setParent(nullptr);
+  split->deleteLater();
+  if (hadFocus)
+    setCurrentTerminal(selected);
+  updateRunningState();
 }
 
 QStringList TerminalTabWidget::availableShellProfiles() const {
@@ -683,7 +753,9 @@ QStringList TerminalTabWidget::availableShellProfiles() const {
   return names;
 }
 
-void TerminalTabWidget::onNewTerminalClicked() { addNewTerminal(); }
+void TerminalTabWidget::onNewTerminalClicked() {
+  setCurrentTerminal(addNewTerminal());
+}
 
 void TerminalTabWidget::onClearTerminalClicked() { clearCurrentTerminal(); }
 
@@ -691,11 +763,8 @@ void TerminalTabWidget::onCloseButtonClicked() { emit closeRequested(); }
 
 void TerminalTabWidget::onTabCloseRequested(int index) {
   QTabWidget *tabs = qobject_cast<QTabWidget *>(sender());
-  if (tabs == m_splitTabWidget) {
-    closeTerminal(m_tabWidget->count() + index);
-    return;
-  }
-  closeTerminal(index);
+  if (tabs)
+    requestCloseTerminal(qobject_cast<Terminal *>(tabs->widget(index)));
 }
 
 void TerminalTabWidget::onCurrentTabChanged(int index) {
@@ -724,9 +793,19 @@ void TerminalTabWidget::updateRunningState() {
   bool canStopProcess = terminal && terminal->canInterruptActiveProcess();
   m_killButton->setEnabled(canStopProcess);
 
-  auto updateTabs = [](QTabWidget *tabs) {
+  auto updateTabs = [this](QTabWidget *tabs) {
     if (!tabs) {
       return;
+    }
+    // Both panes have a selected tab. Only the toolbar's target gets the
+    // accent underline, including while focus is in the editor or toolbar.
+    QTabBar *bar = tabs->tabBar();
+    const bool inactive = tabs != m_activeTabWidget;
+    if (bar->property("inactivePane").toBool() != inactive) {
+      bar->setProperty("inactivePane", inactive);
+      bar->style()->unpolish(bar);
+      bar->style()->polish(bar);
+      bar->update();
     }
     for (int i = 0; i < tabs->count(); ++i) {
       Terminal *t = qobject_cast<Terminal *>(tabs->widget(i));
@@ -742,7 +821,7 @@ void TerminalTabWidget::updateRunningState() {
 }
 
 void TerminalTabWidget::onShellProfileSelected(const QString &profileName) {
-  addNewTerminalWithProfile(profileName);
+  setCurrentTerminal(addNewTerminalWithProfile(profileName));
 }
 
 void TerminalTabWidget::onTerminalLinkClicked(const QString &link) {

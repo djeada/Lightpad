@@ -11,6 +11,7 @@ void MainWindow::setProjectRootPath(const QString &path) {
   QString previousRoot = m_projectRootPath;
   if (previousRoot != normalizedPath) {
     if (!previousRoot.isEmpty()) {
+      detachWorkspaceRuns();
       persistTreeStateToSettings();
       if (m_globalSettingsLoaded) {
         SettingsManager::instance().saveSettings();

@@ -126,6 +126,19 @@ Most of these are also in the **Go** menu.
 | `F3` | Next diff change when diff viewer is focused |
 | `Shift+F3` | Previous diff change when diff viewer is focused |
 
+## Integrated terminal
+
+| Shortcut | Action |
+|----------|--------|
+| `` Ctrl+Shift+` `` | Open another terminal while the panel has focus |
+| `Ctrl+Shift+F` | Find in the current terminal, starting with selected text |
+| `Enter` / `Shift+Enter` | Next / previous match in the search bar |
+| `Esc` | Close terminal search |
+| `Ctrl+Shift+C` / `Ctrl+Insert` | Copy the selection |
+| `Ctrl+Shift+V` / `Shift+Insert` | Paste, including in a full-screen editor |
+| `Shift` + drag | Select locally when a terminal program captures the mouse |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Increase / decrease / reset terminal font size |
+
 ## AI Assistant
 
 See [AI_ASSISTANT.md](AI_ASSISTANT.md).
@@ -173,6 +186,13 @@ When VIM mode is enabled, the editor uses modal editing that follows Vim's behav
 
 > **Note:** While VIM mode is active, Vim's own `Ctrl` keys take priority over application shortcuts in the editor. In Normal/Visual mode that is `Ctrl+A B D E F G I L O Q R U V W X Y ] [`; in Insert mode `Ctrl+A D E H N O P R T U V W Y [ ]`. Other shortcuts (for example `Ctrl+S`) keep working.
 > Use `:set novim` to disable VIM mode, `:set vim` to re-enable it, or disable VIM mode in preferences.
+
+| Lightpad Vim command | Action |
+| --- | --- |
+| `:VimSetup` | Choose startup files, try local plugins or edit Lightpad’s vimrc |
+| `:Vim` / `:Nvim` | [Open the installed editor with its own plugins](USER_MANUAL.md#vim-and-neovim-plugins) |
+| `:MarkdownPreview` | Preview the current Markdown document in Lightpad |
+| `:LatexBuild` | Open the LaTeX build panel in Lightpad |
 
 ### Motions
 
@@ -337,7 +357,7 @@ Folds work like Vim's manual folds (`foldmethod=manual`). `zf{motion}`, `zF`, `{
 
 ### Mappings, Abbreviations and the vimrc
 
-`:map`, `:noremap` and their mode-specific forms (`n` Normal, `x`/`v` Visual, `o` Operator-pending, `i` Insert, `c` Command-line, `!` Insert and Command-line) define key mappings with Vim's rules: `noremap` right-hand sides are not mapped again, a right-hand side that starts with its own left-hand side is safe, counts and registers apply to the mapped command, keys that complete a command (`f{c}`, `r{c}`, `"{r}`, ...) are never remapped, `:normal!` ignores mappings, and macros record the keys you typed. When one mapping is a prefix of a longer one, Lightpad waits `timeoutlen` milliseconds (default 1000) for the next key, so `:inoremap jk <Esc>` works as expected. `<Leader>`/`<LocalLeader>` (set with `:let mapleader`), `<Space>`, `<Bar>`, `<Nop>`, `<silent>`, `<nowait>` and `<expr>` are supported; `<Plug>` mappings have no plugins to call and do nothing.
+`:map`, `:noremap` and their mode-specific forms (`n` Normal, `x`/`v` Visual, `o` Operator-pending, `i` Insert, `c` Command-line, `!` Insert and Command-line) define key mappings with Vim's rules: `noremap` right-hand sides are not mapped again, a right-hand side that starts with its own left-hand side is safe, counts and registers apply to the mapped command, keys that complete a command (`f{c}`, `r{c}`, `"{r}`, ...) are never remapped, `:normal!` ignores mappings, and macros record the keys you typed. When one mapping is a prefix of a longer one, Lightpad waits `timeoutlen` milliseconds (default 1000) for the next key, so `:inoremap jk <Esc>` works as expected. `<Leader>`/`<LocalLeader>` (set with `:let mapleader`), `<Space>`, `<Bar>`, `<Nop>`, `<silent>`, `<nowait>` and `<expr>` are supported; the built-in mode cannot resolve plugin `<Plug>` mappings. Use `:Vim` or `:Nvim` to run plugin mappings in the installed editor.
 
 `:iabbrev teh the` expands an abbreviation when a non-keyword character, `Enter`, `Esc` or `Ctrl+]` follows it; `:cabbrev` does the same on the command line.
 

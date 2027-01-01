@@ -8,6 +8,7 @@
 #include "styleddialog.h"
 #include <QStackedWidget>
 
+#include <QAction>
 #include <QColorDialog>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -931,6 +932,25 @@ void Preferences::buildUi() {
 
   m_finalNewlineCheck = new QCheckBox("Insert final newline on save", this);
   mainLayout->addWidget(m_finalNewlineCheck);
+
+  if (m_mainWindow) {
+    auto *row = new QHBoxLayout;
+    if (auto *toggle =
+            m_mainWindow->findChild<QAction *>("actionToggle_Vim_Mode")) {
+      auto *vim = new QCheckBox(tr("Built-in Vim mode"), this);
+      vim->setChecked(toggle->isChecked());
+      connect(vim, &QCheckBox::clicked, toggle, &QAction::trigger);
+      connect(toggle, &QAction::toggled, vim, &QCheckBox::setChecked);
+      row->addWidget(vim);
+    }
+    if (auto *setup = m_mainWindow->findChild<QAction *>("actionVim_Setup")) {
+      auto *button = new QPushButton(setup->text(), this);
+      connect(button, &QPushButton::clicked, setup, &QAction::trigger);
+      row->addWidget(button);
+    }
+    row->addStretch();
+    mainLayout->addLayout(row);
+  }
 
   mainLayout->addSpacing(8);
 

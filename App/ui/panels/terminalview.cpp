@@ -95,6 +95,11 @@ TerminalView::TerminalView(QWidget *parent)
       m_selection("#213a35"), m_border("#263832"), m_glow("#7dffb2"),
       m_scanlines(false), m_glowIntensity(0.3) {
   setFrameShape(QFrame::NoFrame);
+  connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this]() {
+    // Qt invalidates only its narrow text cursor when a cursor moves.
+    if (m_caret != Caret::Native)
+      viewport()->update();
+  });
   viewport()->setAttribute(Qt::WA_Hover, true);
   viewport()->setAutoFillBackground(false);
   setAttribute(Qt::WA_Hover, true);
@@ -126,6 +131,43 @@ void TerminalView::setVisualTheme(const QColor &background,
   viewport()->update();
 }
 
+void TerminalView::setCaret(Caret caret) {
+  if (m_caret == caret)
+    return;
+  m_caret = caret;
+  setCursorWidth(caret == Caret::Native ? 2 : 0);
+  viewport()->update();
+}
+
+void TerminalView::setPreeditText(const QString &text) {
+  if (m_preeditText == text)
+    return;
+  m_preeditText = text;
+  viewport()->update();
+}
+
+QVariant TerminalView::inputMethodQuery(Qt::InputMethodQuery query) const {
+  if (isReadOnly() && testAttribute(Qt::WA_InputMethodEnabled)) {
+    // The PTY owns its buffer. Do not expose scrollback as editable text.
+    switch (query) {
+    case Qt::ImEnabled:
+      return true;
+    case Qt::ImSurroundingText:
+    case Qt::ImTextBeforeCursor:
+    case Qt::ImTextAfterCursor:
+    case Qt::ImCurrentSelection:
+      return QString();
+    case Qt::ImCursorPosition:
+    case Qt::ImAbsolutePosition:
+    case Qt::ImAnchorPosition:
+      return 0;
+    default:
+      break;
+    }
+  }
+  return QPlainTextEdit::inputMethodQuery(query);
+}
+
 void TerminalView::paintEvent(QPaintEvent *event) {
   {
     QPainter backgroundPainter(viewport());
@@ -141,7 +183,17 @@ void TerminalView::paintEvent(QPaintEvent *event) {
   painter.fillRect(QRect(0, 0, 2, r.height()), withAlpha(m_accent, 0.45));
 
   const QRect cursor = cursorRect();
-  if (cursor.isValid() && hasFocus() && cursorWidth() > 0) {
+  if (m_caret != Caret::Native && m_caret != Caret::Hidden && hasFocus() &&
+      !textCursor().hasSelection()) {
+    QRect cell = cursor;
+    cell.setWidth(m_caret == Caret::Bar
+                      ? 2
+                      : qMax(1, fontMetrics().horizontalAdvance('M')));
+    if (m_caret == Caret::Underline)
+      cell.setTop(cell.bottom() - 1);
+    painter.fillRect(cell, m_caret == Caret::Block ? withAlpha(m_accent, 0.60)
+                                                  : m_accent);
+  } else if (m_caret == Caret::Native && cursor.isValid() && hasFocus()) {
     QColor row = withAlpha(m_accent, 0.025 + 0.030 * m_glowIntensity);
     painter.fillRect(QRect(0, cursor.y(), r.width(), cursor.height()), row);
 
@@ -155,6 +207,19 @@ void TerminalView::paintEvent(QPaintEvent *event) {
     for (int y = r.top(); y < r.bottom(); y += 5) {
       painter.drawLine(r.left(), y, r.right(), y);
     }
+  }
+
+  if (!m_preeditText.isEmpty() && hasFocus()) {
+    QRect box = cursor;
+    box.setWidth(
+        qMin(r.width(), fontMetrics().horizontalAdvance(m_preeditText) + 2));
+    if (box.right() > r.right())
+      box.moveRight(r.right());
+    painter.fillRect(box, m_background);
+    painter.setPen(m_foreground);
+    painter.drawText(box, Qt::AlignVCenter | Qt::TextSingleLine, m_preeditText);
+    painter.setPen(m_accent);
+    painter.drawLine(box.bottomLeft(), box.bottomRight());
   }
 }
 

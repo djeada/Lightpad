@@ -6,6 +6,8 @@
 #ifndef Q_OS_WIN
 #include "terminalpty.h"
 #endif
+#include "terminalcells.h"
+#include "terminalsearch.h"
 #include "terminalview.h"
 #include "ui_terminal.h"
 
@@ -18,6 +20,7 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetrics>
+#include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
@@ -25,7 +28,6 @@
 #include <QProcessEnvironment>
 #include <QResizeEvent>
 #include <QScrollBar>
-#include <QSet>
 #include <QSizePolicy>
 #include <QStandardPaths>
 #include <QTextBlock>
@@ -56,17 +58,6 @@ const QLatin1String kPromptSuffixes[] = {
     QLatin1String("? "),  QLatin1String(": "), QLatin1String("> "),
     QLatin1String("$ "),  QLatin1String("# "), QLatin1String(">>> "),
     QLatin1String("... ")};
-
-constexpr char16_t kWideCellPlaceholder = 0x200B;
-
-bool isWideCharacter(char16_t c) {
-  return (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0x303E) ||
-         (c >= 0x3041 && c <= 0x33FF) || (c >= 0x3400 && c <= 0x4DBF) ||
-         (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xA000 && c <= 0xA4CF) ||
-         (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) ||
-         (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60) ||
-         (c >= 0xFFE0 && c <= 0xFFE6);
-}
 
 QString normalizeInputText(QString text) {
   text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
@@ -168,7 +159,8 @@ int findTrailingIncompleteEscapeStart(const QString &text) {
 }
 } // namespace
 
-Terminal::Terminal(QWidget *parent, const QString &workingDirectory)
+Terminal::Terminal(QWidget *parent, const QString &workingDirectory,
+                   const ShellProfile &program, ProfileMode mode)
     : QWidget(parent), ui(new Ui::Terminal), m_process(nullptr),
 #ifndef Q_OS_WIN
       m_shellPty(nullptr),
@@ -176,21 +168,23 @@ Terminal::Terminal(QWidget *parent, const QString &workingDirectory)
       m_runProcess(nullptr), m_restartTimer(nullptr),
       m_workingDirectory(workingDirectory), m_historyIndex(0),
       m_processRunning(false), m_shellStopRequested(false),
-      m_restartShellAfterRun(false), m_autoRestartEnabled(true),
+      m_restartShellAfterRun(false),
+      m_oneShot(program.isValid() && mode == ProfileMode::Program),
+      m_autoRestartEnabled(!m_oneShot),
       m_restartAttempts(0), m_backgroundColor("#0e1116"),
       m_textColor("#e6edf3"), m_errorColor("#f44336"), m_linkColor("#58a6ff"),
       m_scrollbackLines(kDefaultScrollbackLines), m_linkDetectionEnabled(true),
       m_urlRegex(R"((https?://|ftp://|file://)[^\s<>\"\'\]\)]+)"),
       m_inputStartPosition(0), m_ansiForeground(m_textColor), m_ansiRow(0),
       m_ansiColumn(0), m_ansiBold(false), m_ansiDim(false), m_ansiItalic(false),
-      m_ansiUnderline(false), m_ansiInverse(false), m_ansiStrikeOut(false),
-      m_ansiHidden(false), m_alternateScreenActive(false),
+      m_ansiInverse(false), m_ansiStrikeOut(false), m_ansiHidden(false),
+      m_alternateScreenActive(false),
       m_terminalColumns(80), m_terminalRows(24), m_screenTop(0), m_scrollTop(0),
       m_scrollBottom(-1), m_autoWrap(true), m_insertMode(false),
       m_applicationCursorKeys(false), m_bracketedPaste(false),
       m_cursorShown(true), m_processingPtyOutput(false),
       m_charsetG0Graphics(false), m_charsetG1Graphics(false), m_shiftOut(false),
-      m_wheelRemainder(0), m_ptyDecoder(QStringDecoder::Utf8),
+      m_ptyDecoder(QStringDecoder::Utf8),
       m_savedPrimaryInputStartPosition(0), m_savedPrimaryScreenTop(0),
       m_savedPrimaryAnsiRow(0), m_savedPrimaryAnsiColumn(0),
       m_baseFontSize(kDefaultFontSize), m_contextMenu(nullptr),
@@ -200,7 +194,9 @@ Terminal::Terminal(QWidget *parent, const QString &workingDirectory)
       m_inputIndicatorDebounceTimer(nullptr) {
   ui->setupUi(this);
 
-  m_shellProfile = ShellProfileManager::instance().defaultProfile();
+  m_shellProfile = program.isValid()
+                       ? program
+                       : ShellProfileManager::instance().defaultProfile();
 
   m_restartTimer = new QTimer(this);
   m_restartTimer->setSingleShot(true);
@@ -217,7 +213,7 @@ Terminal::Terminal(QWidget *parent, const QString &workingDirectory)
 }
 
 Terminal::~Terminal() {
-
+  m_closing = true;
   m_autoRestartEnabled = false;
   if (m_restartTimer) {
     m_restartTimer->stop();
@@ -287,12 +283,15 @@ void Terminal::resetAnsiState() {
   m_ansiBold = false;
   m_ansiDim = false;
   m_ansiItalic = false;
-  m_ansiUnderline = false;
+  m_ansiUnderline = QTextCharFormat::NoUnderline;
+  m_ansiUnderlineColor = QColor();
+  m_lastGraphic.clear();
   m_ansiInverse = false;
   m_ansiStrikeOut = false;
   m_ansiHidden = false;
   m_autoWrap = true;
   m_insertMode = false;
+  resetInputReporting();
 }
 
 QTextCharFormat Terminal::currentAnsiFormat() const {
@@ -325,8 +324,10 @@ QTextCharFormat Terminal::currentAnsiFormat() const {
   if (m_ansiItalic) {
     fmt.setFontItalic(true);
   }
-  if (m_ansiUnderline) {
-    fmt.setFontUnderline(true);
+  if (m_ansiUnderline != QTextCharFormat::NoUnderline) {
+    fmt.setUnderlineStyle(m_ansiUnderline);
+    if (m_ansiUnderlineColor.isValid())
+      fmt.setUnderlineColor(m_ansiUnderlineColor);
   }
   if (m_ansiStrikeOut) {
     fmt.setFontStrikeOut(true);
@@ -347,31 +348,26 @@ void Terminal::ensureAnsiLineExists(int row) {
   }
 }
 
-QTextCursor Terminal::ansiCursor(bool padToColumn) {
+QTextBlock Terminal::ansiLine() {
   m_ansiRow = qMax(0, m_ansiRow);
   m_ansiColumn = qMax(0, m_ansiColumn);
   ensureAnsiLineExists(m_ansiRow);
+  return ui->textEdit->document()->findBlockByNumber(m_ansiRow);
+}
 
-  QTextDocument *doc = ui->textEdit->document();
-  QTextBlock block = doc->findBlockByNumber(m_ansiRow);
+QTextCursor Terminal::ansiCursor() {
+  const QTextBlock block = ansiLine();
   QTextCursor cursor(block);
-
-  const int blockLength = block.length() - 1;
-  if (padToColumn && blockLength < m_ansiColumn) {
-    cursor.movePosition(QTextCursor::EndOfBlock);
-    cursor.insertText(QString(m_ansiColumn - blockLength, ' '),
-                      QTextCharFormat());
-    block = cursor.block();
-  }
-
-  cursor.setPosition(block.position() + qMin(m_ansiColumn, block.length() - 1));
+  const TerminalCells cells(block.text());
+  cursor.setPosition(block.position() + cells.offset(m_ansiColumn));
   return cursor;
 }
 
 void Terminal::syncAnsiCursor(const QTextCursor &cursor) {
-  QTextBlock block = cursor.block();
+  const QTextBlock block = cursor.block();
   m_ansiRow = qMax(0, block.blockNumber());
-  m_ansiColumn = qMax(0, cursor.position() - block.position());
+  m_ansiColumn =
+      TerminalCells(block.text().left(cursor.positionInBlock())).width();
 }
 
 void Terminal::syncAnsiCursorToDocumentEnd() {
@@ -407,6 +403,7 @@ void Terminal::enterAlternateScreen() {
   const int screenRow = m_ansiRow - m_screenTop;
   clearDocument();
   ui->textEdit->setDecorationsEnabled(false);
+  setCursorShown(m_cursorShown);
   m_screenTop = 0;
   m_ansiRow = qBound(0, screenRow, screenRows() - 1);
 }
@@ -424,6 +421,8 @@ void Terminal::leaveAlternateScreen() {
   }
   m_savedPrimaryScreen = QTextDocumentFragment();
   m_alternateScreenActive = false;
+  m_cursorStyle = 0;
+  setCursorShown(true);
   m_scrollTop = 0;
   m_scrollBottom = -1;
   m_screenTop = m_savedPrimaryScreenTop;
@@ -470,8 +469,7 @@ void Terminal::copySelectionToClipboard() const {
     return;
   }
 
-  QString text = normalizeInputText(cursor.selectedText());
-  text.remove(QChar(kWideCellPlaceholder));
+  const QString text = normalizeInputText(cursor.selectedText());
   QApplication::clipboard()->setText(text);
 }
 
@@ -487,13 +485,13 @@ void Terminal::insertInputText(const QString &text) {
 }
 
 void Terminal::pasteClipboardText() {
-  const QString text = QApplication::clipboard()->text();
-  if (text.isEmpty()) {
-    return;
-  }
+  pasteText(QApplication::clipboard()->text());
+}
 
-  if (isPtyShellActive() &&
-      !(m_runProcess && m_runProcess->state() != QProcess::NotRunning)) {
+void Terminal::pasteText(const QString &text) {
+  if (text.isEmpty() || (m_oneShot && !isRunning()))
+    return;
+  if (isPtyShellActive() && !hasActiveRunProcess()) {
     placeCaretAtAnsiCursor();
     scrollToBottom();
     writeToShell(ptyPasteData(text, m_bracketedPaste));
@@ -504,16 +502,18 @@ void Terminal::pasteClipboardText() {
 }
 
 QByteArray Terminal::ptyPasteData(const QString &text, bool bracketed) {
-
   QString pasted = normalizeInputText(text);
-  pasted.remove(QChar(kWideCellPlaceholder));
   pasted.replace(QStringLiteral("\r\n"), QStringLiteral("\r"));
   pasted.replace(QLatin1Char('\n'), QLatin1Char('\r'));
-  if (bracketed) {
-
-    pasted.remove(QStringLiteral("\x1b[201~"));
+  pasted.remove(QStringLiteral("\x1b[200~"));
+  pasted.remove(QStringLiteral("\x1b[201~"));
+  // Treat clipboard content as text. Even nested delimiters cannot end
+  // bracketed paste early when control bytes are filtered after removal.
+  pasted.removeIf([](QChar ch) {
+    return ch.category() == QChar::Other_Control && ch != '\t' && ch != '\r';
+  });
+  if (bracketed && !pasted.isEmpty())
     pasted = QStringLiteral("\x1b[200~") + pasted + QStringLiteral("\x1b[201~");
-  }
   return pasted.toUtf8();
 }
 
@@ -621,19 +621,9 @@ bool Terminal::handleCommonInputKey(QKeyEvent *keyEvent) {
   }
 
   case Qt::Key_C:
-    if (ctrl && shift) {
-      copySelectionToClipboard();
-      return true;
-    }
+  case Qt::Key_D:
     if (ctrl)
       return false;
-    break;
-
-  case Qt::Key_V:
-    if ((ctrl && shift) || keyEvent->matches(QKeySequence::Paste)) {
-      pasteClipboardText();
-      return true;
-    }
     break;
 
   case Qt::Key_X:
@@ -665,71 +655,26 @@ bool Terminal::handleCommonInputKey(QKeyEvent *keyEvent) {
     break;
 
   case Qt::Key_W:
-    if (ctrl) {
-      QTextCursor cursor = ui->textEdit->textCursor();
-      if (cursor.position() <= m_inputStartPosition) {
-        return true;
-      }
-      cursor.movePosition(QTextCursor::WordLeft, QTextCursor::KeepAnchor);
-      if (cursor.position() < m_inputStartPosition) {
-        cursor.setPosition(cursor.anchor());
-        cursor.setPosition(m_inputStartPosition, QTextCursor::KeepAnchor);
-
-        int a = cursor.anchor(), p = cursor.position();
-        cursor.setPosition(p);
-        cursor.setPosition(a, QTextCursor::KeepAnchor);
-      }
-      cursor.removeSelectedText();
-      ui->textEdit->setTextCursor(cursor);
-      return true;
-    }
-    break;
-
   case Qt::Key_U:
-    if (ctrl) {
-      QTextCursor cursor = ui->textEdit->textCursor();
-      int pos = cursor.position();
-      if (pos <= m_inputStartPosition) {
-        return true;
-      }
-      cursor.setPosition(m_inputStartPosition);
-      cursor.setPosition(pos, QTextCursor::KeepAnchor);
-      cursor.removeSelectedText();
-      ui->textEdit->setTextCursor(cursor);
-      return true;
-    }
-    break;
-
   case Qt::Key_K:
     if (ctrl) {
       QTextCursor cursor = ui->textEdit->textCursor();
-      cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
-      if (cursor.hasSelection()) {
-        cursor.removeSelectedText();
+      if (cursor.position() < m_inputStartPosition)
+        return true;
+      // The selection anchor can be in earlier output. Kill only from the
+      // active end, and never move the deletion range across the prompt.
+      cursor.clearSelection();
+      if (keyEvent->key() == Qt::Key_K) {
+        cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+      } else {
+        if (keyEvent->key() == Qt::Key_W)
+          cursor.movePosition(QTextCursor::WordLeft, QTextCursor::KeepAnchor);
+        if (keyEvent->key() == Qt::Key_U ||
+            cursor.position() < m_inputStartPosition)
+          cursor.setPosition(m_inputStartPosition, QTextCursor::KeepAnchor);
       }
+      cursor.removeSelectedText();
       ui->textEdit->setTextCursor(cursor);
-      return true;
-    }
-    break;
-
-  case Qt::Key_Plus:
-  case Qt::Key_Equal:
-    if (ctrl) {
-      zoomIn();
-      return true;
-    }
-    break;
-
-  case Qt::Key_Minus:
-    if (ctrl) {
-      zoomOut();
-      return true;
-    }
-    break;
-
-  case Qt::Key_0:
-    if (ctrl) {
-      zoomReset();
       return true;
     }
     break;
@@ -807,268 +752,7 @@ QString Terminal::shellCurrentDirectory() const {
 }
 
 void Terminal::placeCaretAtAnsiCursor() {
-  ui->textEdit->setTextCursor(ansiCursor(false));
-}
-
-bool Terminal::shouldTerminalConsumeShortcut(QKeyEvent *keyEvent) const {
-  const Qt::KeyboardModifiers mods =
-      keyEvent->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier |
-                               Qt::AltModifier | Qt::MetaModifier);
-  const int key = keyEvent->key();
-
-  if (mods == Qt::ControlModifier) {
-
-    if (key >= Qt::Key_A && key <= Qt::Key_Z) {
-      return true;
-    }
-    switch (key) {
-    case Qt::Key_BracketLeft:
-    case Qt::Key_BracketRight:
-    case Qt::Key_Backslash:
-    case Qt::Key_Underscore:
-    case Qt::Key_Slash:
-    case Qt::Key_Space:
-    case Qt::Key_Left:
-    case Qt::Key_Right:
-    case Qt::Key_Up:
-    case Qt::Key_Down:
-    case Qt::Key_Home:
-    case Qt::Key_End:
-    case Qt::Key_Delete:
-    case Qt::Key_Backspace:
-
-    case Qt::Key_Plus:
-    case Qt::Key_Equal:
-    case Qt::Key_Minus:
-    case Qt::Key_0:
-      return true;
-    default:
-      return false;
-    }
-  }
-
-  if (mods == (Qt::ControlModifier | Qt::ShiftModifier)) {
-    return key == Qt::Key_C || key == Qt::Key_V;
-  }
-
-  if (mods == Qt::AltModifier ||
-      mods == (Qt::AltModifier | Qt::ShiftModifier)) {
-    return !keyEvent->text().isEmpty() || key == Qt::Key_Left ||
-           key == Qt::Key_Right || key == Qt::Key_Backspace;
-  }
-
-  if (mods == Qt::NoModifier || mods == Qt::ShiftModifier) {
-    return key < Qt::Key_F1 || key > Qt::Key_F35;
-  }
-
-  return false;
-}
-
-QByteArray Terminal::ptyKeySequence(QKeyEvent *keyEvent) const {
-  const Qt::KeyboardModifiers mods = keyEvent->modifiers();
-  const bool ctrl = mods & Qt::ControlModifier;
-  const bool shift = mods & Qt::ShiftModifier;
-  const bool alt = mods & Qt::AltModifier;
-  const int key = keyEvent->key();
-  const int modifierCode = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
-
-  auto cursorKey = [&](char final) {
-    if (modifierCode > 1) {
-      return QStringLiteral("\x1b[1;%1%2")
-          .arg(modifierCode)
-          .arg(QLatin1Char(final))
-          .toLatin1();
-    }
-    return QByteArray(m_applicationCursorKeys ? "\x1bO" : "\x1b[") + final;
-  };
-  auto tildeKey = [&](int number) {
-    if (modifierCode > 1) {
-      return QStringLiteral("\x1b[%1;%2~")
-          .arg(number)
-          .arg(modifierCode)
-          .toLatin1();
-    }
-    return QStringLiteral("\x1b[%1~").arg(number).toLatin1();
-  };
-  auto functionKey = [&](char final) {
-    if (modifierCode > 1) {
-      return QStringLiteral("\x1b[1;%1%2")
-          .arg(modifierCode)
-          .arg(QLatin1Char(final))
-          .toLatin1();
-    }
-    return QByteArray("\x1bO") + final;
-  };
-
-  switch (key) {
-  case Qt::Key_Up:
-    return cursorKey('A');
-  case Qt::Key_Down:
-    return cursorKey('B');
-  case Qt::Key_Right:
-    return cursorKey('C');
-  case Qt::Key_Left:
-    return cursorKey('D');
-  case Qt::Key_Home:
-    return cursorKey('H');
-  case Qt::Key_End:
-    return cursorKey('F');
-  case Qt::Key_Insert:
-    return tildeKey(2);
-  case Qt::Key_Delete:
-    return tildeKey(3);
-  case Qt::Key_PageUp:
-    return tildeKey(5);
-  case Qt::Key_PageDown:
-    return tildeKey(6);
-  case Qt::Key_F1:
-    return functionKey('P');
-  case Qt::Key_F2:
-    return functionKey('Q');
-  case Qt::Key_F3:
-    return functionKey('R');
-  case Qt::Key_F4:
-    return functionKey('S');
-  case Qt::Key_F5:
-    return tildeKey(15);
-  case Qt::Key_F6:
-    return tildeKey(17);
-  case Qt::Key_F7:
-    return tildeKey(18);
-  case Qt::Key_F8:
-    return tildeKey(19);
-  case Qt::Key_F9:
-    return tildeKey(20);
-  case Qt::Key_F10:
-    return tildeKey(21);
-  case Qt::Key_F11:
-    return tildeKey(23);
-  case Qt::Key_F12:
-    return tildeKey(24);
-  case Qt::Key_Return:
-  case Qt::Key_Enter:
-    return alt ? QByteArray("\x1b\r") : QByteArray("\r");
-  case Qt::Key_Backspace:
-    if (ctrl) {
-      return QByteArray("\x08");
-    }
-    return alt ? QByteArray("\x1b\x7f") : QByteArray("\x7f");
-  case Qt::Key_Tab:
-    return QByteArray("\t");
-  case Qt::Key_Backtab:
-    return QByteArray("\x1b[Z");
-  case Qt::Key_Escape:
-    return QByteArray("\x1b");
-  default:
-    break;
-  }
-
-  const QByteArray prefix = alt ? QByteArray("\x1b") : QByteArray();
-  if (ctrl) {
-    if (key >= Qt::Key_A && key <= Qt::Key_Z) {
-      return prefix + QByteArray(1, char(key - Qt::Key_A + 1));
-    }
-    switch (key) {
-    case Qt::Key_Space:
-    case Qt::Key_At:
-    case Qt::Key_2:
-      return prefix + QByteArray(1, '\0');
-    case Qt::Key_BracketLeft:
-    case Qt::Key_3:
-      return prefix + QByteArray("\x1b");
-    case Qt::Key_Backslash:
-    case Qt::Key_4:
-      return prefix + QByteArray("\x1c");
-    case Qt::Key_BracketRight:
-    case Qt::Key_5:
-      return prefix + QByteArray("\x1d");
-    case Qt::Key_AsciiCircum:
-    case Qt::Key_6:
-      return prefix + QByteArray("\x1e");
-    case Qt::Key_Underscore:
-    case Qt::Key_Slash:
-    case Qt::Key_7:
-      return prefix + QByteArray("\x1f");
-    default:
-      break;
-    }
-  }
-
-  const QString text = keyEvent->text();
-  if (text.isEmpty()) {
-    return QByteArray();
-  }
-  if (alt && !text.startsWith(QChar('\x1b'))) {
-    return prefix + text.toUtf8();
-  }
-  return text.toUtf8();
-}
-
-bool Terminal::handlePtyKeyPress(QKeyEvent *keyEvent) {
-  const Qt::KeyboardModifiers mods = keyEvent->modifiers();
-  const bool ctrl = mods & Qt::ControlModifier;
-  const bool shift = mods & Qt::ShiftModifier;
-  const int key = keyEvent->key();
-
-  if ((ctrl && shift && key == Qt::Key_C) ||
-      (ctrl && !shift && key == Qt::Key_Insert)) {
-    copySelectionToClipboard();
-    return true;
-  }
-
-  if ((ctrl && shift && key == Qt::Key_V) ||
-      (shift && !ctrl && key == Qt::Key_Insert) ||
-      keyEvent->matches(QKeySequence::Paste)) {
-    pasteClipboardText();
-    return true;
-  }
-
-  if (ctrl && !shift) {
-    switch (key) {
-    case Qt::Key_Plus:
-    case Qt::Key_Equal:
-      zoomIn();
-      return true;
-    case Qt::Key_Minus:
-      zoomOut();
-      return true;
-    case Qt::Key_0:
-      zoomReset();
-      return true;
-    default:
-      break;
-    }
-  }
-
-  if (shift && !ctrl && !(mods & Qt::AltModifier)) {
-    QScrollBar *bar = ui->textEdit->verticalScrollBar();
-    switch (key) {
-    case Qt::Key_PageUp:
-      bar->setValue(bar->value() - bar->pageStep());
-      return true;
-    case Qt::Key_PageDown:
-      bar->setValue(bar->value() + bar->pageStep());
-      return true;
-    case Qt::Key_Home:
-      bar->setValue(bar->minimum());
-      return true;
-    case Qt::Key_End:
-      bar->setValue(bar->maximum());
-      return true;
-    default:
-      break;
-    }
-  }
-
-  const QByteArray sequence = ptyKeySequence(keyEvent);
-  if (sequence.isEmpty()) {
-    return true;
-  }
-
-  placeCaretAtAnsiCursor();
-  scrollToBottom();
-  writeToShell(sequence);
-  return true;
+  ui->textEdit->setTextCursor(ansiCursor());
 }
 
 void Terminal::updatePtySize() {
@@ -1170,7 +854,7 @@ QColor Terminal::ansi256Color(int index) const {
   if (index >= 0 && index < 16) {
     return standard[index];
   }
-  if (index < 232) {
+  if (index >= 16 && index < 232) {
     int n = index - 16;
     int b = n % 6;
     int g = (n / 6) % 6;
@@ -1178,7 +862,7 @@ QColor Terminal::ansi256Color(int index) const {
     auto toVal = [](int c) { return c == 0 ? 0 : 55 + c * 40; };
     return QColor(toVal(r), toVal(g), toVal(b));
   }
-  if (index <= 255) {
+  if (index >= 232 && index <= 255) {
     int gray = 8 + (index - 232) * 10;
     return QColor(gray, gray, gray);
   }
@@ -1186,6 +870,8 @@ QColor Terminal::ansi256Color(int index) const {
 }
 
 bool Terminal::startShell(const QString &workingDirectory) {
+  if (m_closing)
+    return false;
 
   if (m_restartTimer && m_restartTimer->isActive()) {
     m_restartTimer->stop();
@@ -1221,6 +907,8 @@ bool Terminal::startShell(const QString &workingDirectory) {
   }
 
   if (!m_workingDirectory.isEmpty() && !QDir(m_workingDirectory).exists()) {
+    if (m_oneShot)
+      return false;
     appendOutput(
         QString(
             "Warning: Directory '%1' does not exist, using home directory.\n")
@@ -1256,7 +944,7 @@ bool Terminal::startShell(const QString &workingDirectory) {
 
   QString shell = getShellCommand();
   QStringList args = getShellArguments();
-  if (!m_shellPty->start(shell, args, m_workingDirectory, ptyEnv)) {
+  if (!m_shellPty->start(shell, args, m_workingDirectory, ptyEnv, m_oneShot)) {
     appendOutput("Error: Failed to start PTY shell process.\n", true);
     emit errorOccurred("Failed to start shell");
     return false;
@@ -1267,6 +955,8 @@ bool Terminal::startShell(const QString &workingDirectory) {
   ui->textEdit->setReadOnly(true);
   ui->textEdit->setTextInteractionFlags(Qt::TextSelectableByMouse |
                                         Qt::TextSelectableByKeyboard);
+  // Qt disables input methods when the transcript becomes read-only.
+  ui->textEdit->setAttribute(Qt::WA_InputMethodEnabled);
   updatePtySize();
   emit shellStarted();
   return true;
@@ -1325,6 +1015,18 @@ bool Terminal::startShell(const QString &workingDirectory) {
 #endif
 }
 
+void Terminal::shutdown() {
+  if (m_closing)
+    return;
+  // Build waiters still need processFinished. A launch chain listening to
+  // the same signal must not start another stage on a closing tab.
+  m_closing = true;
+  m_autoRestartEnabled = false;
+  m_restartShellAfterRun = false;
+  stopProcess();
+  stopShell();
+}
+
 void Terminal::stopShell() {
 
   if (m_restartTimer) {
@@ -1379,7 +1081,9 @@ bool Terminal::hasActiveRunProcess() const {
 }
 
 bool Terminal::hasShellJob() const {
-  return m_shellUsed && isRunning() && !isShellInForeground();
+  // `exec nvim` replaces the shell and keeps its foreground process group.
+  return isRunning() &&
+         (m_alternateScreenActive || (m_shellUsed && !isShellInForeground()));
 }
 
 bool Terminal::canInterruptActiveProcess() const {
@@ -1432,7 +1136,7 @@ void Terminal::setWorkingDirectory(const QString &directory) {
   m_workingDirectory = target;
   updateCwdLabel();
   if (isRunning() && !alreadyThere) {
-    if (!isShellInForeground()) {
+    if (m_alternateScreenActive || !isShellInForeground()) {
       return;
     }
     QString quoted = target;
@@ -1477,6 +1181,8 @@ void Terminal::clear() {
 void Terminal::executeCommand(const QString &command, const QStringList &args,
                               const QString &workingDirectory,
                               const QMap<QString, QString> &env) {
+  if (m_closing)
+    return;
 
   cleanupRunProcess(false);
 
@@ -1577,6 +1283,8 @@ void Terminal::executeCommand(const QString &command, const QStringList &args,
 }
 
 bool Terminal::runFile(const QString &filePath, const QString &languageId) {
+  if (m_closing)
+    return false;
   RunTemplateManager &manager = RunTemplateManager::instance();
 
   if (manager.getAllTemplates().isEmpty()) {
@@ -2088,6 +1796,15 @@ void Terminal::onPtyReadyRead(const QByteArray &data) {
 
 void Terminal::onPtyFinished(int exitCode, bool crashed) {
   m_processRunning = false;
+  resetInputReporting();
+  if (m_oneShot) {
+    if (!m_shellStopRequested && (exitCode != 0 || crashed))
+      appendNotice(tr("%1 exited with code %2.")
+                       .arg(m_shellProfile.name)
+                       .arg(exitCode), true);
+    emit shellFinished(exitCode);
+    return;
+  }
   if (m_shellStopRequested) {
     emit shellFinished(exitCode);
     return;
@@ -2116,19 +1833,70 @@ void Terminal::onPtyError(const QString &message) {
 bool Terminal::eventFilter(QObject *obj, QEvent *event) {
   const bool terminalTextObject =
       obj == ui->textEdit || obj == ui->textEdit->viewport();
-  const bool ptyInput =
-      isPtyShellActive() &&
-      !(m_runProcess && m_runProcess->state() != QProcess::NotRunning);
+  const bool ptyInput = isPtyShellActive() && !hasActiveRunProcess();
 
-  if (terminalTextObject && event->type() == QEvent::ShortcutOverride) {
+  if (obj == ui->textEdit && event->type() == QEvent::FocusOut) {
+    ui->textEdit->setPreeditText({});
+    m_localMiddlePress = false;
+  }
+  if (obj == ui->textEdit && event->type() == QEvent::InputMethod) {
+    auto *input = static_cast<QInputMethodEvent *>(event);
+    if (ptyInput) {
+      // Composition belongs to the input method. Only the final text is
+      // sent to the foreground program, which decides whether to echo it.
+      placeCaretAtAnsiCursor();
+      scrollToBottom();
+      ui->textEdit->setPreeditText(input->preeditString());
+      writeToShell(input->commitString().toUtf8());
+      event->accept();
+      return true;
+    }
+    if (!m_oneShot) {
+      const auto cursor = clampedInputCursor(true);
+      if (cursor != ui->textEdit->textCursor())
+        ui->textEdit->setTextCursor(cursor);
+      if (input->replacementStart() <
+          m_inputStartPosition - cursor.selectionStart()) {
+        event->accept();
+        return true;
+      }
+    }
+  }
 
-    QKeyEvent *keyEvent = static_cast<QKeyEvent *>(event);
-    // The window has shortcuts for these too, for the editor's font.
-    static const QSet<int> zoomKeys{Qt::Key_Plus, Qt::Key_Equal, Qt::Key_Minus,
-                                    Qt::Key_0};
-    const bool zooms = keyEvent->modifiers() == Qt::ControlModifier &&
-                       zoomKeys.contains(keyEvent->key());
-    if (zooms || (ptyInput && shouldTerminalConsumeShortcut(keyEvent))) {
+  if (ptyInput && obj == ui->textEdit && m_reportFocus) {
+    if (event->type() == QEvent::FocusIn)
+      writeToShell("\x1b[I");
+    else if (event->type() == QEvent::FocusOut)
+      writeToShell("\x1b[O");
+  }
+  // Only a local middle click may paste the primary selection. A TUI can
+  // change its mouse tracking mode between the press and the release.
+  if (obj == ui->textEdit->viewport() &&
+      (event->type() == QEvent::MouseButtonPress ||
+       event->type() == QEvent::MouseButtonDblClick)) {
+    const auto *mouse = static_cast<QMouseEvent *>(event);
+    if (mouse->button() == Qt::MiddleButton) {
+      m_localMiddlePress = !ptyInput || !m_mouseMode ||
+                           (mouse->modifiers() & Qt::ShiftModifier);
+      if (m_localMiddlePress) {
+        ui->textEdit->setFocus(Qt::MouseFocusReason);
+        event->accept();
+        return true;
+      }
+    }
+  }
+  if (ptyInput && obj == ui->textEdit->viewport() && m_mouseMode &&
+      handlePtyMouse(event)) {
+    event->accept();
+    return true;
+  }
+
+  if (terminalTextObject && (event->type() == QEvent::ShortcutOverride ||
+                             event->type() == QEvent::KeyPress)) {
+    auto *keyEvent = static_cast<QKeyEvent *>(event);
+    if (handleLocalShortcut(keyEvent, ptyInput) ||
+        (event->type() == QEvent::ShortcutOverride && ptyInput &&
+         shouldTerminalConsumeShortcut(keyEvent))) {
       event->accept();
       return true;
     }
@@ -2149,14 +1917,10 @@ bool Terminal::eventFilter(QObject *obj, QEvent *event) {
 
   if (terminalTextObject && event->type() == QEvent::MouseButtonRelease) {
     QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
-    if (mouseEvent->button() == Qt::MiddleButton && ptyInput) {
-      const QString selection =
-          QApplication::clipboard()->text(QClipboard::Selection);
-      if (!selection.isEmpty()) {
-        placeCaretAtAnsiCursor();
-        scrollToBottom();
-        writeToShell(ptyPasteData(selection, m_bracketedPaste));
-      }
+    if (mouseEvent->button() == Qt::MiddleButton) {
+      if (std::exchange(m_localMiddlePress, false) &&
+          QApplication::clipboard()->supportsSelection())
+        pasteText(QApplication::clipboard()->text(QClipboard::Selection));
       return true;
     }
     const bool plainLeftClick = mouseEvent->button() == Qt::LeftButton &&
@@ -2183,17 +1947,12 @@ bool Terminal::eventFilter(QObject *obj, QEvent *event) {
   }
 
   if (terminalTextObject && event->type() == QEvent::Wheel && ptyInput &&
-      m_alternateScreenActive) {
+      m_alternateScreenActive && !m_mouseMode) {
 
     QWheelEvent *wheelEvent = static_cast<QWheelEvent *>(event);
-    const int delta = wheelEvent->angleDelta().y();
-    if ((delta > 0 && m_wheelRemainder < 0) ||
-        (delta < 0 && m_wheelRemainder > 0)) {
-      m_wheelRemainder = 0;
-    }
-    m_wheelRemainder += delta;
-    const int steps = m_wheelRemainder / 40;
-    m_wheelRemainder -= steps * 40;
+    if (wheelEvent->modifiers() & Qt::ShiftModifier)
+      return false;
+    const int steps = wheelSteps(wheelEvent, 40).y();
     if (steps != 0) {
       const QByteArray key = m_applicationCursorKeys
                                  ? QByteArray(steps > 0 ? "\x1bOA" : "\x1bOB")
@@ -2209,6 +1968,9 @@ bool Terminal::eventFilter(QObject *obj, QEvent *event) {
     if (ptyInput) {
       return handlePtyKeyPress(keyEvent);
     }
+
+    if (m_oneShot && !isRunning())
+      return QWidget::eventFilter(obj, event);
 
     if (handleCommonInputKey(keyEvent)) {
       return true;
@@ -2377,16 +2139,25 @@ void Terminal::appendOutput(const QString &text, bool isError) {
 
   if (!isError) {
     if (!m_pendingAnsiText.isEmpty()) {
-      output.prepend(m_pendingAnsiText);
+      if (m_pendingAnsiFromPty == m_processingPtyOutput)
+        output.prepend(m_pendingAnsiText);
       m_pendingAnsiText.clear();
     }
 
     const int incompleteEscapeStart = findTrailingIncompleteEscapeStart(output);
     if (incompleteEscapeStart >= 0) {
+      m_pendingAnsiFromPty = m_processingPtyOutput;
       m_pendingAnsiText = output.mid(incompleteEscapeStart);
       output.truncate(incompleteEscapeStart);
       if (m_pendingAnsiText.size() > kMaxPendingEscapeCharacters) {
-        m_pendingAnsiText.truncate(2);
+        // Continue consuming an oversized command in an ignored form. Its
+        // tail must not become a fresh OSC query or cursor operation.
+        if (m_pendingAnsiText.startsWith("\033["))
+          m_pendingAnsiText = QStringLiteral("\033[=");
+        else if (m_pendingAnsiText.endsWith('\033'))
+          m_pendingAnsiText = QStringLiteral("\033P\033");
+        else
+          m_pendingAnsiText = QStringLiteral("\033P");
       }
     }
   }
@@ -2417,7 +2188,7 @@ void Terminal::appendOutput(const QString &text, bool isError) {
 
     QTextCursor editBlock(ui->textEdit->document());
     editBlock.beginEditBlock();
-    cursor = ansiCursor(false);
+    cursor = ansiCursor();
     appendAnsiText(output, cursor);
     editBlock.endEditBlock();
   }
@@ -3336,24 +3107,62 @@ void Terminal::reverseIndex() {
   }
 }
 
-void Terminal::writePrintable(const QString &input) {
-  const bool graphics = m_shiftOut ? m_charsetG1Graphics : m_charsetG0Graphics;
-  QString text;
-  text.reserve(input.size());
-  for (QChar ch : input) {
-    if (graphics) {
+void Terminal::putCells(const QString &text, int width, bool insert) {
+  const QTextBlock block = ansiLine();
+  const int end = insert ? m_ansiColumn : m_ansiColumn + width;
+  TerminalCells::replace(block, m_ansiColumn, end, text, currentAnsiFormat());
+  if (insert) {
+    const int length = TerminalCells(block.text()).width();
+    if (length > screenColumns())
+      TerminalCells::replace(block, screenColumns(), length, {}, {});
+  }
+}
+
+void Terminal::joinSplitGrapheme(QString &text) {
+  if (m_ansiColumn == 0 || text.isEmpty() || text.front().unicode() < 0x80)
+    return;
+
+  // The decoder preserves UTF-8 code points, but PTY reads can still divide
+  // accents, variation selectors and ZWJ emoji. Repaint the preceding glyph
+  // with the new text if the read boundary falls inside a grapheme.
+  const QTextBlock block = ansiLine();
+  const QString line = block.text();
+  const TerminalCells cells(line);
+  if (m_ansiColumn > cells.width() || cells.insideWideCell(m_ansiColumn))
+    return;
+
+  const int start = cells.offset(m_ansiColumn - 1);
+  const int length = cells.offset(m_ansiColumn) - start;
+  const QString joined = line.mid(start, length) + text;
+  QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, joined);
+  if (finder.toNextBoundary() <= length)
+    return;
+
+  const int width = cells.insideWideCell(m_ansiColumn - 1) ? 2 : 1;
+  m_ansiColumn -= width;
+  TerminalCells::replace(block, m_ansiColumn, m_ansiColumn + width,
+                         QString(m_insertMode ? 0 : width, ' '), {});
+  text = joined;
+}
+
+void Terminal::writePrintable(QString text) {
+  if (m_shiftOut ? m_charsetG1Graphics : m_charsetG0Graphics) {
+    for (QChar &ch : text)
       ch = decSpecialGraphic(ch);
-    }
-    text.append(ch);
-    if (isWideCharacter(ch.unicode())) {
-      text.append(QChar(kWideCellPlaceholder));
-    }
   }
 
+  joinSplitGrapheme(text);
+  const TerminalCells cells(text);
+  // REP can arrive in a later PTY read. Preserve the final grapheme but
+  // don't let a huge chain of combining marks amplify a repeat command.
+  const int last = cells.offset(cells.width() - 1);
+  m_lastGraphic = text.size() - last <= 32 ? text.mid(last) : QString();
+  if (cells.offset(0) > 0)
+    ansiCursor().insertText(text.left(cells.offset(0)), currentAnsiFormat());
+
   const int columns = screenColumns();
-  const QTextCharFormat format = currentAnsiFormat();
-  int offset = 0;
-  while (offset < text.size()) {
+  int first = 0;
+  while (first < cells.width()) {
     if (m_ansiColumn >= columns) {
       if (m_autoWrap) {
         m_ansiColumn = 0;
@@ -3363,71 +3172,40 @@ void Terminal::writePrintable(const QString &input) {
       }
     }
 
-    int take = qMin(text.size() - offset, columns - m_ansiColumn);
-    if (take < text.size() - offset &&
-        text.at(offset + take) == QChar(kWideCellPlaceholder) && columns > 1) {
+    int end = qMin(cells.width(), first + columns - m_ansiColumn);
+    if (cells.insideWideCell(end))
+      --end;
+    if (first == end) {
+      if (m_autoWrap && columns > 1)
+        m_ansiColumn = columns;
+      else
+        first += 2;
+      continue;
+    }
 
-      --take;
-      if (take == 0) {
-        if (m_autoWrap) {
-          m_ansiColumn = columns;
-        } else {
-          offset += 2;
-        }
-        continue;
-      }
-    }
-    QTextCursor cursor = ansiCursor(true);
-    if (!m_insertMode) {
-      const int available = cursor.block().length() - 1 - m_ansiColumn;
-      if (available > 0) {
-        cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor,
-                            qMin(take, available));
-      }
-    }
-    cursor.insertText(text.mid(offset, take), format);
-    m_ansiColumn += take;
-    offset += take;
+    const int offset = cells.offset(first);
+    putCells(text.mid(offset, cells.offset(end) - offset), end - first,
+             m_insertMode);
+    m_ansiColumn += end - first;
+    first = end;
   }
 }
 
 void Terminal::eraseInLine(int mode) {
-  QTextCursor cursor = ansiCursor(false);
-  const QTextBlock block = cursor.block();
-  const int length = block.length() - 1;
-  const int column = qMin(m_ansiColumn, screenColumns() - 1);
-
+  const QTextBlock block = ansiLine();
+  const int length = TerminalCells(block.text()).width();
+  const int columns = screenColumns();
   const bool fillBackground = m_ansiBackground.isValid() || m_ansiInverse;
-
-  if (mode == 0) {
-    cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-    cursor.removeSelectedText();
-
-    if (fillBackground) {
-      const int start = qMin(m_ansiColumn, screenColumns());
-      if (length < start) {
-        cursor.insertText(QString(start - length, ' '), QTextCharFormat());
-      }
-      const int fill = screenColumns() - start;
-      if (fill > 0) {
-        cursor.insertText(QString(fill, ' '), currentAnsiFormat());
-      }
-    }
+  if (mode == 0 || mode == 2) {
+    const int start = mode == 0 ? qMin(m_ansiColumn, columns) : 0;
+    const int fill = fillBackground ? columns - start : 0;
+    TerminalCells::replace(block, start, length, QString(fill, ' '),
+                           currentAnsiFormat());
   } else if (mode == 1) {
-    const int end = fillBackground ? column + 1 : qMin(length, column + 1);
-    if (end > 0) {
-      cursor.setPosition(block.position());
-      cursor.setPosition(block.position() + qMin(length, end),
-                         QTextCursor::KeepAnchor);
-      cursor.insertText(QString(end, ' '), currentAnsiFormat());
-    }
-  } else if (mode == 2) {
-    cursor.setPosition(block.position());
-    cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-    cursor.removeSelectedText();
-    if (fillBackground) {
-      cursor.insertText(QString(screenColumns(), ' '), currentAnsiFormat());
-    }
+    const int end = qMin(m_ansiColumn + 1, columns);
+    const int fill = fillBackground ? end : qMin(length, end);
+    TerminalCells::replace(block, 0, end, QString(fill, ' '),
+                           currentAnsiFormat());
   }
 }
 
@@ -3490,21 +3268,21 @@ void Terminal::trimTrailingBlanksAfterCursor() {
   }
   const QTextBlock block = doc->findBlockByNumber(m_ansiRow);
   const QString text = block.text();
-  if (m_ansiColumn >= text.size() ||
-      !text.mid(m_ansiColumn).trimmed().isEmpty()) {
+  const int offset = TerminalCells(text).offset(m_ansiColumn);
+  if (offset >= text.size() || !text.mid(offset).trimmed().isEmpty()) {
     return;
   }
   for (auto it = block.begin(); !it.atEnd(); ++it) {
     const QTextFragment fragment = it.fragment();
     const int fragmentEnd =
         fragment.position() - block.position() + fragment.length();
-    if (fragmentEnd > m_ansiColumn &&
+    if (fragmentEnd > offset &&
         fragment.charFormat().hasProperty(QTextFormat::BackgroundBrush)) {
       return;
     }
   }
   QTextCursor cursor(doc);
-  cursor.setPosition(block.position() + m_ansiColumn);
+  cursor.setPosition(block.position() + offset);
   cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
   cursor.removeSelectedText();
 }
@@ -3520,6 +3298,7 @@ void Terminal::saveCursorState() {
   saved.dim = m_ansiDim;
   saved.italic = m_ansiItalic;
   saved.underline = m_ansiUnderline;
+  saved.underlineColor = m_ansiUnderlineColor;
   saved.inverse = m_ansiInverse;
   saved.strikeOut = m_ansiStrikeOut;
   saved.hidden = m_ansiHidden;
@@ -3537,6 +3316,7 @@ void Terminal::restoreCursorState() {
   m_ansiDim = saved.dim;
   m_ansiItalic = saved.italic;
   m_ansiUnderline = saved.underline;
+  m_ansiUnderlineColor = saved.underlineColor;
   m_ansiInverse = saved.inverse;
   m_ansiStrikeOut = saved.strikeOut;
   m_ansiHidden = saved.hidden;
@@ -3544,7 +3324,17 @@ void Terminal::restoreCursorState() {
 
 void Terminal::setCursorShown(bool shown) {
   m_cursorShown = shown;
-  ui->textEdit->setCursorWidth(shown ? 2 : 0);
+  using Caret = TerminalView::Caret;
+  if (!shown)
+    ui->textEdit->setCaret(Caret::Hidden);
+  else if (!m_alternateScreenActive)
+    ui->textEdit->setCaret(Caret::Native);
+  else if (m_cursorStyle >= 5)
+    ui->textEdit->setCaret(Caret::Bar);
+  else if (m_cursorStyle >= 3)
+    ui->textEdit->setCaret(Caret::Underline);
+  else
+    ui->textEdit->setCaret(Caret::Block);
 }
 
 void Terminal::setPrivateMode(int mode, bool enable) {
@@ -3557,6 +3347,18 @@ void Terminal::setPrivateMode(int mode, bool enable) {
     break;
   case 25:
     setCursorShown(enable);
+    break;
+  case 1000: // Button press and release
+  case 1002: // Also report drags
+  case 1003: // Also report motion without a button
+    if (enable || m_mouseMode == mode)
+      setMouseMode(enable ? mode : 0);
+    break;
+  case 1004:
+    m_reportFocus = enable;
+    break;
+  case 1006:
+    m_sgrMouse = enable;
     break;
   case 47:
   case 1047:
@@ -3589,9 +3391,66 @@ void Terminal::setPrivateMode(int mode, bool enable) {
 }
 
 void Terminal::sendTerminalReply(const QByteArray &reply) {
+#ifndef Q_OS_WIN
+  // A program may print queries without reading stdin. Stop queuing replies
+  // under backpressure without dropping keystrokes or truncating pastes.
+  constexpr qsizetype maxPending = 64 * 1024;
+  if (m_processingPtyOutput && m_shellPty &&
+      m_shellPty->bytesToWrite() <= maxPending - reply.size())
+    m_shellPty->writeData(reply);
+#else
+  Q_UNUSED(reply);
+#endif
+}
 
-  if (m_processingPtyOutput) {
-    writeToShell(reply);
+void Terminal::replyToColorQuery(const QString &query, bool bellTerminated) {
+  // Vim and Neovim probe the default colors before choosing a theme. Only
+  // answer read-only requests, never echo arbitrary OSC content to the PTY.
+  auto report = [&](const QByteArray &name, const QColor &color) {
+    auto channel = [](int value) {
+      return QByteArray::number(value * 257, 16).rightJustified(4, '0');
+    };
+    sendTerminalReply("\x1b]" + name + ";rgb:" + channel(color.red()) + '/' +
+                      channel(color.green()) + '/' + channel(color.blue()) +
+                      (bellTerminated ? "\a" : "\x1b\\"));
+  };
+  if (query == "10;?" || query == "10;?;?")
+    report("10", QColor(m_textColor));
+  if (query == "11;?" || query == "10;?;?")
+    report("11", QColor(m_backgroundColor));
+  if (query.startsWith("4;") && query.endsWith(";?")) {
+    bool ok = false;
+    const int index = query.mid(2, query.size() - 4).toInt(&ok);
+    if (ok && index >= 0 && index <= 255)
+      report("4;" + QByteArray::number(index), ansi256Color(index));
+  }
+}
+
+int Terminal::privateModeStatus(int mode) const {
+  // DECRQM distinguishes an unknown mode (0) from set (1) and reset (2).
+  switch (mode) {
+  case 1:
+    return m_applicationCursorKeys ? 1 : 2;
+  case 7:
+    return m_autoWrap ? 1 : 2;
+  case 25:
+    return m_cursorShown ? 1 : 2;
+  case 47:
+  case 1047:
+  case 1049:
+    return m_alternateScreenActive ? 1 : 2;
+  case 1000:
+  case 1002:
+  case 1003:
+    return m_mouseMode == mode ? 1 : 2;
+  case 1004:
+    return m_reportFocus ? 1 : 2;
+  case 1006:
+    return m_sgrMouse ? 1 : 2;
+  case 2004:
+    return m_bracketedPaste ? 1 : 2;
+  default:
+    return 0;
   }
 }
 
@@ -3605,35 +3464,32 @@ void Terminal::applySgr(const QString &params) {
   auto resetAttributes = [this]() {
     m_ansiForeground = defaultForeground();
     m_ansiBackground = QColor();
-    m_ansiBold = m_ansiDim = m_ansiItalic = m_ansiUnderline = false;
+    m_ansiBold = m_ansiDim = m_ansiItalic = false;
+    m_ansiUnderline = QTextCharFormat::NoUnderline;
+    m_ansiUnderlineColor = QColor();
     m_ansiInverse = m_ansiStrikeOut = m_ansiHidden = false;
   };
 
-  auto extendedColor = [&](const QStringList &values, int &consumed) {
-    consumed = 0;
-    if (values.isEmpty()) {
-      return QColor();
-    }
-    const int kind = parseNumber(values.at(0), -1);
+  auto applyColor = [&](int attribute, const QStringList &values) {
+    const int kind = parseNumber(values.value(0), -1);
+    QColor color;
     if (kind == 5 && values.size() >= 2) {
-      consumed = 2;
-      return ansi256Color(parseNumber(values.at(1), 0));
+      color = ansi256Color(parseNumber(values.at(1), -1));
+    } else if (kind == 2 && values.size() >= 4) {
+      // Colon syntax can include a color space ID before the RGB channels.
+      const int first = values.size() >= 5 ? 2 : 1;
+      color = QColor(qBound(0, parseNumber(values.at(first), 0), 255),
+                     qBound(0, parseNumber(values.at(first + 1), 0), 255),
+                     qBound(0, parseNumber(values.at(first + 2), 0), 255));
     }
-    if (kind == 2 && values.size() >= 5) {
-
-      consumed = 5;
-      return QColor(qBound(0, parseNumber(values.at(2), 0), 255),
-                    qBound(0, parseNumber(values.at(3), 0), 255),
-                    qBound(0, parseNumber(values.at(4), 0), 255));
-    }
-    if (kind == 2 && values.size() == 4) {
-
-      consumed = 4;
-      return QColor(qBound(0, parseNumber(values.at(1), 0), 255),
-                    qBound(0, parseNumber(values.at(2), 0), 255),
-                    qBound(0, parseNumber(values.at(3), 0), 255));
-    }
-    return QColor();
+    if (!color.isValid())
+      return;
+    if (attribute == 38)
+      m_ansiForeground = color;
+    else if (attribute == 48)
+      m_ansiBackground = color;
+    else
+      m_ansiUnderlineColor = color;
   };
 
   const QStringList codes = params.split(';', Qt::KeepEmptyParts);
@@ -3642,14 +3498,17 @@ void Terminal::applySgr(const QString &params) {
     if (code.contains(':')) {
       const QStringList parts = code.split(':');
       const int n = parseNumber(parts.first(), 0);
-      int consumed = 0;
-      if (n == 38 || n == 48) {
-        const QColor color = extendedColor(parts.mid(1), consumed);
-        if (color.isValid()) {
-          (n == 38 ? m_ansiForeground : m_ansiBackground) = color;
-        }
+      if (n == 38 || n == 48 || n == 58) {
+        applyColor(n, parts.mid(1));
       } else if (n == 4) {
-        m_ansiUnderline = parseNumber(parts.value(1), 1) != 0;
+        // Qt has no double underline. Fall back to a single line for 4:2.
+        static constexpr QTextCharFormat::UnderlineStyle styles[] = {
+            QTextCharFormat::NoUnderline,     QTextCharFormat::SingleUnderline,
+            QTextCharFormat::SingleUnderline, QTextCharFormat::WaveUnderline,
+            QTextCharFormat::DotLine,         QTextCharFormat::DashUnderline};
+        const int style = parseNumber(parts.value(1), 1);
+        if (style >= 0 && style < 6)
+          m_ansiUnderline = styles[style];
       }
       continue;
     }
@@ -3664,7 +3523,7 @@ void Terminal::applySgr(const QString &params) {
     } else if (n == 3) {
       m_ansiItalic = true;
     } else if (n == 4 || n == 21) {
-      m_ansiUnderline = true;
+      m_ansiUnderline = QTextCharFormat::SingleUnderline;
     } else if (n == 7) {
       m_ansiInverse = true;
     } else if (n == 8) {
@@ -3677,7 +3536,7 @@ void Terminal::applySgr(const QString &params) {
     } else if (n == 23) {
       m_ansiItalic = false;
     } else if (n == 24) {
-      m_ansiUnderline = false;
+      m_ansiUnderline = QTextCharFormat::NoUnderline;
     } else if (n == 27) {
       m_ansiInverse = false;
     } else if (n == 28) {
@@ -3686,18 +3545,13 @@ void Terminal::applySgr(const QString &params) {
       m_ansiStrikeOut = false;
     } else if (n >= 30 && n <= 37) {
       m_ansiForeground = ansi256Color(n - 30);
-    } else if (n == 38 || n == 48) {
-      QStringList values = codes.mid(i + 1, 4);
-      if (parseNumber(values.value(0), -1) == 2) {
-
-        values.insert(1, QString());
-      }
-      int consumed = 0;
-      const QColor color = extendedColor(values, consumed);
-      if (color.isValid()) {
-        (n == 38 ? m_ansiForeground : m_ansiBackground) = color;
-      }
-      i += qMin(consumed, 4);
+    } else if (n == 38 || n == 48 || n == 58) {
+      const int kind = parseNumber(codes.value(i + 1), -1);
+      const int count = kind == 2 ? 4 : kind == 5 ? 2 : 1;
+      applyColor(n, codes.mid(i + 1, count));
+      i += count;
+    } else if (n == 59) {
+      m_ansiUnderlineColor = QColor();
     } else if (n == 39) {
       m_ansiForeground = defaultForeground();
     } else if (n >= 40 && n <= 47) {
@@ -3733,12 +3587,29 @@ void Terminal::handleCsi(const QString &body, QChar finalByte) {
     return ok ? value : defaultValue;
   };
 
-  auto count = [&](int index) { return qMax(1, param(index, 1)); };
+  const int rows = screenRows();
+  const int columns = screenColumns();
+  auto count = [&](int index) {
+    // Clamp before adding to a cursor position to avoid integer overflow.
+    return qBound(1, param(index, 1), qMax(rows, columns));
+  };
 
   const char op = finalByte.toLatin1();
 
   if (!intermediates.isEmpty()) {
-    if (intermediates == QLatin1String("!") && op == 'p') {
+    if (prefix.isNull() && intermediates == " " && op == 'q') {
+      // DECSCUSR. The two variants of each shape share a steady caret.
+      const int style = param(0, 0);
+      if (style >= 0 && style <= 6) {
+        m_cursorStyle = style;
+        setCursorShown(m_cursorShown);
+      }
+    } else if (prefix == '?' && intermediates == "$" && op == 'p' &&
+               parts.size() == 1 && param(0, -1) >= 0) {
+      const int mode = param(0, -1);
+      sendTerminalReply(QByteArray("\x1b[?") + QByteArray::number(mode) + ';' +
+                        QByteArray::number(privateModeStatus(mode)) + "$y");
+    } else if (prefix.isNull() && intermediates == "!" && op == 'p') {
 
       applySgr(QStringLiteral("0"));
       m_scrollTop = 0;
@@ -3746,6 +3617,7 @@ void Terminal::handleCsi(const QString &body, QChar finalByte) {
       m_autoWrap = true;
       m_insertMode = false;
       m_applicationCursorKeys = false;
+      resetInputReporting();
       setCursorShown(true);
     }
     return;
@@ -3760,17 +3632,20 @@ void Terminal::handleCsi(const QString &body, QChar finalByte) {
     return;
   }
   if (!prefix.isNull()) {
-
+    if (prefix == '>' && op == 'c' && (params.isEmpty() || params == "0"))
+      sendTerminalReply(QByteArrayLiteral("\x1b[>0;0;0c"));
     return;
   }
 
-  const int rows = screenRows();
-  const int columns = screenColumns();
   const int screenRow = m_ansiRow - m_screenTop;
 
   switch (op) {
   case 'm':
     applySgr(params);
+    break;
+  case 'b':
+    if (!m_lastGraphic.isEmpty())
+      writePrintable(m_lastGraphic.repeated(qMin(count(0), columns)));
     break;
   case 'A':
     m_ansiRow = m_screenTop + qMax(0, screenRow - count(0));
@@ -3842,43 +3717,19 @@ void Terminal::handleCsi(const QString &body, QChar finalByte) {
   case 'T':
     scrollDown(count(0), scrollRegionTop(), scrollRegionBottom());
     break;
-  case 'P': {
-    QTextCursor cursor = ansiCursor(false);
-    const int available = cursor.block().length() - 1 - m_ansiColumn;
-    if (available > 0) {
-      cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor,
-                          qMin(count(0), available));
-      cursor.removeSelectedText();
-    }
+  case 'P':
+    TerminalCells::replace(ansiLine(), m_ansiColumn,
+                           m_ansiColumn + qMin(count(0), columns), {}, {});
     break;
-  }
-  case 'X': {
-    const int n = qMin(count(0), columns - qMin(m_ansiColumn, columns - 1));
-    QTextCursor cursor = ansiCursor(true);
-    const int available = cursor.block().length() - 1 - m_ansiColumn;
-    if (available > 0) {
-      cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor,
-                          qMin(n, available));
-    }
-    cursor.insertText(QString(n, ' '), currentAnsiFormat());
-    break;
-  }
+  case 'X':
   case '@': {
-    QTextCursor cursor = ansiCursor(true);
-    cursor.insertText(QString(qMin(count(0), columns), ' '),
-                      currentAnsiFormat());
-
-    const QTextBlock block = cursor.block();
-    if (block.length() - 1 > columns) {
-      cursor.setPosition(block.position() + columns);
-      cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-      cursor.removeSelectedText();
-    }
+    const int n = qMin(count(0), columns - qMin(m_ansiColumn, columns - 1));
+    putCells(QString(n, ' '), n, op == '@');
     break;
   }
   case 'r': {
     const int top = qBound(0, count(0) - 1, rows - 1);
-    const int bottom = qBound(0, param(1, rows) - 1, rows - 1);
+    const int bottom = qBound(1, param(1, rows), rows) - 1;
     if (top < bottom) {
       m_scrollTop = top;
       m_scrollBottom = bottom;
@@ -3910,8 +3761,14 @@ void Terminal::handleCsi(const QString &body, QChar finalByte) {
     }
     break;
   case 'c':
-    if (param(0, 0) == 0) {
+    if (params.isEmpty() || params == "0") {
       sendTerminalReply(QByteArrayLiteral("\x1b[?1;2c"));
+    }
+    break;
+  case 't':
+    if (params == "18") {
+      sendTerminalReply(QByteArray("\x1b[8;") + QByteArray::number(rows) + ';' +
+                        QByteArray::number(columns) + 't');
     }
     break;
   default:
@@ -3925,11 +3782,6 @@ int Terminal::handleEscapeSequence(const QString &text, int index) {
     return index;
   }
 
-  auto skipString = [&](int from) -> int {
-    const int end = stringSequenceEnd(text, from);
-    return end < 0 ? text.length() - 1 : end;
-  };
-
   const QChar next = text.at(index + 1);
   switch (next.toLatin1()) {
   case '[': {
@@ -3937,8 +3789,8 @@ int Terminal::handleEscapeSequence(const QString &text, int index) {
     if (j < 0) {
       return text.length() - 1;
     }
-    if (j < index + 2 || text.at(j).unicode() < 0x40 ||
-        text.at(j).unicode() > 0x7e) {
+    if (j < index + 2 || j - index > kMaxPendingEscapeCharacters ||
+        text.at(j).unicode() < 0x40 || text.at(j).unicode() > 0x7e) {
       return j;
     }
     handleCsi(text.mid(index + 2, j - index - 2), text.at(j));
@@ -3948,8 +3800,20 @@ int Terminal::handleEscapeSequence(const QString &text, int index) {
   case 'P':
   case '^':
   case '_':
-  case 'X':
-    return skipString(index + 2);
+  case 'X': {
+    const int start = index + 2;
+    const int end = stringSequenceEnd(text, start);
+    if (end < 0)
+      return text.length() - 1;
+    if (next == ']' && m_processingPtyOutput && end - start <= 8) {
+      const bool bell = text.at(end) == '\a';
+      const bool st = end > start && text.at(end - 1) == '\x1b' &&
+                      text.at(end) == '\\';
+      if (bell || st || text.at(end) == QChar(0x9c))
+        replyToColorQuery(text.mid(start, end - start - (st ? 1 : 0)), bell);
+    }
+    return end;
+  }
   case '7':
     saveCursorState();
     return index + 1;
@@ -3970,6 +3834,8 @@ int Terminal::handleEscapeSequence(const QString &text, int index) {
     clearDocument();
     ui->textEdit->setDecorationsEnabled(true);
     m_alternateScreenActive = false;
+    m_applicationCursorKeys = false;
+    m_bracketedPaste = false;
     m_savedPrimaryScreen = QTextDocumentFragment();
     resetAnsiState();
     setCursorShown(true);
@@ -4042,12 +3908,13 @@ void Terminal::appendAnsiText(const QString &text, QTextCursor &cursor) {
     default:
       break;
     }
+    m_lastGraphic.clear();
   }
   flush();
 
   keepCursorOnScreen();
   trimTrailingBlanksAfterCursor();
-  cursor = ansiCursor(false);
+  cursor = ansiCursor();
 }
 
 void Terminal::setupContextMenu() {
@@ -4068,6 +3935,14 @@ void Terminal::setupContextMenu() {
   QAction *selectAllAction = m_contextMenu->addAction(tr("Select All"));
   connect(selectAllAction, &QAction::triggered, this,
           [this]() { ui->textEdit->selectAll(); });
+
+  auto *search = new TerminalSearch(ui->textEdit, this);
+  ui->verticalLayout->insertWidget(0, search);
+  auto *find = m_contextMenu->addAction(tr("Find in Terminal"));
+  find->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F));
+  connect(find, &QAction::triggered, search, &TerminalSearch::open);
+  connect(search, &TerminalSearch::visibilityChanged, this,
+          [this] { QTimer::singleShot(0, this, &Terminal::updatePtySize); });
 
   m_contextMenu->addSeparator();
 

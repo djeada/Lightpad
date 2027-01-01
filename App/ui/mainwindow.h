@@ -46,6 +46,7 @@ class QDockWidget;
 class QMenu;
 class QFileSystemWatcher;
 class VimMode;
+struct ShellProfile;
 class LightpadTreeView;
 class DebugPanel;
 class TestPanel;
@@ -438,6 +439,10 @@ private:
   bool saveModifiedFiles(SaveScope scope, const QString &folder = {});
   bool saveTabAs(LightpadTabWidget *tabWidget, int tabIndex,
                  const QString &presetPath = QString());
+  void openVimSession(bool neovim);
+  void showVimSetup(bool neovim = false, const QString &error = {});
+  void launchVimSession(const ShellProfile &profile, const QString &directory,
+                        const QString &title);
   QString resolveVimPath(const QString &path) const;
   void handleVimEditorCommand(TextArea *textArea, const QString &command);
   bool maybeSaveTab(LightpadTabWidget *tabWidget, int tabIndex);
@@ -688,6 +693,8 @@ private:
   bool isTerminalBusy(Terminal *terminal) const;
   void startTerminalLaunch(Terminal *terminal, const TerminalLaunch &launch);
   void stopFollowingLaunches();
+  void detachWorkspaceRuns();
+  QList<QPointer<Terminal>> m_detachedRuns;
 
   RunTarget resolveRunTargetForFile(const QString &filePath);
   void invalidateRunTargetCache();

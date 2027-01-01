@@ -20,12 +20,14 @@ public:
 
   bool start(const QString &program, const QStringList &arguments,
              const QString &workingDirectory,
-             const QMap<QString, QString> &environment);
+             const QMap<QString, QString> &environment,
+             bool requireDirectory = false);
   void stop();
   bool isRunning() const;
   qint64 processId() const;
 
   qint64 writeData(const QByteArray &data);
+  qsizetype bytesToWrite() const { return m_writeBuffer.size(); }
   bool isShellInForeground() const;
   QString currentWorkingDirectory() const;
 

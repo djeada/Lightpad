@@ -1,13 +1,8 @@
 #include "shellprofile.h"
 
-#include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QProcessEnvironment>
-
-#ifdef Q_OS_WIN
-#include <windows.h>
-#endif
+#include <QSet>
 
 ShellProfileManager &ShellProfileManager::instance() {
   static ShellProfileManager manager;
@@ -18,11 +13,9 @@ ShellProfileManager::ShellProfileManager() { detectSystemShells(); }
 
 void ShellProfileManager::detectSystemShells() {
   m_profiles.clear();
+  m_defaultProfileName.clear();
 
 #ifdef Q_OS_WIN
-
-  QString pwsh = "pwsh.exe";
-  QString powershell = "powershell.exe";
 
   QStringList pwshPaths = {"C:/Program Files/PowerShell/7/pwsh.exe",
                            "C:/Program Files (x86)/PowerShell/7/pwsh.exe"};
@@ -67,70 +60,35 @@ void ShellProfileManager::detectSystemShells() {
 
 #else
 
-  QStringList shellPaths = {"/bin/bash",     "/usr/bin/bash", "/bin/zsh",
-                            "/usr/bin/zsh",  "/bin/fish",     "/usr/bin/fish",
-                            "/bin/sh",       "/usr/bin/sh",   "/bin/tcsh",
-                            "/usr/bin/tcsh", "/bin/ksh",      "/usr/bin/ksh"};
+  // Prefer the actual login shell, even when installed outside /bin or
+  // /usr/bin. A system binary with the same basename may be a different
+  // version (notably Bash on macOS).
+  const QFileInfo login(qEnvironmentVariable("SHELL", "/bin/sh"));
+  const QMap<QString, QString> names = {
+      {"bash", "Bash"},      {"zsh", "Zsh"},   {"fish", "Fish"},
+      {"sh", "POSIX Shell"}, {"tcsh", "TCSH"}, {"ksh", "Korn Shell"}};
+  QSet<QString> added;
+  auto addShell = [&](const QFileInfo &file) {
+    const QString name = file.fileName();
+    if (added.contains(name) || !file.isAbsolute() || !file.isFile() ||
+        !file.isExecutable())
+      return;
 
-  QMap<QString, bool> addedShells;
-
-  for (const QString &path : shellPaths) {
-    if (QFile::exists(path)) {
-      QFileInfo fi(path);
-      QString shellName = fi.fileName();
-
-      if (addedShells.contains(shellName)) {
-        continue;
-      }
-      addedShells[shellName] = true;
-
-      ShellProfile profile;
-      profile.command = path;
-
-      if (shellName == "bash") {
-        profile.name = "Bash";
-        profile.arguments = QStringList() << "-i";
-      } else if (shellName == "zsh") {
-        profile.name = "Zsh";
-        profile.arguments = QStringList() << "-i";
-      } else if (shellName == "fish") {
-        profile.name = "Fish";
-        profile.arguments = QStringList() << "-i";
-      } else if (shellName == "sh") {
-        profile.name = "POSIX Shell";
-        profile.arguments = QStringList() << "-i";
-      } else if (shellName == "tcsh") {
-        profile.name = "TCSH";
-        profile.arguments = QStringList() << "-i";
-      } else if (shellName == "ksh") {
-        profile.name = "Korn Shell";
-        profile.arguments = QStringList() << "-i";
-      } else {
-        profile.name = shellName;
-        profile.arguments = QStringList() << "-i";
-      }
-
-      m_profiles.append(profile);
-    }
+    added.insert(name);
+    const QStringList args =
+        names.contains(name) ? QStringList{"-i"} : QStringList{};
+    m_profiles.append(
+        ShellProfile(names.value(name, name), file.filePath(), args));
+  };
+  addShell(login);
+  const QStringList directories = {"/bin/", "/usr/bin/", "/usr/local/bin/",
+                                   "/opt/homebrew/bin/"};
+  for (const auto &shell : {"bash", "zsh", "fish", "sh", "tcsh", "ksh"}) {
+    for (const auto &dir : directories)
+      addShell(QFileInfo(dir + shell));
   }
-
-  QString userShell = qEnvironmentVariable("SHELL", "/bin/sh");
-  if (QFile::exists(userShell)) {
-    QFileInfo fi(userShell);
-    QString shellName = fi.fileName();
-
-    for (const ShellProfile &profile : m_profiles) {
-      if (profile.command == userShell ||
-          QFileInfo(profile.command).fileName() == shellName) {
-        m_defaultProfileName = profile.name;
-        break;
-      }
-    }
-  }
-
-  if (m_defaultProfileName.isEmpty() && !m_profiles.isEmpty()) {
+  if (!m_profiles.isEmpty())
     m_defaultProfileName = m_profiles.first().name;
-  }
 #endif
 }
 
@@ -168,7 +126,7 @@ ShellProfile ShellProfileManager::profileByName(const QString &name) const {
 }
 
 void ShellProfileManager::addProfile(const ShellProfile &profile) {
-  if (!profile.isValid()) {
+  if (!profile.isValid() || profile.name.trimmed().isEmpty()) {
     return;
   }
 

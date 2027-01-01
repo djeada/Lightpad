@@ -17,11 +17,17 @@ public:
                       const QColor &border, const QColor &glow, bool scanlines,
                       qreal glowIntensity);
   void setDecorationsEnabled(bool enabled);
+  enum class Caret { Native, Hidden, Block, Underline, Bar };
+  void setCaret(Caret caret);
+  void setPreeditText(const QString &text);
+  QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
 
 protected:
   void paintEvent(QPaintEvent *event) override;
 
 private:
+  Caret m_caret = Caret::Native;
+  QString m_preeditText;
   TerminalHighlighter *m_highlighter;
   QColor withAlpha(const QColor &color, qreal alpha) const;
 

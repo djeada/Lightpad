@@ -561,10 +561,7 @@ bool VimMode::expandAbbreviation(QChar mode) {
 }
 
 bool VimMode::sourceFile(const QString &path, QString *error) {
-  QString expanded = path.trimmed();
-  if (expanded.startsWith("~/") || expanded == "~")
-    expanded = QDir::homePath() + expanded.mid(1);
-  QFile file(expanded);
+  QFile file(expandFileName(path));
   if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
     const QString message = QString("E484: Can't open file %1").arg(path);
     if (error)
@@ -671,6 +668,6 @@ bool VimMode::sourceFile(const QString &path, QString *error) {
   m_abortReplay = false;
   if (!errors.isEmpty() && error)
     *error = QString("Error detected while processing %1: %2")
-                 .arg(QFileInfo(expanded).fileName(), errors.first());
+                 .arg(QFileInfo(file).fileName(), errors.first());
   return true;
 }
