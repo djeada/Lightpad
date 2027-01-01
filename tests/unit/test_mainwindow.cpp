@@ -1,10 +1,13 @@
 #include "completion/completionengine.h"
+#include "completion/completionwidget.h"
 #include "core/autosavemanager.h"
 #include "core/editor/documenttext.h"
+#include "core/editor/linenumberarea.h"
 #include "core/editor/multicursor.h"
 #include "core/lightpadpage.h"
 #include "core/lightpadtabwidget.h"
 #include "core/textarea.h"
+#include "git/gitintegration.h"
 #include "latex/latexpreviewpanel.h"
 #include "settings/settingsmanager.h"
 #include "theme/themeengine.h"
@@ -22,6 +25,7 @@
 #include <QClipboard>
 #include <QDateTime>
 #include <QFile>
+#include <QProcess>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTextBlock>
@@ -76,6 +80,9 @@ private slots:
   void testChangedSizeWithSameTimestampIsAnExternalChange();
   void testSameSizeAndTimestampDoNotHideAReplacement();
   void testSqlCompletionUsesItsOwnWindow();
+  void testCompletionPopupCreatedOnDemand();
+  void testGitGutterReplacesAndClearsMarkers();
+  void testRestoredTabsDeferGitDiff();
   void testRevisionTabIsVisible();
   void testEditorPreferencesReachNewTabs();
   void testMultiCursorMatchesWholeCaseSensitiveWords();
@@ -649,6 +656,79 @@ void TestMainWindow::testSameSizeAndTimestampDoNotHideAReplacement() {
   QCOMPARE(read(path), QByteArray("edited"));
   QCOMPARE(editor()->toPlainText(), QString("local before"));
   QVERIFY(editor()->changesUnsaved());
+}
+
+void TestMainWindow::testCompletionPopupCreatedOnDemand() {
+  auto *area = editor();
+  QVERIFY(area->completionEngine());
+  area->setLanguage("cpp");
+  QVERIFY(!area->m_completionWidget);
+  m_window->show();
+  m_window->activateWindow();
+  area->setFocus();
+  QTRY_VERIFY(area->hasFocus());
+
+  area->m_lastCompletionRequestPosition = area->textCursor().position();
+  area->m_lastCompletionRequestRevision = area->textVersion();
+  area->onCompletionsReady({});
+  QVERIFY(!area->m_completionWidget);
+  CompletionItem item;
+  item.label = "return";
+  area->onCompletionsReady({item});
+  auto *popup = area->m_completionWidget;
+  QVERIFY(popup);
+  QCOMPARE(popup->count(), 1);
+  area->hideCompletionPopup();
+  area->onCompletionsReady({item});
+  QCOMPARE(area->m_completionWidget, popup);
+}
+
+void TestMainWindow::testRestoredTabsDeferGitDiff() {
+  QCOMPARE(QProcess::execute("git", {"init", "-q", m_dir->path()}), 0);
+  m_window->setProjectRootPath(m_dir->path());
+  auto *git = m_window->getGitIntegration();
+  QVERIFY(git && git->isValidRepository());
+  const QString first = write("first.txt", "a");
+  const QString second = write("second.txt", "b");
+  const auto queried = [git](const QString &name) {
+    for (const auto &command : git->commandHistory()) {
+      if (command.args.value(0) == "diff" && command.args.contains("-U0") &&
+          command.args.last() == name)
+        return true;
+    }
+    return false;
+  };
+  m_window->m_restoringSession = true;
+  git->clearCommandHistory();
+  m_window->openFileAndAddToNewTab(first);
+  auto *tabs = m_window->currentTabWidget();
+  const int index = tabs->currentIndex();
+  m_window->openFileAndAddToNewTab(second);
+  m_window->m_restoringSession = false;
+  QVERIFY(!queried("first.txt"));
+  QVERIFY(!queried("second.txt"));
+  tabs->setCurrentIndex(index);
+  QVERIFY(queried("first.txt"));
+}
+
+void TestMainWindow::testGitGutterReplacesAndClearsMarkers() {
+  editor()->setPlainText("first\nsecond\n");
+  editor()->showLineNumbers(true);
+  auto *gutter = editor()->lineNumberArea;
+  QVERIFY(gutter);
+  const auto strip = [gutter] {
+    return gutter->grab(QRect(0, 0, 3, gutter->height())).toImage();
+  };
+  editor()->clearGitDiffLines();
+  const auto empty = strip();
+  QVERIFY(!empty.isNull());
+  editor()->setGitDiffLines({{2, 0}, {1, 0}, {1, 1}});
+  const auto marked = strip();
+  QVERIFY(marked != empty);
+  editor()->setGitDiffLines({{1, 1}, {2, 0}});
+  QCOMPARE(strip(), marked);
+  editor()->clearGitDiffLines();
+  QCOMPARE(strip(), empty);
 }
 
 void TestMainWindow::testSqlCompletionUsesItsOwnWindow() {

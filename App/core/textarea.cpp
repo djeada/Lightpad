@@ -686,9 +686,6 @@ void TextArea::setFilePreview(const QByteArray &bytes, bool truncated) {
 
 void TextArea::setMainWindow(MainWindow *window) {
   mainWindow = window;
-  if (m_completionWidget && mainWindow) {
-    m_completionWidget->applyTheme(ThemeEngine::instance().activeTheme());
-  }
   if (mainWindow) {
     applySelectionPalette(mainWindow->getTheme());
   }
@@ -736,9 +733,6 @@ void TextArea::loadSettings(const TextAreaSettings settings) {
   lineNumberAreaPenColor = theme.lineNumberAreaColor;
   defaultPenColor = theme.foregroundColor;
   backgroundColor = theme.backgroundColor;
-  if (m_completionWidget) {
-    m_completionWidget->applyTheme(ThemeEngine::instance().activeTheme());
-  }
   applySelectionPalette(theme);
   setAutoIdent(settings.autoIndent);
   setTabWidth(settings.tabWidth);
@@ -1935,8 +1929,6 @@ void TextArea::updateSyntaxHighlightTags(QString searchKey,
   const bool searchChanged = (searchWord != searchKey);
   searchWord = searchKey;
 
-  auto colors = mainWindow->getTheme();
-
   if (!languageChanged && syntaxHighlighter) {
     if (auto *pluginHighlighter =
             qobject_cast<PluginBasedSyntaxHighlighter *>(syntaxHighlighter)) {
@@ -1965,8 +1957,8 @@ void TextArea::updateSyntaxHighlightTags(QString searchKey,
 
   if (plugin && document()) {
 
-    auto *pluginHighlighter =
-        new PluginBasedSyntaxHighlighter(plugin, colors, searchKey, document());
+    auto *pluginHighlighter = new PluginBasedSyntaxHighlighter(
+        plugin, mainWindow->getTheme(), searchKey, document());
     pluginHighlighter->setSearchPattern(m_searchPattern);
     syntaxHighlighter = pluginHighlighter;
     updateHighlighterViewport();
@@ -2020,17 +2012,6 @@ void TextArea::setCompletionEngine(CompletionEngine *engine) {
 
   if (!m_completionEngine)
     return;
-
-  if (!m_completionWidget) {
-    m_completionWidget = new CompletionWidget(this);
-    if (mainWindow) {
-      m_completionWidget->applyTheme(ThemeEngine::instance().activeTheme());
-    }
-    connect(m_completionWidget, &CompletionWidget::itemAccepted, this,
-            &TextArea::onCompletionAccepted);
-    connect(m_completionWidget, &CompletionWidget::cancelled, this,
-            &TextArea::hideCompletionPopup);
-  }
 
   connect(m_completionEngine, &CompletionEngine::completionsReady, this,
           &TextArea::onCompletionsReady);
@@ -2189,6 +2170,14 @@ void TextArea::onCompletionsReady(const QList<CompletionItem> &items) {
   if (items.isEmpty()) {
     hideCompletionPopup();
     return;
+  }
+
+  if (!m_completionWidget) {
+    m_completionWidget = new CompletionWidget(this);
+    connect(m_completionWidget, &CompletionWidget::itemAccepted, this,
+            &TextArea::onCompletionAccepted);
+    connect(m_completionWidget, &CompletionWidget::cancelled, this,
+            &TextArea::hideCompletionPopup);
   }
 
   m_completionWidget->setItems(items);

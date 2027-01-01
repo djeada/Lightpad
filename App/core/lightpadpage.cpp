@@ -411,8 +411,6 @@ void LightpadPage::setMainWindow(MainWindow *window) {
 
   if (textArea) {
     textArea->loadSettings(mainWindow->getSettings());
-    textArea->setFont(mainWindow->getFont());
-    textArea->setTabWidth(mainWindow->getTabWidth());
   }
 
   if (auto *sharedModel = mainWindow->getFileTreeModel())
