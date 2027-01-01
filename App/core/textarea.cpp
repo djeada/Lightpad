@@ -353,13 +353,24 @@ static bool isOpeningApostrophe(const QString &text, int position,
   return prefix.match(text.mid(wordStart, position - wordStart)).hasMatch();
 }
 
-static AutoPairContext autoPairContextForText(const QString &text,
-                                              const QString &languageId) {
+static AutoPairContext autoPairContext(QTextCursor cursor,
+                                       const QString &languageId,
+                                       int &scanStart) {
   AutoPairContext context;
   context.languageSupportsPairing = isAutoPairLanguage(languageId);
   if (!context.languageSupportsPairing || isLikelyRawTextLanguage(languageId)) {
     return context;
   }
+
+  // Resume at the last line known to start outside a multiline construct.
+  if (cursor.position() < scanStart)
+    scanStart = 0;
+  const int base = scanStart;
+  cursor.clearSelection();
+  cursor.setPosition(base, QTextCursor::KeepAnchor);
+  QString text = cursor.selectedText();
+  text.replace(QChar::ParagraphSeparator, '\n');
+  text.replace(QChar::LineSeparator, '\n');
 
   const QString language = normalizedPairingLanguage(languageId);
   const QString lineComment = TextTransforms::lineCommentPrefix(language);
@@ -378,6 +389,10 @@ static AutoPairContext autoPairContextForText(const QString &text,
 
   for (int i = 0; i < text.size(); ++i) {
     const QChar ch = text.at(i);
+
+    if (ch == '\n' && !inBlockComment && !inTriplePythonString &&
+        stringQuote != '`')
+      scanStart = base + i + 1;
 
     if (inLineComment) {
       if (ch == '\n') {
@@ -477,6 +492,13 @@ TextArea::TextArea(QWidget *parent)
           [this](int position, int removed, int added) {
             if (removed || added)
               ++m_textVersion;
+            if (position < m_pairScanStart)
+              m_pairScanStart = 0;
+            // Deleting text cannot add tabs. Check ordinary typing here and
+            // conservatively rescan after a paste, undo or document reset.
+            if (m_knownTabFree && added > 0)
+              m_knownTabFree =
+                  added == 1 && document()->characterAt(position) != '\t';
             moveBreakpoints(position, added);
           });
   // Enter on the first line of a fold, or undoing it, can part that line from
@@ -1464,10 +1486,9 @@ bool TextArea::handleAutoPairKey(QKeyEvent *event) {
     return false;
   }
 
-  const AutoPairContext context = autoPairContextForText(
-      toPlainText().left(textCursor().position()), m_languageId);
-
   QTextCursor cursor = textCursor();
+  const AutoPairContext context =
+      autoPairContext(cursor, m_languageId, m_pairScanStart);
 
   if (!closing.isEmpty() && context.languageSupportsPairing &&
       !context.inComment &&
@@ -2022,6 +2043,7 @@ CompletionEngine *TextArea::completionEngine() const {
 }
 
 void TextArea::setLanguage(const QString &languageId) {
+  m_pairScanStart = 0;
   m_languageId = LanguageCatalog::normalize(languageId);
   if (m_languageId.isEmpty()) {
     m_languageId = languageId.trimmed().toLower();
@@ -2069,17 +2091,21 @@ bool TextArea::shouldExpandTabsToSpaces() const {
     return true;
   }
 
-  return filePath.isEmpty() &&
-         FileManager::isPythonFile(filePath, toPlainText());
+  if (!filePath.isEmpty())
+    return false;
+  QString firstLine = document()->firstBlock().text();
+  firstLine.replace(QChar::LineSeparator, '\n');
+  return FileManager::isPythonFile(filePath, firstLine);
 }
 
 void TextArea::expandTabsToSpacesInDocument() {
-  if (isReadOnly() || !shouldExpandTabsToSpaces()) {
+  if (m_knownTabFree || isReadOnly() || !shouldExpandTabsToSpaces()) {
     return;
   }
 
   const QString text = documentText(document());
   if (!text.contains('\t')) {
+    m_knownTabFree = true;
     return;
   }
 
@@ -2094,6 +2120,7 @@ void TextArea::expandTabsToSpacesInDocument() {
   editCursor.select(QTextCursor::Document);
   editCursor.insertText(expanded);
   editCursor.endEditBlock();
+  m_knownTabFree = true;
 
   QTextCursor restored(document());
   const int restoredAnchor = expandedPositionForTabs(text, anchor, tabWidth);

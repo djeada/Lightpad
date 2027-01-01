@@ -271,6 +271,8 @@ private:
   QList<LspDiagnostic> m_diagnostics;
   QList<LspRange> m_occurrences;
   int m_textVersion = 0;
+  bool m_knownTabFree = true;
+  int m_pairScanStart = 0;
   int m_lastBlockCount = 1;
   void moveBreakpoints(int position, int added);
   QVector<QPair<QTextCursor, QString>> m_inlayHints;

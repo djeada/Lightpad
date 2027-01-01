@@ -54,6 +54,8 @@ private slots:
   void testOpeningAFileKeepsEmptyRevisionTabs();
   void testSaveKeepsNoBreakSpaces();
   void testNavigatingDoesNotRewritePythonText();
+  void testPythonTabsAfterOrdinaryTyping();
+  void testPairingAfterEarlierEdits();
   void testSaveAllWritesDirtyEditorsAcrossGroups();
   void testCancelledSaveStopsLaunch();
   void testRenameKeepsEncodingAndLineEndings();
@@ -273,6 +275,44 @@ void TestMainWindow::testNavigatingDoesNotRewritePythonText() {
   QVERIFY(!editor()->changesUnsaved());
   QTest::keyClicks(editor(), "x");
   QVERIFY(documentText(editor()->document()).contains(QChar(0xa0)));
+}
+
+void TestMainWindow::testPythonTabsAfterOrdinaryTyping() {
+  editor()->setLanguage("python");
+  editor()->setTabWidth(4);
+  editor()->setPlainText("ab");
+  editor()->moveCursor(QTextCursor::End);
+  QTest::keyClicks(editor(), "c");
+  editor()->insertPlainText("\t");
+  QTest::keyClicks(editor(), "d");
+  QCOMPARE(editor()->toPlainText(), QString("abc d"));
+
+  editor()->insertPlainText("\nx\t");
+  QTest::keyClicks(editor(), "y");
+  QCOMPARE(editor()->toPlainText(), QString("abc d\nx   y"));
+  editor()->undo();
+  QVERIFY(editor()->toPlainText().contains('\t'));
+  editor()->moveCursor(QTextCursor::End);
+  QTest::keyClicks(editor(), "z");
+  QCOMPARE(editor()->toPlainText(), QString("abc d\nx   yz"));
+}
+
+void TestMainWindow::testPairingAfterEarlierEdits() {
+  editor()->setLanguage("cpp");
+  editor()->setPlainText("head\nf");
+  editor()->moveCursor(QTextCursor::End);
+  QTest::keyClicks(editor(), "(");
+  QCOMPARE(editor()->toPlainText(), QString("head\nf()"));
+
+  QTextCursor start(editor()->document());
+  start.insertText("/*");
+  editor()->moveCursor(QTextCursor::End);
+  QTest::keyClicks(editor(), "((");
+  QCOMPARE(editor()->toPlainText(), QString("/*head\nf()(("));
+
+  editor()->setLanguage("python");
+  QTest::keyClicks(editor(), "(");
+  QCOMPARE(editor()->toPlainText(), QString("/*head\nf()((()"));
 }
 
 void TestMainWindow::testSaveAllWritesDirtyEditorsAcrossGroups() {
