@@ -150,7 +150,11 @@ void LineNumberArea::setTextColor(const QColor &color) {
 }
 
 void LineNumberArea::setGitDiffLines(const QList<QPair<int, int>> &diffLines) {
-  m_gitDiffLines = diffLines;
+  // Paint and hover both need random access, including after a large paste.
+  m_gitDiffLines.clear();
+  m_gitDiffLines.reserve(diffLines.size());
+  for (const auto &line : diffLines)
+    m_gitDiffLines.insert(line.first, line.second);
   update();
 }
 
@@ -359,8 +363,6 @@ int LineNumberArea::lineAtPosition(int y) const {
     if (!block.isValid()) {
       break;
     }
-    blockRect = m_editor->blockBoundingGeometry(block);
-    blockRect.translate(m_editor->contentOffset());
     bottom = top + m_editor->blockBoundingRect(block).height();
     ++blockNumber;
   }
@@ -404,21 +406,15 @@ bool LineNumberArea::event(QEvent *event) {
         int lineNum = blockNumber + 1;
         int hoverX = helpEvent->pos().x();
 
-        if (hoverX < DIFF_INDICATOR_WIDTH + 2 && m_gitIntegration) {
-
-          for (const auto &diffLine : m_gitDiffLines) {
-            if (diffLine.first == lineNum) {
-              QString filePath = resolveFilePath();
-              if (!filePath.isEmpty()) {
-                GitDiffHunk hunk =
-                    m_gitIntegration->getDiffHunkAtLine(filePath, lineNum);
-                QString tooltip = buildDiffHunkTooltip(hunk);
-                if (!tooltip.isEmpty()) {
-                  QToolTip::showText(helpEvent->globalPos(), tooltip, this);
-                  return true;
-                }
-              }
-              break;
+        if (hoverX < DIFF_INDICATOR_WIDTH + 2 && m_gitIntegration &&
+            m_gitDiffLines.contains(lineNum)) {
+          const QString filePath = resolveFilePath();
+          if (!filePath.isEmpty()) {
+            const auto hunk = m_gitIntegration->getDiffHunkAtLine(filePath, lineNum);
+            const QString tooltip = buildDiffHunkTooltip(hunk);
+            if (!tooltip.isEmpty()) {
+              QToolTip::showText(helpEvent->globalPos(), tooltip, this);
+              return true;
             }
           }
         }
@@ -481,8 +477,6 @@ bool LineNumberArea::event(QEvent *event) {
       if (!block.isValid()) {
         break;
       }
-      blockRect = m_editor->blockBoundingGeometry(block);
-      blockRect.translate(m_editor->contentOffset());
       bottom = top + m_editor->blockBoundingRect(block).height();
       ++blockNumber;
     }
@@ -619,10 +613,9 @@ void LineNumberArea::paintEvent(QPaintEvent *event) {
   painter.setFont(m_font);
   painter.fillRect(event->rect(), m_backgroundColor);
 
-  QMap<int, int> diffLineMap;
-  for (const auto &diffLine : m_gitDiffLines) {
-    diffLineMap[diffLine.first] = diffLine.second;
-  }
+  const auto &folding = m_editor->m_codeFolding;
+  const auto *foldedBlocks =
+      m_foldingEnabled ? &folding.foldedBlocks() : nullptr;
 
   QTextBlock block = m_editor->firstVisibleBlock();
   int blockNumber = block.blockNumber();
@@ -679,10 +672,10 @@ void LineNumberArea::paintEvent(QPaintEvent *event) {
       painter.drawText(numberStartX, blockTop, numberTextWidth, fontHeight,
                        Qt::AlignCenter, number);
 
-      if (diffLineMap.contains(lineNum)) {
-        int diffType = diffLineMap[lineNum];
+      const auto diff = m_gitDiffLines.constFind(lineNum);
+      if (diff != m_gitDiffLines.cend()) {
         const QColor diffColor =
-            diffColorForType(currentThemeFor(m_editor), diffType);
+            diffColorForType(currentThemeFor(m_editor), diff.value());
         painter.fillRect(0, blockTop, DIFF_INDICATOR_WIDTH, blockHeight,
                          diffColor);
       }
@@ -766,12 +759,9 @@ void LineNumberArea::paintEvent(QPaintEvent *event) {
         painter.restore();
       }
 
-      if (m_foldingEnabled) {
-        const auto &folding = m_editor->m_codeFolding;
-        bool foldable = folding.isFoldable(blockNumber);
-        bool folded = folding.isFolded(blockNumber);
-
-        if (foldable || folded) {
+      if (foldedBlocks) {
+        const bool folded = foldedBlocks->contains(blockNumber);
+        if (folded || folding.isFoldable(blockNumber)) {
           const int foldX = numberArea - FOLD_INDICATOR_WIDTH;
           const int indicatorSize =
               qMin(fontHeight - 4, FOLD_INDICATOR_WIDTH - 2);
@@ -815,8 +805,6 @@ void LineNumberArea::paintEvent(QPaintEvent *event) {
     if (!block.isValid()) {
       break;
     }
-    blockRect = m_editor->blockBoundingGeometry(block);
-    blockRect.translate(m_editor->contentOffset());
     bottom = top + m_editor->blockBoundingRect(block).height();
     ++blockNumber;
   }

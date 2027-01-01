@@ -181,9 +181,17 @@ void TestMultiCursor::testMergeOverlappingCursors() {
   cursor.movePosition(QTextCursor::Start);
   m_editor->setTextCursor(cursor);
 
+  for (int position : {9, 3, 0, 3, 9}) {
+    QTextCursor extra(m_editor->document());
+    extra.setPosition(position);
+    m_handler->extraCursorsRef().append(extra);
+  }
   m_handler->applyToAllCursors([](QTextCursor &) {});
 
-  QCOMPARE(m_handler->cursorCount(), 1);
+  QCOMPARE(m_handler->cursorCount(), 3);
+  QCOMPARE(m_editor->textCursor().position(), 0);
+  QCOMPARE(m_handler->extraCursors().at(0).position(), 3);
+  QCOMPARE(m_handler->extraCursors().at(1).position(), 9);
 }
 
 void TestMultiCursor::testNullEditor() {

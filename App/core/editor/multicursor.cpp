@@ -6,6 +6,7 @@
 #include <QTextBlock>
 #include <QTextDocument>
 #include <algorithm>
+#include <utility>
 
 MultiCursorHandler::MultiCursorHandler(QPlainTextEdit *editor)
     : m_editor(editor) {}
@@ -294,9 +295,9 @@ void MultiCursorHandler::mergeOverlappingCursors() {
   if (m_extraCursors.isEmpty() || !m_editor)
     return;
 
-  QTextCursor mainCursor = m_editor->textCursor();
   QList<QTextCursor> allCursors;
-  allCursors.append(mainCursor);
+  allCursors.reserve(m_extraCursors.size() + 1);
+  allCursors.append(m_editor->textCursor());
   allCursors.append(m_extraCursors);
 
   std::sort(allCursors.begin(), allCursors.end(),
@@ -304,22 +305,11 @@ void MultiCursorHandler::mergeOverlappingCursors() {
               return a.position() < b.position();
             });
 
-  QList<QTextCursor> unique;
-  for (const QTextCursor &cursor : allCursors) {
-    bool duplicate = false;
-    for (const QTextCursor &existing : unique) {
-      if (cursor.position() == existing.position()) {
-        duplicate = true;
-        break;
-      }
-    }
-    if (!duplicate) {
-      unique.append(cursor);
-    }
-  }
-
-  if (unique.size() > 0) {
-    m_editor->setTextCursor(unique.first());
-    m_extraCursors = unique.mid(1);
-  }
+  const auto end = std::unique(allCursors.begin(), allCursors.end(),
+                               [](const QTextCursor &a, const QTextCursor &b) {
+                                 return a.position() == b.position();
+                               });
+  allCursors.erase(end, allCursors.end());
+  m_editor->setTextCursor(allCursors.takeFirst());
+  m_extraCursors = std::move(allCursors);
 }
