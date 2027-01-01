@@ -173,10 +173,6 @@ MainWindow::MainWindow(QWidget *parent)
   setupBackendMenu();
   setupEditorIntelligence();
   setupCommandPalette();
-  setupGoToLineDialog();
-  setupGoToSymbolDialog();
-  setupFileQuickOpen();
-  setupRecentFilesDialog();
   setupBreadcrumb();
 
   for (QAction *menuAction : menuBar()->actions()) {
@@ -712,6 +708,9 @@ void MainWindow::loadSettings() {
     const QString resolvedRoot = resolveProjectRootForPath(lastProject);
     setProjectRootPath(resolvedRoot.isEmpty() ? lastProject : resolvedRoot);
     QDir::setCurrent(m_projectRootPath);
+  } else {
+    // Restoring a project already initialized Git for its root.
+    updateGitIntegrationForPath(QDir::currentPath());
   }
 
   loadTreeStateFromSettings(m_projectRootPath);
@@ -1211,7 +1210,8 @@ void MainWindow::applyHighlightForFile(const QString &filePath) {
 
   showGitBlameForCurrentFile(isGitBlameEnabledForFile(filePath));
   updateInlineBlameForCurrentFile();
-  updateGitStatusBar();
+  // Batch repository-wide queries when restoring or switching tabs.
+  m_gitStatusBarTimer.start();
 }
 
 QString MainWindow::effectiveLanguageIdForFile(const QString &filePath) {
@@ -1387,6 +1387,7 @@ void MainWindow::updateGitGutterForCurrentFile(const QString &path) {
 }
 
 void MainWindow::updateGitStatusBar() {
+  m_gitStatusBarTimer.stop();
   if (!m_gitIntegration) {
     return;
   }

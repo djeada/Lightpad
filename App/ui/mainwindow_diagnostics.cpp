@@ -567,8 +567,6 @@ void MainWindow::setupGitIntegration() {
               m_gitIntegration->checkForExternalChanges();
             }
           });
-
-  updateGitIntegrationForPath(QDir::currentPath());
 }
 
 void MainWindow::updateGitIntegrationForPath(const QString &path) {

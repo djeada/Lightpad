@@ -360,9 +360,21 @@ void TestGitIntegration::testGetDiffLines() {
 
   QList<GitDiffLineInfo> diffLines = git.getDiffLines(filePath);
 
-  QVERIFY(!diffLines.isEmpty());
+  QCOMPARE(diffLines.size(), 2);
+  QCOMPARE(diffLines.first().type, GitDiffLineInfo::Type::Modified);
+  QCOMPARE(diffLines.last().lineNumber, 2);
 
-  runGitCommand({"checkout", "--", "initial.txt"});
+  QVERIFY(runGitCommand({"checkout", "--", "initial.txt"}));
+  createTestFile("added.txt", QStringLiteral("@@ -12,0 +55,2 @@\n") +
+                                  QStringLiteral("line\n").repeated(9999));
+  QVERIFY(runGitCommand({"add", "added.txt"}));
+  const auto added = git.getDiffLines(m_repoPath + "/added.txt");
+  QCOMPARE(added.size(), 10000);
+  for (int i = 0; i < added.size(); ++i) {
+    QCOMPARE(added.at(i).lineNumber, i + 1);
+    QCOMPARE(added.at(i).type, GitDiffLineInfo::Type::Added);
+  }
+  QVERIFY(runGitCommand({"rm", "-f", "added.txt"}));
 }
 
 void TestGitIntegration::testGetFileDiffStagedAndUnstaged() {
