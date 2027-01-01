@@ -6,6 +6,7 @@ on:
       - CMakeLists.txt
       - App/CMakeLists.txt
       - Makefile
+      - tests/benchmarks/text.cpp
       - .github/workflows/compact.yml
   workflow_dispatch:
 
@@ -13,6 +14,31 @@ permissions:
   contents: read
 
 jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - name: Compare on the same runner with identical compiler flags
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qt6-base-dev build-essential pkg-config
+          for source in base .; do
+            if [ ! -d "$source/App" ]; then continue; fi
+            echo "Source tree $source"
+            g++ -O2 -std=c++17 -fPIC -I"$source/App" tests/benchmarks/text.cpp \
+              "$source/App"/{core/io/fileopenguard,filetree/projectsearch,search/searchreplaceengine,ui/panels/findreplacesearch}.cpp \
+              $(pkg-config --cflags --libs Qt6Core) -o text-benchmark
+            ./text-benchmark
+          done
+
   measure:
     runs-on: ubuntu-latest
     strategy:
