@@ -2,10 +2,12 @@
 #define LATEXPREVIEWPANEL_H
 
 #include "../lsp/lspclient.h"
+#include "latexbuild.h"
 #include <QAction>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QLabel>
-#include <QProcess>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QToolBar>
@@ -17,10 +19,10 @@ class LatexPreviewPanel : public QWidget {
 
 public:
   explicit LatexPreviewPanel(QWidget *parent = nullptr);
-  ~LatexPreviewPanel();
 
   void setFilePath(const QString &filePath);
   QString filePath() const { return m_filePath; }
+  QString sourcePath() const { return m_sourcePath; }
   QString basePath() const { return m_basePath; }
 
   static bool isLatexFile(const QString &extension);
@@ -31,6 +33,8 @@ public:
 public slots:
   void build();
   void clean();
+  void stop();
+  void reportSaveFailure() { m_saveFailed = true; }
   void onSourceSaved(const QString &path);
   void updatePreview();
 
@@ -42,23 +46,32 @@ signals:
                         const QList<LspDiagnostic> &diagnostics);
   // Edits below this folder should reach the disk now.
   void aboutToBuild(const QString &folder);
+  void syncRequested(const QString &pdfPath);
   void openPdfRequested(const QString &filePath);
 
 private:
   void updateMainFile();
   void setupUi();
-  void setupToolbar();
-  void onBuildProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
-  void onBuildProcessOutput();
+  void setupToolbar(QVBoxLayout *layout);
+  void refreshOutput();
+  void finish(const QString &error);
+  void onProcessFinished(const QString &error);
+  bool reportDiagnostics(const QString &log);
+  QString outputStem() const;
   void appendLog(const QString &text, const QString &color = QString());
-  QString selectedEngine() const;
-  QStringList engineArgs() const;
 
   QTextBrowser *m_logBrowser;
   QToolBar *m_toolbar;
   QComboBox *m_engineCombo;
   QLabel *m_statusLabel;
-  QProcess *m_buildProcess;
+  QAction *m_syncAction = nullptr;
+  QAction *m_buildAction;
+  QAction *m_cleanAction;
+  QAction *m_buildDirectory;
+  QAction *m_glossaries;
+  QAction *m_shellEscape;
+  QCheckBox *m_autoBuildCheck;
+  LatexBuild::Runner m_runner;
   QTimer m_buildTimer;
   QString m_sourcePath; // the file the panel was opened for
   QString m_filePath;   // the document it belongs to
@@ -66,9 +79,14 @@ private:
   QStringList m_reportedFiles;
   QAction *m_openPdfAction = nullptr;
   QString pdfPath() const;
-  QString m_buildLog;
-  bool m_autoBuild;
-  bool m_building;
+  QDateTime m_previousPdfTime;
+  QString m_rootError;
+  QString m_pendingSource;
+  bool m_autoBuild = false;
+  bool m_building = false;
+  bool m_saving = false;
+  bool m_saveFailed = false;
+  bool m_rebuild = false;
 };
 
 #endif

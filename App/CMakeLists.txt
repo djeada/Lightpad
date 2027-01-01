@@ -356,6 +356,8 @@ set(project_headers
     ui/viewers/viewerreload.h
     markdown/markdowntools.h
     markdown/markdownpreviewpanel.h
+    latex/latexbuild.h
+    latex/latexsynctex.h
     latex/latextools.h
     latex/latexpreviewpanel.h)
 
@@ -696,6 +698,8 @@ set(project_sources
     ui/viewers/imageviewer.cpp
     markdown/markdowntools.cpp
     markdown/markdownpreviewpanel.cpp
+    latex/latexbuild.cpp
+    latex/latexsynctex.cpp
     latex/latextools.cpp
     latex/latexpreviewpanel.cpp)
 

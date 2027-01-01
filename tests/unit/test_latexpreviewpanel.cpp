@@ -4,6 +4,7 @@
 #include <QComboBox>
 #include <QFile>
 #include <QLabel>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -20,6 +21,11 @@ private slots:
   void testWidgetStructure();
   void testEngineComboOptions();
   void testBuildSignals();
+  void testRecipes();
+  void testInvalidRootAndSaveFailure();
+  void testOutputAndClean();
+  void testQueuedSaveAndStop();
+  void testNoOutputAndFinalLog();
   void testAutoBuild();
   void testCleanWithNoFile();
   void testBuildWithNoFile();
@@ -71,7 +77,10 @@ void TestLatexPreviewPanel::testEngineComboOptions() {
 
   auto *engineCombo = panel.findChild<QComboBox *>("latexEngineCombo");
   QVERIFY(engineCombo);
-  QCOMPARE(engineCombo->count(), 4);
+  QCOMPARE(engineCombo->currentData().toString(), QString());
+  QVERIFY(engineCombo->findData("latexmk-xelatex") >= 0);
+  QVERIFY(engineCombo->findData("latexmk-lualatex") >= 0);
+  QVERIFY(engineCombo->findData("latexmk-latex") >= 0);
 
   QStringList engines;
   for (int i = 0; i < engineCombo->count(); ++i) {
@@ -203,10 +212,176 @@ void TestLatexPreviewPanel::testErrorsGoToTheirFile() {
            arguments);
 
   // The next good build clears it.
-  write("pdflatex", "#!/bin/sh\nexit 0\n");
+  write("pdflatex", "#!/bin/sh\necho '%PDF-1.4 %%EOF' > main.pdf\n");
   panel.build();
   QTRY_COMPARE(finished.count(), 2);
+  QVERIFY(finished.last().first().toBool());
   QCOMPARE(reported.value(chapter), 0);
+#endif
+}
+
+namespace {
+struct Project {
+  QTemporaryDir dir;
+  QByteArray originalPath = qgetenv("PATH");
+  Project() { qputenv("PATH", dir.path().toUtf8()); }
+  ~Project() { qputenv("PATH", originalPath); }
+
+  QString write(const QString &name, const QByteArray &text) {
+    QFile file(dir.filePath(name));
+    if (!file.open(QIODevice::WriteOnly) || file.write(text) != text.size())
+      qFatal("Could not write fixture");
+    if (text.startsWith("#!"))
+      file.setPermissions(file.permissions() | QFileDevice::ExeOwner);
+    return file.fileName();
+  }
+};
+} // namespace
+
+void TestLatexPreviewPanel::testRecipes() {
+  Project p;
+  const auto main = p.write("-a paper.v2.tex", "% !TeX program = XeLaTeX\n");
+  auto plan = LatexBuild::plan(main, {});
+  QVERIFY(plan.error.isEmpty());
+  QCOMPARE(plan.commands.size(), 1);
+  QCOMPARE(plan.commands.first().program, QString("xelatex"));
+  QVERIFY(!plan.notice.isEmpty());
+  QVERIFY(plan.commands.first().arguments.contains("-no-shell-escape"));
+  QCOMPARE(plan.commands.first().arguments.last(),
+           QString("./-a paper.v2.tex"));
+
+  p.write("-a paper.v2.tex", "% !TeX program = pdflatex -shell-escape\n");
+  QVERIFY(!LatexBuild::plan(main, {}).error.isEmpty());
+  // An explicit choice supersedes source comments.
+  plan = LatexBuild::plan(main, {"latexmk-lualatex", true, true, false});
+  QCOMPARE(plan.commands.size(), 3);
+  const auto &tex = plan.commands.first();
+  QCOMPARE(tex.program, QString("latexmk"));
+  QCOMPARE(tex.arguments.first(), QString("-norc"));
+  QVERIFY(tex.arguments.contains("-pdflua"));
+  QVERIFY(tex.arguments.contains("-synctex=1"));
+  QVERIFY(tex.arguments.contains("-outdir=build"));
+  QVERIFY(tex.arguments.contains("-no-shell-escape"));
+  QCOMPARE(plan.commands[1].program, QString("makeglossaries"));
+  QCOMPARE(plan.commands[1].arguments,
+           QStringList({"-d", "build", "./-a paper.v2."}));
+  QVERIFY(plan.commands.last().arguments.contains("-g"));
+  auto direct = LatexBuild::plan(main, {"pdflatex", true, false, true});
+  QCOMPARE(direct.commands.size(), 1);
+  QVERIFY(direct.commands.first().arguments.contains("-shell-escape"));
+  QVERIFY(
+      direct.commands.first().arguments.contains("-output-directory=build"));
+}
+
+void TestLatexPreviewPanel::testInvalidRootAndSaveFailure() {
+  Project p;
+  LatexPreviewPanel panel;
+  panel.setFilePath(p.write("one.tex", "% !TeX root = missing.tex\n"));
+  auto *log = panel.findChild<QTextBrowser *>();
+  QSignalSpy finished(&panel, &LatexPreviewPanel::buildFinished);
+  panel.build();
+  QCOMPARE(finished.count(), 1);
+  QVERIFY(!finished.last().first().toBool());
+  QVERIFY(log->toPlainText().contains("missing.tex"));
+
+  panel.setFilePath(p.write("two.tex", "\\documentclass{article}"));
+  connect(&panel, &LatexPreviewPanel::aboutToBuild, &panel,
+          &LatexPreviewPanel::reportSaveFailure);
+  panel.build();
+  QCOMPARE(finished.count(), 2);
+  QVERIFY(!finished.last().first().toBool());
+  QVERIFY(log->toPlainText().contains("save"));
+}
+
+void TestLatexPreviewPanel::testOutputAndClean() {
+  Project p;
+  LatexPreviewPanel panel;
+  const auto main =
+      p.write("book.tex", "\\documentclass{book}\n\\include{part/one}");
+  QVERIFY(QDir(p.dir.path()).mkpath("part"));
+  p.write("part/one.tex", "A");
+  QVERIFY(LatexBuild::prepareOutputDirectory(main));
+  QVERIFY(QFileInfo(p.dir.filePath("build/part")).isDir());
+  const auto aux = p.write("build/book.aux", "aux");
+  const auto other = p.write("book.aux", "unrelated");
+  const auto bbl = p.write("build/book.bbl", "publisher");
+  const auto pdf = p.write("build/book.pdf", "%PDF-1.4\n%%EOF\n");
+  panel.setFilePath(main);
+  auto *open = panel.findChild<QAction *>("latexOpenPdf");
+  QVERIFY(!open->isEnabled());
+  panel.findChild<QAction *>("latexBuildDirectory")->setChecked(true);
+  QVERIFY(open->isEnabled());
+  panel.clean();
+  QVERIFY(!QFileInfo::exists(aux));
+  for (const auto &path : {other, bbl, pdf, main})
+    QVERIFY(QFileInfo::exists(path));
+  panel.findChild<QAction *>("latexShellEscape")->setChecked(true);
+  panel.setFilePath(p.write("another.tex", "\\documentclass{article}"));
+  QVERIFY(!panel.findChild<QAction *>("latexShellEscape")->isChecked());
+}
+
+void TestLatexPreviewPanel::testQueuedSaveAndStop() {
+#ifndef Q_OS_UNIX
+  QSKIP("Uses a shell script as the engine");
+#else
+  Project p;
+  const QString main = p.write("book.tex", "\\documentclass{book}");
+  p.write("pdflatex", "#!/bin/sh\necho '%PDF-1.4 %%EOF' > book.pdf\n");
+  LatexPreviewPanel panel;
+  panel.setFilePath(main);
+  panel.setAutoBuild(true);
+  connect(&panel, &LatexPreviewPanel::aboutToBuild, this,
+          [&] { panel.onSourceSaved(main); });
+  QSignalSpy finished(&panel, &LatexPreviewPanel::buildFinished);
+  panel.build();
+  panel.onSourceSaved(main);
+  panel.onSourceSaved(main);
+  QTRY_COMPARE(finished.count(), 2);
+  QVERIFY(finished.first().first().toBool());
+  QTest::qWait(650);
+  QCOMPARE(finished.count(), 2);
+
+  p.write("pdflatex", "#!/bin/sh\necho ready > running\nexec /bin/sleep 30\n");
+  panel.build();
+  QTRY_VERIFY(QFileInfo::exists(p.dir.filePath("running")));
+  panel.stop();
+  QTRY_COMPARE(finished.count(), 3);
+  QVERIFY(!finished.last().first().toBool());
+  p.write("pdflatex", "#!/bin/sh\necho '%PDF-1.4 %%EOF' > book.pdf\n");
+  panel.build();
+  QTRY_COMPARE(finished.count(), 4);
+  QVERIFY(finished.last().first().toBool());
+#endif
+}
+
+void TestLatexPreviewPanel::testNoOutputAndFinalLog() {
+#ifndef Q_OS_UNIX
+  QSKIP("Uses a shell script as the engine");
+#else
+  Project p;
+  LatexPreviewPanel panel;
+  panel.setFilePath(p.write("book.tex", "\\documentclass{book}"));
+  QSignalSpy finished(&panel, &LatexPreviewPanel::buildFinished);
+  p.write("pdflatex", "#!/bin/sh\nexit 0\n");
+  panel.build();
+  QTRY_COMPARE(finished.count(), 1);
+  QVERIFY(!finished.last().first().toBool());
+  p.write("book.pdf", "%PDF-1.4\n%%EOF\n");
+  p.write("book.log", "Output written on book.pdf\n");
+  panel.build();
+  QTRY_COMPARE(finished.count(), 2);
+  QVERIFY(!finished.last().first().toBool());
+
+  p.write("latexmk",
+          "#!/bin/sh\n"
+          "echo 'LaTeX Warning: Old citation undefined on input line 2.'\n"
+          "echo 'Latexmk: All targets (book.pdf) are up-to-date'\n");
+  QSignalSpy reported(&panel, &LatexPreviewPanel::diagnosticsReady);
+  panel.build();
+  QTRY_COMPARE(finished.count(), 3);
+  QVERIFY(finished.last().first().toBool());
+  QCOMPARE(reported.count(), 1);
+  QVERIFY(reported.first().at(1).value<QList<LspDiagnostic>>().isEmpty());
 #endif
 }
 
