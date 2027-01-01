@@ -145,7 +145,15 @@ void TestCodeFolding::testFoldToLevel() {
 
   m_manager->foldToLevel(1);
 
-  QVERIFY(m_manager->foldedBlocks().size() >= 1);
+  QCOMPARE(m_manager->foldedBlocks(), QSet<int>{1});
+
+  // The unindented inner block gets its depth from braces, the last one
+  // from a tab. Closing braces must restore the sibling's depth.
+  m_document->setPlainText(
+      "outer {\ninner {\nx;\n}\n}\nsibling {\ny;\n}\nif:\n\tif:\n\t\tz;\n");
+  m_manager->foldToLevel(1);
+  const QSet<int> expected{1, 9};
+  QCOMPARE(m_manager->foldedBlocks(), expected);
 }
 
 void TestCodeFolding::testFindFoldEndBlockBrace() {

@@ -44,6 +44,22 @@ private slots:
     QCOMPARE(ProjectSearch::fileNameScore("*.h", "deep/NeedleWidget.cpp"), -1);
   }
 
+  void combinesPathGlobsAndRankedNameTokens() {
+    write("tokens/src/Needle.cpp");
+    write("tokens/src/MyNeedle.cpp");
+    write("tokens/src/Needle.h");
+    write("tokens/lib/Needle.cpp");
+    auto config = options("  NEEDLE   tokens/src/*.cpp ");
+    config.scopePath = m_root.filePath("tokens");
+    const auto result = ProjectSearch::search(config);
+    QCOMPARE(result.matches.size(), 2);
+    QCOMPARE(result.matches.first().relativePath, "tokens/src/Needle.cpp");
+    QCOMPARE(result.matches.first().score, 1400);
+    QCOMPARE(result.matches.last().score, 1200);
+    config.caseSensitive = true;
+    QVERIFY(ProjectSearch::search(config).matches.isEmpty());
+  }
+
   void filenameAndContentAreDifferentSearches() {
     write("mode-tests/needle.txt", "unrelated");
     write("mode-tests/other.txt", "needle");
@@ -207,6 +223,34 @@ private slots:
     int calls = 0;
     result = ProjectSearch::search(config, [&calls] { return ++calls > 4; });
     QVERIFY(result.cancelled);
+  }
+
+  void fileMatchesKeepLineOffsetsAndRegexAnchors() {
+    write("sparse/text", QString::fromUtf8(
+        "skip\r\n\n😀 cat cat\r\nskip\ncat\r\n").toUtf8());
+    auto config = options("CAT", ProjectSearch::Mode::Contents);
+    config.scopePath = m_root.filePath("sparse");
+    config.wholeWord = true;
+    const auto result = ProjectSearch::search(config);
+    QCOMPARE(result.matches.size(), 3);
+    QCOMPARE(result.matches.at(0).line, 3);
+    QCOMPARE(result.matches.at(0).column, 4);
+    QCOMPARE(result.matches.at(1).column, 8);
+    QCOMPARE(result.matches.at(1).preview, QString::fromUtf8("😀 cat cat"));
+    QCOMPARE(result.matches.at(2).line, 5);
+    QCOMPARE(result.matches.at(2).column, 1);
+    config.wholeWord = false;
+    config.query = "cat\r";
+    QVERIFY(ProjectSearch::search(config).matches.isEmpty());
+    config.regularExpression = true;
+    config.query = "^cat$";
+    const auto anchored = ProjectSearch::search(config);
+    QCOMPARE(anchored.matches.size(), 1);
+    QCOMPARE(anchored.matches.first().line, 5);
+    config.query = "^$";
+    const auto empty = ProjectSearch::search(config);
+    QCOMPARE(empty.matches.size(), 2);
+    QCOMPARE(empty.matches.last().line, 6);
   }
 
   void literalWhitespaceAndBomColumns() {

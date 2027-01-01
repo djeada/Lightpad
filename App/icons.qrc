@@ -1,14 +1,10 @@
 <RCC>
     <qresource prefix="/">
         <file>resources/icons/wand_dark.png</file>
-        <file>resources/icons/wand.png</file>
-        <file>resources/icons/add_dark.png</file>
-        <file>resources/icons/add.png</file>
         <file>resources/icons/app.png</file>
         <file>resources/icons/unsaved.png</file>
         <file>resources/icons/run.png</file>
         <file>resources/icons/debug.png</file>
-        <file>resources/icons/folder.png</file>
         <file>resources/icons/branch_closed.png</file>
         <file>resources/icons/branch_open.png</file>
     </qresource>

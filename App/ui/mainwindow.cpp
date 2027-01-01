@@ -173,10 +173,6 @@ MainWindow::MainWindow(QWidget *parent)
   setupBackendMenu();
   setupEditorIntelligence();
   setupCommandPalette();
-  setupGoToLineDialog();
-  setupGoToSymbolDialog();
-  setupFileQuickOpen();
-  setupRecentFilesDialog();
   setupBreadcrumb();
 
   for (QAction *menuAction : menuBar()->actions()) {
@@ -712,6 +708,9 @@ void MainWindow::loadSettings() {
     const QString resolvedRoot = resolveProjectRootForPath(lastProject);
     setProjectRootPath(resolvedRoot.isEmpty() ? lastProject : resolvedRoot);
     QDir::setCurrent(m_projectRootPath);
+  } else {
+    // Restoring a project already initialized Git for its root.
+    updateGitIntegrationForPath(QDir::currentPath());
   }
 
   loadTreeStateFromSettings(m_projectRootPath);
@@ -757,6 +756,13 @@ void MainWindow::loadSettings() {
   applyTreeExpandedStateToViews();
   restoreSessionUiState();
   m_restoringSession = false;
+  // Only the final active tab needs a diff and blame. Other tabs refresh
+  // through setupTextArea when first selected.
+  if (auto *tabs = currentTabWidget(); tabs && getCurrentTextArea()) {
+    const QString path = tabs->getFilePath(tabs->currentIndex());
+    if (!path.isEmpty())
+      refreshEditorGitDetails(path);
+  }
   m_globalSettingsLoaded = true;
 }
 
@@ -1207,11 +1213,16 @@ void MainWindow::applyHighlightForFile(const QString &filePath) {
   textArea->setLanguage(languageId);
   textArea->updateSyntaxHighlightTags("", languageId);
 
-  updateGitGutterForCurrentFile(filePath);
+  if (!m_restoringSession) {
+    refreshEditorGitDetails(filePath);
+    m_gitStatusBarTimer.start();
+  }
+}
 
+void MainWindow::refreshEditorGitDetails(const QString &filePath) {
+  updateGitGutterForCurrentFile(filePath);
   showGitBlameForCurrentFile(isGitBlameEnabledForFile(filePath));
   updateInlineBlameForCurrentFile();
-  updateGitStatusBar();
 }
 
 QString MainWindow::effectiveLanguageIdForFile(const QString &filePath) {
@@ -1387,6 +1398,7 @@ void MainWindow::updateGitGutterForCurrentFile(const QString &path) {
 }
 
 void MainWindow::updateGitStatusBar() {
+  m_gitStatusBarTimer.stop();
   if (!m_gitIntegration) {
     return;
   }

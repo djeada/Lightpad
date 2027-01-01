@@ -4,6 +4,25 @@
 #include <QTextBlock>
 #include <QTextDocument>
 
+namespace {
+int indentation(const QString &text) {
+  int spaces = 0;
+  for (QChar ch : text) {
+    if (ch == ' ')
+      ++spaces;
+    else if (ch == '\t')
+      spaces += 4;
+    else
+      break;
+  }
+  return spaces;
+}
+
+int braceDelta(const QString &text) {
+  return text.count('{') - text.count('}');
+}
+} // namespace
+
 CodeFoldingManager::CodeFoldingManager(QTextDocument *document)
     : m_document(document) {}
 
@@ -121,35 +140,12 @@ bool CodeFoldingManager::isFoldable(int blockNumber) const {
   if (trimmed.endsWith('{') || trimmed.endsWith(':'))
     return true;
 
-  QTextBlock nextBlock = block.next();
-  if (nextBlock.isValid()) {
-    QString nextText = nextBlock.text();
-
-    int currentIndent = 0;
-    for (QChar c : text) {
-      if (c == ' ')
-        currentIndent++;
-      else if (c == '\t')
-        currentIndent += 4;
-      else
-        break;
-    }
-
-    int nextIndent = 0;
-    for (QChar c : nextText) {
-      if (c == ' ')
-        nextIndent++;
-      else if (c == '\t')
-        nextIndent += 4;
-      else
-        break;
-    }
-
-    if (nextIndent > currentIndent && !nextText.trimmed().isEmpty())
-      return true;
-  }
-
-  return false;
+  const QTextBlock next = block.next();
+  if (!next.isValid())
+    return false;
+  const QString nextText = next.text();
+  return indentation(nextText) > indentation(text) &&
+         !nextText.trimmed().isEmpty();
 }
 
 int CodeFoldingManager::getFoldingLevel(int blockNumber) const {
@@ -160,33 +156,10 @@ int CodeFoldingManager::getFoldingLevel(int blockNumber) const {
   if (!block.isValid())
     return 0;
 
-  QString text = block.text();
-  int indent = 0;
-
-  for (QChar c : text) {
-    if (c == ' ')
-      indent++;
-    else if (c == '\t')
-      indent += 4;
-    else
-      break;
-  }
-
   int braceLevel = 0;
-  QTextBlock prevBlock = m_document->begin();
-  while (prevBlock.isValid() && prevBlock.blockNumber() < blockNumber) {
-    QString prevText = prevBlock.text();
-    for (QChar c : prevText) {
-      if (c == '{')
-        braceLevel++;
-      else if (c == '}')
-        braceLevel--;
-    }
-    prevBlock = prevBlock.next();
-  }
-
-  int indentLevel = indent / 4;
-  return qMax(indentLevel, braceLevel);
+  for (auto prev = m_document->begin(); prev != block; prev = prev.next())
+    braceLevel += braceDelta(prev.text());
+  return qMax(indentation(block.text()) / 4, braceLevel);
 }
 
 int CodeFoldingManager::findFoldEndBlock(int startBlock) const {
@@ -207,63 +180,23 @@ int CodeFoldingManager::findFoldEndBlock(int startBlock) const {
     return findCommentBlockEnd(startBlock);
   }
 
-  int startIndent = 0;
-  for (QChar c : text) {
-    if (c == ' ')
-      startIndent++;
-    else if (c == '\t')
-      startIndent += 4;
-    else
-      break;
-  }
-
-  bool braceStyle = text.contains('{');
-  int braceCount = 0;
-
-  if (braceStyle) {
-    for (QChar c : text) {
-      if (c == '{')
-        braceCount++;
-      else if (c == '}')
-        braceCount--;
-    }
-  }
+  const int startIndent = indentation(text);
+  const bool braceStyle = text.contains('{');
+  int braceCount = braceStyle ? braceDelta(text) : 0;
 
   block = block.next();
   int lastNonEmpty = startBlock;
 
   while (block.isValid()) {
-    text = block.text().trimmed();
-
+    text = block.text();
     if (braceStyle) {
-      for (QChar c : block.text()) {
-        if (c == '{')
-          braceCount++;
-        else if (c == '}')
-          braceCount--;
-      }
-
-      if (braceCount <= 0) {
+      braceCount += braceDelta(text);
+      if (braceCount <= 0)
         return block.blockNumber();
-      }
-    } else {
-
-      if (!text.isEmpty()) {
-        int indent = 0;
-        for (QChar c : block.text()) {
-          if (c == ' ')
-            indent++;
-          else if (c == '\t')
-            indent += 4;
-          else
-            break;
-        }
-
-        if (indent <= startIndent) {
-          return lastNonEmpty;
-        }
-        lastNonEmpty = block.blockNumber();
-      }
+    } else if (!text.trimmed().isEmpty()) {
+      if (indentation(text) <= startIndent)
+        return lastNonEmpty;
+      lastNonEmpty = block.blockNumber();
     }
 
     block = block.next();
@@ -395,26 +328,24 @@ void CodeFoldingManager::foldToLevel(int level) {
 
   unfoldAll();
 
-  QTextBlock block = m_document->begin();
-  while (block.isValid()) {
-    int blockNum = block.blockNumber();
-    if (isFoldable(blockNum)) {
-      int blockLevel = getFoldingLevel(blockNum);
+  // Count every line, including hidden lines and closing braces. The level
+  // of a header depends only on the braces before it and its own indent.
+  int braceLevel = 0;
+  for (auto block = m_document->begin(); block.isValid(); block = block.next()) {
+    const QString text = block.text();
+    const int blockLevel = qMax(indentation(text) / 4, braceLevel);
+    braceLevel += braceDelta(text);
+    const int number = block.blockNumber();
+    if (blockLevel < level || !isFoldable(number))
+      continue;
 
-      if (blockLevel >= level) {
-        addFold(blockNum);
-
-        int endBlock = findFoldEndBlock(blockNum);
-        QTextBlock innerBlock = block.next();
-
-        while (innerBlock.isValid() && innerBlock.blockNumber() <= endBlock) {
-          innerBlock.setVisible(false);
-          innerBlock.setLineCount(0);
-          innerBlock = innerBlock.next();
-        }
-      }
+    addFold(number);
+    const int end = findFoldEndBlock(number);
+    for (auto inner = block.next(); inner.isValid() && inner.blockNumber() <= end;
+         inner = inner.next()) {
+      inner.setVisible(false);
+      inner.setLineCount(0);
     }
-    block = block.next();
   }
 }
 

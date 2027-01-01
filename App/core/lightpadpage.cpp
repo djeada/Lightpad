@@ -411,8 +411,6 @@ void LightpadPage::setMainWindow(MainWindow *window) {
 
   if (textArea) {
     textArea->loadSettings(mainWindow->getSettings());
-    textArea->setFont(mainWindow->getFont());
-    textArea->setTabWidth(mainWindow->getTabWidth());
   }
 
   if (auto *sharedModel = mainWindow->getFileTreeModel())
@@ -471,7 +469,7 @@ void LightpadPage::updateModel() {
     model->setRootHeaderLabel(projectRootPath);
   }
 
-  if (m_gitIntegration) {
+  if (m_gitIntegration && model->gitIntegration() != m_gitIntegration) {
     model->setGitIntegration(m_gitIntegration);
   }
 
@@ -583,7 +581,8 @@ QString LightpadPage::getProjectRootPath() const { return projectRootPath; }
 
 void LightpadPage::setGitIntegration(GitIntegration *git) {
   m_gitIntegration = git;
-  if (model) {
+  // Rebinding the shared tree would run git status for every restored tab.
+  if (model && model->gitIntegration() != git) {
     model->setGitIntegration(git);
   }
 }

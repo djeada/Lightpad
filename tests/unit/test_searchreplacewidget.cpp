@@ -133,6 +133,24 @@ private slots:
     editor->undo();
     QCOMPARE(editor->toPlainText(), "cat cat cat");
   }
+  void longLinesKeepTheMatchAndTooltipInView() {
+    const QString leading(5000, 'x');
+    const QString trailing(5000, 'y');
+    editor->setPlainText(leading + "needle" + trailing);
+    replacement()->setText("pin");
+    search("needle");
+    preview();
+    QCOMPARE(tree()->topLevelItemCount(), 1);
+    auto *group = tree()->topLevelItem(0);
+    QCOMPARE(group->childCount(), 1);
+    auto *item = group->child(0);
+    const QString dots(QChar(0x2026));
+    QCOMPARE(item->text(1), dots + leading.right(70) + "needle" +
+                                trailing.left(164) + dots);
+    QCOMPARE(item->text(2),
+             dots + leading.right(70) + "pin" + trailing.left(167) + dots);
+    QVERIFY(item->toolTip(2).endsWith(leading.left(2000)));
+  }
   void editsInvalidatePreview() {
     editor->setPlainText("cat cat");
     replacement()->setText("dog");

@@ -741,6 +741,7 @@ private:
   void saveSettings();
   QString textAreaSettingsPath() const;
   void applyHighlightForFile(const QString &filePath);
+  void refreshEditorGitDetails(const QString &filePath);
   QString effectiveLanguageIdForFile(const QString &filePath);
   QString detectLanguageIdForExtension(const QString &extension) const;
   QString detectLanguageIdForFile(const QString &filePath) const;

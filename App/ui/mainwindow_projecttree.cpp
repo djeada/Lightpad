@@ -56,7 +56,8 @@ void MainWindow::setProjectRootPath(const QString &path) {
         normalizedPath.isEmpty() ? QDir::home().path() : normalizedPath;
     m_fileTreeModel->setRootPath(rootPath);
     m_fileTreeModel->setRootHeaderLabel(normalizedPath);
-    if (m_gitIntegration) {
+    // A nonempty root is bound below, after Git switches repositories.
+    if (normalizedPath.isEmpty() && m_gitIntegration) {
       m_fileTreeModel->setGitIntegration(m_gitIntegration);
     }
   }

@@ -17,6 +17,7 @@
 #include <QScopedValueRollback>
 #include <QSet>
 #include <QSettings>
+#include <QStringTokenizer>
 #include <QTemporaryFile>
 #include <QTextStream>
 #include <QThread>
@@ -641,64 +642,31 @@ GitIntegration::getDiffLines(const QString &filePath) const {
     }
   }
 
-  QRegularExpression hunkHeader(
-      R"(@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@)");
-  QStringList lines = output.split('\n');
-
+  static const QRegularExpression hunkHeader(
+      R"(^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@)");
   int currentNewLine = 0;
   bool inHunk = false;
+  bool additionOnly = false;
 
-  for (const QString &line : lines) {
-    QRegularExpressionMatch match = hunkHeader.match(line);
-    if (match.hasMatch()) {
+  // Emit each '+' once. A pure insertion has no lines on the old side.
+  for (QStringView line : QStringView(output).tokenize(u'\n')) {
+    if (line.startsWith(u"@@ ")) {
+      const auto match = hunkHeader.match(line.toString());
+      inHunk = match.hasMatch();
+      if (!inHunk)
+        continue;
       currentNewLine = match.captured(3).toInt();
-      int oldCount =
-          match.captured(2).isEmpty() ? 1 : match.captured(2).toInt();
-      int newCount =
-          match.captured(4).isEmpty() ? 1 : match.captured(4).toInt();
-
-      if (oldCount == 0 && newCount > 0) {
-        for (int i = 0; i < newCount; ++i) {
-          GitDiffLineInfo info;
-          info.lineNumber = currentNewLine + i;
-          info.type = GitDiffLineInfo::Type::Added;
-          result.append(info);
-        }
-      } else if (newCount == 0 && oldCount > 0) {
-
-        GitDiffLineInfo info;
-        info.lineNumber = currentNewLine > 0 ? currentNewLine : 1;
-        info.type = GitDiffLineInfo::Type::Deleted;
-        result.append(info);
+      additionOnly = match.captured(2) == "0";
+      if (!additionOnly && match.captured(4) == "0") {
+        result.append(GitDiffLineInfo{qMax(1, currentNewLine),
+                                      GitDiffLineInfo::Type::Deleted});
       }
-
-      inHunk = true;
-      continue;
-    }
-
-    if (inHunk && !line.isEmpty()) {
-      if (line[0] == '+') {
-
-        bool alreadyMarked = false;
-        for (const auto &existing : result) {
-          if (existing.lineNumber == currentNewLine) {
-            alreadyMarked = true;
-            break;
-          }
-        }
-        if (!alreadyMarked) {
-          GitDiffLineInfo info;
-          info.lineNumber = currentNewLine;
-          info.type = GitDiffLineInfo::Type::Modified;
-          result.append(info);
-        }
-        currentNewLine++;
-      } else if (line[0] == '-') {
-
-      } else if (line[0] != '\\') {
-
-        currentNewLine++;
-      }
+    } else if (inHunk && line.startsWith(u'+')) {
+      const auto type = additionOnly ? GitDiffLineInfo::Type::Added
+                                     : GitDiffLineInfo::Type::Modified;
+      result.append(GitDiffLineInfo{currentNewLine++, type});
+    } else if (inHunk && line.startsWith(u' ')) {
+      ++currentNewLine;
     }
   }
 
