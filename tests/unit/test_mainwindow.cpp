@@ -22,6 +22,10 @@
 #include <QClipboard>
 #include <QDateTime>
 #include <QFile>
+#ifdef HAVE_PDF_SUPPORT
+#include <QPdfPageNavigator>
+#include <QPdfView>
+#endif
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTextBlock>
@@ -42,6 +46,9 @@ private slots:
   void testCuttingWithSeveralCaretsCopiesFirst();
   void testBackPassesPlacesThatAreGone();
   void testLatexBuildPanelOpens();
+#ifdef HAVE_PDF_SUPPORT
+  void testLatexSyncFromChapterToPdfAndBack();
+#endif
   void testBracketKeysIndentLines();
   void init();
   void cleanup();
@@ -1156,6 +1163,42 @@ void TestMainWindow::testLatexBuildPanelOpens() {
   QCOMPARE(chapter.readAll(), QByteArray("New One\n"));
   m_window->m_latexPreviewDock->hide();
 }
+
+#ifdef HAVE_PDF_SUPPORT
+void TestMainWindow::testLatexSyncFromChapterToPdfAndBack() {
+  m_window->resize(1400, 900);
+  if (qgetenv("LIGHTPAD_TEST_TEX") != "1")
+    QSKIP("Set LIGHTPAD_TEST_TEX=1 to run real TeX builds");
+  write("book.tex", "\\documentclass{article}\n\\begin{document}\n"
+                    "First page.\\newpage\n\\input{part}\n\\end{document}\n");
+  const auto chapter = write("part.tex", "% !TeX root = book.tex\n"
+                                         "\\noindent A second page.\\par\n");
+  m_window->openFileAndAddToNewTab(chapter);
+  m_window->previewLatexDocument();
+  auto *panel = m_window->m_latexPreviewPanel;
+  QVERIFY(panel);
+  QSignalSpy finished(panel, &LatexPreviewPanel::buildFinished);
+  panel->build();
+  QVERIFY(!finished.isEmpty() || finished.wait(60000));
+  QVERIFY2(finished.first().first().toBool(),
+           qPrintable(panel->findChild<QTextBrowser *>()->toPlainText()));
+  auto *sync = panel->findChild<QAction *>("latexSync");
+  QVERIFY(sync && sync->isEnabled());
+  editor()->moveCursor(QTextCursor::End);
+  editor()->moveCursor(QTextCursor::PreviousBlock);
+  sync->trigger();
+  QTRY_VERIFY(!editor());
+  auto *view =
+      m_window->currentTabWidget()->getCurrentPage()->findChild<QPdfView *>();
+  QVERIFY(view);
+  QTRY_COMPARE(view->pageNavigator()->currentPage(), 1);
+  sync->trigger();
+  QTRY_VERIFY(editor());
+  QCOMPARE(m_window->currentTabWidget()->getCurrentPage()->getFilePath(),
+           chapter);
+  QCOMPARE(editor()->textCursor().blockNumber(), 1);
+}
+#endif
 
 void TestMainWindow::testBackPassesPlacesThatAreGone() {
   const QByteArray text = QByteArray("line\n").repeated(200);

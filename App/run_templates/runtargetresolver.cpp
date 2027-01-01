@@ -2,6 +2,8 @@
 
 #include "../build/cmakeproject.h"
 #include "../language/languagecatalog.h"
+#include "../latex/latexbuild.h"
+#include "../latex/latextools.h"
 #include "../python/pythonbackendproject.h"
 #include "../python/pythonprojectenvironment.h"
 #include "runtemplatemanager.h"
@@ -248,6 +250,29 @@ RunTarget RunTargetResolver::resolve(const RunTargetContext &context) {
   RunTemplateManager &templates = RunTemplateManager::instance();
   if (templates.getAllTemplates().isEmpty()) {
     templates.loadTemplates();
+  }
+
+  // Share the panel's project and engine selection for an unconfigured Run.
+  // An explicit template (including a custom project recipe) still wins.
+  if (target.languageId == "latex" &&
+      templates.getAssignmentForFile(target.filePath).isEmpty()) {
+    const QString main =
+        LatexTools::mainFileFor(target.filePath, &target.unavailableReason);
+    if (!target.unavailableReason.isEmpty())
+      return target;
+    const auto plan = LatexBuild::plan(main, {});
+    if (!plan.error.isEmpty()) {
+      target.unavailableReason = plan.error;
+      return target;
+    }
+    const auto &command = plan.commands.first();
+    target.kind = RunTarget::Kind::Template;
+    target.filePath = main;
+    target.templateName = command.program;
+    target.program = command.program;
+    target.arguments = command.arguments;
+    target.workingDirectory = QFileInfo(main).absolutePath();
+    return target;
   }
 
   target.templateId =

@@ -787,9 +787,9 @@ void MainWindow::saveSettings() {
   globalSettings.setValue(
       "markdownPreviewFilePath",
       m_markdownPreviewPanel ? m_markdownPreviewPanel->filePath() : QString());
-  globalSettings.setValue("latexPreviewFilePath",
-                          m_latexPreviewPanel ? m_latexPreviewPanel->filePath()
-                                              : QString());
+  globalSettings.setValue(
+      "latexPreviewFilePath",
+      m_latexPreviewPanel ? m_latexPreviewPanel->sourcePath() : QString());
   globalSettings.setValue("showFindReplacePanel",
                           findReplacePanel && findReplacePanel->isVisible());
   globalSettings.setValue("findReplaceOnlyFind",
@@ -2638,7 +2638,7 @@ bool MainWindow::save(const QString &filePath, bool isAutoSave) {
   return target.editor && saveTab(target.tabs, target.index, isAutoSave);
 }
 
-bool MainWindow::saveModifiedFiles(SaveScope scope) {
+bool MainWindow::saveModifiedFiles(SaveScope scope, const QString &folder) {
   // Decide which documents can be saved before writing any of them. Two
   // different drafts of a file need an explicit choice of pane.
   QHash<QString, TextArea *> drafts;
@@ -2651,6 +2651,11 @@ bool MainWindow::saveModifiedFiles(SaveScope scope) {
           (scope == SaveScope::NamedFiles && page->getFilePath().isEmpty()))
         continue;
       const QString path = QDir::cleanPath(page->getFilePath());
+      if (scope == SaveScope::LatexProject &&
+          ((!path.startsWith(folder + '/') &&
+            path != m_latexPreviewPanel->sourcePath()) ||
+           !LatexTools::isLatexFile(QFileInfo(path).suffix())))
+        continue;
       if (!path.isEmpty()) {
         if (auto *other = drafts.value(path)) {
           if (documentText(other->document()) == documentText(area->document()))

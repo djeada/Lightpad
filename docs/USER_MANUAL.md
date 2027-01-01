@@ -431,17 +431,80 @@ as text, and scripts never run.
 
 ### LaTeX
 
-**View → LaTeX Build** opens a panel that builds the document and lists errors
-in the Problems panel, each at the file and line it belongs to. When the open
-file is a chapter, Lightpad builds the document that includes it. If it picks the
-wrong one, name the right one at the top of the chapter:
+Open a saved document or chapter and choose **View → LaTeX Build**. Click
+**Build** to save changed LaTeX files in the document folder and compile
+the main file. If saving fails, the build stops. Errors appear in **Problems**.
+**Auto-build** runs on save and queues one more build if you save while
+compilation is running. **Stop** cancels a build.
+
+Install a TeX distribution and put its tools on your PATH. **Auto** uses
+[latexmk](https://ctan.org/pkg/latexmk) to repeat passes and run BibTeX,
+Biber or MakeIndex when needed. Install the packages, fonts and tools your
+document uses. Without latexmk, Auto can run a single pass of a PDF engine.
+You can also select a single-pass engine explicitly.
+
+#### Chapters and engines
+
+Lightpad looks for a main document through nearby inputs, includes, subfiles,
+imports and bibliography references. The search is limited. If you have several
+books, a large project or generated file names, put a root comment at the top
+of each chapter. Paths are relative to the file containing the comment.
 
 ```latex
-% !TEX root = ../thesis.tex
+% !TeX root = ../thesis.tex
 ```
 
-Changed LaTeX files of the document are saved before a build. **Open PDF** shows
-the result in a tab.
+Set the program in the **main file**, before the first line of TeX.
+
+```latex
+% !TeX program = xelatex
+\documentclass{article}
+\usepackage{fontspec}
+\begin{document}
+A résumé with Unicode text.
+\end{document}
+```
+
+| Program in Auto | Typical use |
+| --- | --- |
+| `pdflatex` or omitted | Papers, equations, tables, TikZ and Beamer overlays |
+| `xelatex` or `lualatex` | Unicode and OpenType fonts with fontspec |
+| `latex` | DVI through dvips and ps2pdf for PostScript graphics, requires latexmk |
+| `latexmk` | Require latexmk with pdfLaTeX |
+
+An explicit engine selection overrides the comment. **Run** uses Auto for
+unconfigured LaTeX files. Assigned run templates keep their own commands.
+For projects with custom initialization files, assign a latexmk run template
+to the main file after reviewing the project scripts.
+
+#### Build options and preview
+
+- **Write output in build/** keeps generated files in a folder beside the
+  main document. **Open PDF** and **Clean** use that location. Clean removes
+  common auxiliary files for the main document and keeps the PDF and any
+  supplied bibliography (`.bbl`).
+- **Run makeglossaries** processes glossary and acronym entries between
+  builds for documents that use `\makeglossaries`.
+- The panel skips latexmk startup files and disables shell escape by
+  default. **Allow shell escape** lets a trusted document run external
+  commands, including during auto-build. It resets when you switch main
+  documents. Only build projects you trust.
+- **Open PDF** opens a tab that follows rebuilds. In builds without Qt PDF
+  support it launches the system viewer. In the built-in viewer, **SyncTeX**
+  jumps from the editor line to the corresponding PDF page. Press it from
+  that PDF to find the source near the current page location. Reverse lookup
+  only opens project files. Install the `synctex` command for navigation.
+
+#### Testing the toolchain
+
+The real-build tests use the engines above, latexmk, BibTeX, Biber, MakeIndex,
+makeglossaries, SyncTeX, Ghostscript, pdftotext and the document packages in
+[the workflow tests](../tests/unit/test_latexworkflows.cpp). After building
+the test targets, run them with
+
+```sh
+LIGHTPAD_TEST_TEX=1 ctest --test-dir build -R "Latex|PdfViewer|MainWindow" --output-on-failure
+```
 
 ### Image, PDF and Table Viewers
 
