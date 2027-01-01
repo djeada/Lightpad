@@ -1,6 +1,7 @@
 #include "latextools.h"
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QMap>
 #include <QSet>
@@ -15,11 +16,11 @@ static const QRegularExpression
 static const QRegularExpression s_citeRe(
     R"(\\(cite|citep|citet|citeauthor|citeyear|citealt|citealp|parencite|textcite|autocite|fullcite)\{([^}]*)\})");
 static const QRegularExpression s_includeRe(
-    R"(\\(input|include|includeonly|includegraphics)(?:\[[^\]]*\])?\{([^}]*)\})");
+    R"(\\(input|include|includeonly|includegraphics|subfile|subfileinclude|addbibresource|bibliography)\s*(?:\[[^\]]*\]\s*)?\{([^}]*)\})");
+static const QRegularExpression s_importRe(
+    R"(\\((?:sub)?(?:import|includefrom|inputfrom))\*?\s*\{([^}]*)\}\s*\{([^}]*)\})");
 static const QRegularExpression
-    s_bibResourceRe(R"(\\(addbibresource|bibliography)\{([^}]*)\})");
-static const QRegularExpression
-    s_documentClassRe(R"(\\documentclass(?:\[[^\]]*\])?\{([^}]*)\})");
+    s_documentClassRe(R"(\\documentclass\s*(?:\[([^\]]*)\]\s*)?\{([^}]*)\})");
 static const QRegularExpression
     s_usePackageRe(R"(\\usepackage(?:\[[^\]]*\])?\{([^}]*)\})");
 static const QRegularExpression s_beginEnvRe(R"(\\begin\{([^}]*)\})");
@@ -45,7 +46,7 @@ static const QMap<QString, int> s_sectionLevels = {
     {"subparagraph", 6}};
 
 static bool isInComment(const QString &line, int col) {
-  for (int i = 0; i < col && i < line.length(); ++i) {
+  for (int i = col - 1; i >= 0 && line[i] != '\n'; --i) {
     if (line[i] == '%' && (i == 0 || line[i - 1] != '\\'))
       return true;
   }
@@ -189,40 +190,40 @@ QList<LatexInclude> LatexTools::extractIncludes(const QString &text) {
       if (isInComment(line, match.capturedStart()))
         continue;
 
-      LatexInclude inc;
-      inc.path = match.captured(2);
-      inc.lineNumber = i;
-      inc.type = match.captured(1);
-      includes.append(inc);
+      const QString type = match.captured(1);
+      const QString paths = match.captured(2);
+      if (type == "bibliography" || type == "includeonly") {
+        for (const QString &path : paths.split(',', Qt::SkipEmptyParts))
+          includes.append({path.trimmed(), i, type});
+      } else {
+        includes.append({paths.trimmed(), i, type});
+      }
     }
 
-    QRegularExpressionMatchIterator bibIt = s_bibResourceRe.globalMatch(line);
-    while (bibIt.hasNext()) {
-      QRegularExpressionMatch match = bibIt.next();
-      if (isInComment(line, match.capturedStart()))
-        continue;
-
-      LatexInclude inc;
-      inc.path = match.captured(2);
-      inc.lineNumber = i;
-      inc.type = match.captured(1);
-      includes.append(inc);
+    auto imports = s_importRe.globalMatch(line);
+    while (imports.hasNext()) {
+      const auto match = imports.next();
+      if (!isInComment(line, match.capturedStart()))
+        includes.append({QDir(match.captured(2)).filePath(match.captured(3)), i,
+                         match.captured(1)});
     }
   }
 
   return includes;
 }
 
-QString LatexTools::detectDocumentClass(const QString &text) {
-  const QStringList lines = text.split('\n');
-
-  for (const QString &line : lines) {
-    QRegularExpressionMatch match = s_documentClassRe.match(line);
-    if (match.hasMatch() && !isInComment(line, match.capturedStart()))
-      return match.captured(1);
+static QRegularExpressionMatch documentClass(const QString &text) {
+  auto classes = s_documentClassRe.globalMatch(text);
+  while (classes.hasNext()) {
+    const auto match = classes.next();
+    if (!isInComment(text, match.capturedStart()))
+      return match;
   }
+  return {};
+}
 
-  return QString();
+QString LatexTools::detectDocumentClass(const QString &text) {
+  return documentClass(text).captured(2).trimmed();
 }
 
 QStringList LatexTools::detectPackages(const QString &text) {
@@ -249,69 +250,189 @@ QStringList LatexTools::detectPackages(const QString &text) {
   return packages;
 }
 
-QString LatexTools::detectMainFile(const QString &dirPath) {
-  QDir dir(dirPath);
-  if (!dir.exists())
-    return QString();
+namespace {
 
-  QDirIterator it(dirPath, {"*.tex"}, QDir::Files);
-  while (it.hasNext()) {
-    QString filePath = it.next();
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-      continue;
-
-    QString content = QString::fromUtf8(file.readAll());
-    if (s_documentClassRe.match(content).hasMatch())
-      return filePath;
-  }
-
-  return QString();
+// Root discovery runs on the UI thread. Probe only source files and limit
+// both the size of each read and the number of files visited.
+QString readSource(const QString &path) {
+  QFile file(path);
+  if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly))
+    return {};
+  return QString::fromUtf8(file.read(256 * 1024));
 }
 
-QString LatexTools::mainFileFor(const QString &filePath) {
-  const auto contents = [](const QString &path) {
-    QFile file(path);
-    return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll())
-                                          : QString();
-  };
-  const QString text = contents(filePath);
-  // A new, empty file is probably going to be a document of its own.
-  if (text.trimmed().isEmpty() || !detectDocumentClass(text).isEmpty())
-    return filePath;
-
-  static const QRegularExpression root(
-      R"(^\s*%\s*!\s*TEX\s+root\s*=\s*(.+?)\s*$)",
-      QRegularExpression::MultilineOption |
-          QRegularExpression::CaseInsensitiveOption);
-  QDir dir = QFileInfo(filePath).absoluteDir();
-  if (const auto match = root.match(text); match.hasMatch()) {
-    const QFileInfo named(dir, match.captured(1));
-    if (named.isFile())
-      return QDir::cleanPath(named.absoluteFilePath());
+QString directive(const QString &text, const QString &name) {
+  static const QRegularExpression magic(
+      R"(^%\s*!\s*TeX\s+(root|(?:TS-)?program)\s*=\s*(.*)$)",
+      QRegularExpression::CaseInsensitiveOption);
+  for (const auto line : QStringView(text).split('\n')) {
+    const auto trimmed = line.trimmed();
+    if (trimmed.isEmpty())
+      continue;
+    if (!trimmed.startsWith('%'))
+      break;
+    const auto match = magic.match(trimmed.toString());
+    if (match.hasMatch() &&
+        match.captured(1).endsWith(name, Qt::CaseInsensitive))
+      return match.captured(2).trimmed();
   }
+  return {};
+}
 
-  const QString wanted =
-      QDir::cleanPath(QFileInfo(filePath).absoluteFilePath());
-  constexpr int kLevels = 3;
-  for (int level = 0; level < kLevels; ++level) {
-    for (const QFileInfo &entry : dir.entryInfoList({"*.tex"}, QDir::Files)) {
-      const QString candidate = contents(entry.absoluteFilePath());
-      if (detectDocumentClass(candidate).isEmpty())
-        continue;
-      for (const LatexInclude &include : extractIncludes(candidate)) {
-        const QString path =
-            QDir::cleanPath(dir.absoluteFilePath(include.path));
-        if (path == wanted || path + ".tex" == wanted ||
-            path + ".bib" == wanted)
-          return entry.absoluteFilePath();
-      }
+// TeX normally resolves \input from the working directory. Imports and
+// subfiles can change that directory for subsequent nested inputs.
+bool scanInputs(const QDir &root, const QString &text, const QString &wanted,
+                int &budget, QStringList *auxDirs = nullptr) {
+  QList<QPair<QDir, QString>> pending{{root, text}};
+  QSet<QString> seen;
+  while (!pending.isEmpty()) {
+    const auto [base, source] = pending.takeFirst();
+    if (wanted.endsWith(".sty") || wanted.endsWith(".cls")) {
+      const QString name = base.relativeFilePath(wanted).chopped(4);
+      if (wanted.endsWith(".sty")
+              ? LatexTools::detectPackages(source).contains(name)
+              : LatexTools::detectDocumentClass(source) == name)
+        return true;
     }
-    if (!dir.cdUp())
+    for (const auto &include : LatexTools::extractIncludes(source)) {
+      if (include.type == "includegraphics" || include.path.isEmpty())
+        continue;
+
+      const bool bib =
+          include.type == "bibliography" || include.type == "addbibresource";
+      const auto &dir = include.type == "import" ? root : base;
+      QString path = QDir::cleanPath(dir.absoluteFilePath(include.path));
+      if (!QFileInfo(path).isFile())
+        path += bib ? ".bib" : ".tex";
+      if (path == wanted)
+        return true;
+
+      const QFileInfo next(path);
+      if (bib || budget <= 0 || !path.startsWith(root.absolutePath() + '/') ||
+          (next.suffix() != "tex" && next.suffix() != "ltx") ||
+          !next.isFile() || next.isSymLink())
+        continue;
+      if (auxDirs &&
+          (include.type == "include" || include.type == "subfileinclude" ||
+           include.type.endsWith("includefrom"))) {
+        const QString dir = root.relativeFilePath(next.absolutePath());
+        if (dir != "." && !auxDirs->contains(dir))
+          auxDirs->append(dir);
+      }
+      if (seen.contains(path))
+        continue;
+      seen.insert(path);
+      --budget;
+      const bool local = include.type != "input" && include.type != "include" &&
+                         include.type != "includeonly";
+      pending.append({local ? next.absoluteDir() : base, readSource(path)});
+    }
+  }
+  return false;
+}
+
+QString findDocument(QDir dir, const QString &wanted = {},
+                     QString *error = nullptr) {
+  int budget = 128;
+  QStringList nearby;
+  for (int level = 0; level < 5 && budget > 0; ++level) {
+    QString owner;
+    QDirIterator files(dir.absolutePath(), {"*.tex", "*.ltx"},
+                       QDir::Files | QDir::NoSymLinks);
+    while (budget > 0 && files.hasNext()) {
+      --budget;
+      const QString path = files.next();
+      if (path == wanted)
+        continue;
+      const QString text = readSource(path);
+      const QString type = LatexTools::detectDocumentClass(text);
+      if (type.isEmpty() || type == "subfiles")
+        continue;
+      if (wanted.isEmpty())
+        return path;
+      if (scanInputs(dir, text, wanted, budget)) {
+        if (!owner.isEmpty()) {
+          if (error)
+            *error = "Multiple LaTeX documents include this file. "
+                     "Set % !TeX root = main.tex to choose one.";
+          return {};
+        }
+        owner = path;
+      }
+      if (level == 0 && (wanted.endsWith(".tex") || wanted.endsWith(".ltx")))
+        nearby.append(path);
+    }
+    if (!owner.isEmpty())
+      return owner;
+    if (wanted.isEmpty() || !dir.cdUp())
       break;
   }
-  const QString nearby = detectMainFile(QFileInfo(filePath).absolutePath());
-  return nearby.isEmpty() ? filePath : nearby;
+
+  // A new chapter might not be included yet. Avoid guessing between projects.
+  return nearby.size() == 1 && budget > 0 ? nearby.first() : QString();
+}
+
+} // namespace
+
+QString LatexTools::detectMainFile(const QString &dirPath) {
+  return findDocument(QDir(dirPath));
+}
+
+QStringList LatexTools::auxiliaryDirectories(const QString &mainFile) {
+  QStringList dirs;
+  int budget = 128;
+  scanInputs(QFileInfo(mainFile).absoluteDir(), readSource(mainFile), {},
+             budget, &dirs);
+  return dirs;
+}
+
+QString LatexTools::programFor(const QString &filePath) {
+  return directive(readSource(filePath), "program").toLower();
+}
+
+QString LatexTools::mainFileFor(const QString &filePath, QString *error) {
+  if (error)
+    error->clear();
+  QString path = filePath;
+  QSet<QString> visited;
+  while (true) {
+    const QFileInfo file(path);
+    const QString text = readSource(path);
+    const auto cls = documentClass(text);
+    QString root = directive(text, "root");
+    if (root.isNull() && cls.captured(2) == "subfiles")
+      root = cls.captured(1).trimmed();
+
+    if (root.isNull()) {
+      if (!visited.isEmpty() || text.trimmed().isEmpty() || cls.hasMatch())
+        return path;
+      const QString owner =
+          findDocument(file.absoluteDir(), file.absoluteFilePath(), error);
+      return owner.isEmpty() ? filePath : owner;
+    }
+
+    if (root.size() >= 2 && root.startsWith('"') && root.endsWith('"'))
+      root = root.mid(1, root.size() - 2);
+    path = QDir::cleanPath(file.absoluteDir().absoluteFilePath(root));
+    if (QFileInfo(path).suffix().isEmpty() && !root.isEmpty())
+      path += ".tex";
+    const QFileInfo target(path);
+    const QString suffix = target.suffix().toLower();
+    if (!target.isFile() || !target.isReadable() ||
+        (suffix != "tex" && suffix != "ltx" && suffix != "dtx")) {
+      if (error)
+        *error = QString("Invalid or missing LaTeX root '%1' in %2.")
+                     .arg(root, file.fileName());
+      return filePath;
+    }
+    visited.insert(file.canonicalFilePath());
+    if (visited.contains(target.canonicalFilePath()) || visited.size() >= 16) {
+      if (error)
+        *error =
+            QString("Cyclic or too deeply nested LaTeX root at %1.").arg(path);
+      return filePath;
+    }
+  }
 }
 
 QList<LatexLogEntry> LatexTools::parseLatexLog(const QString &logContent) {
