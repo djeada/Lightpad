@@ -1,11 +1,14 @@
-// Compare the same workloads against two checkouts. See the compact workflow
-// for the Qt Core build command. Timings are diagnostic, never pass criteria.
+// Run the same workloads against each checkout. See the compact workflow
+// for the build command. Timings are diagnostic, never pass criteria.
+#include "core/editor/codefolding.h"
+#include "core/editor/multicursor.h"
 #include "core/io/fileopenguard.h"
 #include "search/searchreplaceengine.h"
 
-#include <QCoreApplication>
+#include <QApplication>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QPlainTextEdit>
 #include <QTemporaryDir>
 #include <algorithm>
 #include <array>
@@ -26,7 +29,7 @@ void measure(const char *label, Operation run) {
 }
 
 int main(int argc, char **argv) {
-  QCoreApplication app(argc, argv);
+  QApplication app(argc, argv);
   const QByteArray lf = QByteArray("0123456789abcde\n").repeated(262144);
   const QByteArray crlf = QByteArray("0123456789abcde\r\n").repeated(262144);
   const auto decode = [&](const QByteArray &bytes) {
@@ -59,6 +62,22 @@ int main(int argc, char **argv) {
   QTemporaryDir dir;
   if (!dir.isValid())
     qFatal("No temporary directory");
+  QFile sparse(dir.filePath("sparse.txt"));
+  const QByteArray source = QByteArray("some code here\n").repeated(65536) +
+                            "needle\n";
+  if (!sparse.open(QIODevice::WriteOnly) || sparse.write(source) != source.size())
+    qFatal("Cannot write search fixture");
+  sparse.close();
+  ProjectSearch::Options search;
+  search.rootPath = dir.path();
+  search.mode = ProjectSearch::Mode::Contents;
+  search.query = "needle";
+  measure("Find one project hit after 65536 lines", [&] {
+    const auto result = ProjectSearch::search(search);
+    if (result.matches.size() != 1 || result.matches.first().line != 65537)
+      qFatal("Incorrect line number");
+  });
+
   for (int i = 0; i < 1000; ++i) {
     QFile file(dir.filePath(QStringLiteral("source%1.cpp").arg(i)));
     if (!file.open(QIODevice::WriteOnly))
@@ -70,5 +89,28 @@ int main(int argc, char **argv) {
   measure("Rank 1000 filenames", [&] {
     if (ProjectSearch::search(options).matches.size() != 1000)
       qFatal("Incorrect file count");
+  });
+
+  QTextDocument doc;
+  doc.setPlainText(QStringLiteral("outer {\ninner {\nx;\n}\n}\n").repeated(400));
+  CodeFoldingManager folding(&doc);
+  measure("Fold 400 nested blocks to level one", [&] {
+    folding.foldToLevel(1);
+    if (folding.foldedBlocks().size() != 400)
+      qFatal("Incorrect fold count");
+  });
+
+  QPlainTextEdit editor;
+  editor.setPlainText(QString(4096, 'x'));
+  MultiCursorHandler cursors(&editor);
+  for (int i = 1; i < 4096; ++i) {
+    QTextCursor cursor(editor.document());
+    cursor.setPosition(i);
+    cursors.extraCursorsRef().append(cursor);
+  }
+  measure("Reconcile 4096 cursor positions", [&] {
+    cursors.applyToAllCursors([](QTextCursor &) {});
+    if (cursors.cursorCount() != 4096)
+      qFatal("Incorrect cursor count");
   });
 }

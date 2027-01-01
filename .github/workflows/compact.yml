@@ -26,16 +26,27 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: base
           persist-credentials: false
+      - uses: actions/checkout@v4
+        if: >-
+          github.event.action == 'synchronize' && github.event.before &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          ref: ${{ github.event.before }}
+          path: previous
+          persist-credentials: false
       - name: Compare on the same runner with identical compiler flags
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
           sudo apt-get update
           sudo apt-get install -y qt6-base-dev build-essential pkg-config
-          for source in base .; do
+          for source in base previous .; do
             if [ ! -d "$source/App" ]; then continue; fi
             echo "Source tree $source"
             g++ -O2 -std=c++17 -fPIC -I"$source/App" tests/benchmarks/text.cpp \
               "$source/App"/{core/io/fileopenguard,filetree/projectsearch,search/searchreplaceengine,ui/panels/findreplacesearch}.cpp \
-              $(pkg-config --cflags --libs Qt6Core) -o text-benchmark
+              "$source/App/core/editor"/{codefolding,multicursor}.cpp \
+              $(pkg-config --cflags --libs Qt6Widgets) -o text-benchmark
             ./text-benchmark
           done
 
