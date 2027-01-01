@@ -82,7 +82,7 @@ SQLite, PostgreSQL, MySQL/MariaDB and SQL Server, with a schema browser and resu
 - Any debugger that speaks the Debug Adapter Protocol, added as plain JSON
 - [Inspect an OpenGL draw](docs/USER_MANUAL.md#inspecting-an-opengl-draw) at a C++ breakpoint, trace a vertex through its matrix and compare two frames in the [Qt paper boat example](examples/qt-opengl)
 - [Cargo, Go and npm projects](docs/RUST_GO_NODEJS.md), a [test explorer](docs/TEST_EXPLORER.md), and [FastAPI and Flask backends](docs/PYTHON_BACKENDS.md)
-- Integrated terminal and Problems panel
+- [Integrated terminal](docs/USER_MANUAL.md#integrated-terminal) with shell profiles, split panes and scrollback search, plus a Problems panel
 
 ### AI on your computer
 - Chat with file references, inline edits, suggestions while typing, and an agent

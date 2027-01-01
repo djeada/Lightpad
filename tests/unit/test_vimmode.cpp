@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QPlainTextEdit>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTextBlock>
@@ -112,6 +113,7 @@ private slots:
   void testMappingListingAndUnmap();
   void testAbbreviations();
   void testSourceVimrc();
+  void testReloadLightpadVimrc();
   void testMappingEdgeCases();
   void testSubstituteConfirm();
   void testFoldsHideLines();
@@ -617,6 +619,7 @@ void TestVimMode::testEditorCommandSignals() {
   };
   QCOMPARE(run(":Vim<CR>"), QStringList({"Vim"}));
   QCOMPARE(run(":Nvim<CR>"), QStringList({"Nvim"}));
+  QCOMPARE(run(":VimSetup<CR>"), QStringList({"VimSetup"}));
   QCOMPARE(run(":MarkdownPreview<CR>"), QStringList({"MarkdownPreview"}));
   QCOMPARE(run(":LatexBuild<CR>"), QStringList({"LatexBuild"}));
   QVERIFY(run(":Nvim -c quit<CR>").isEmpty());
@@ -1342,6 +1345,26 @@ void TestVimMode::testSourceVimrc() {
   QVERIFY(error.startsWith("E484"));
   vim.feedKeys(QString(":source %1<CR>").arg(rc.fileName()));
   QCOMPARE(vim.mode(), VimEditMode::Normal);
+}
+
+void TestVimMode::testReloadLightpadVimrc() {
+  m_vim->setEnabled(true);
+  QFile rc(VimMode::defaultVimrcPath());
+  QVERIFY(QDir().mkpath(QFileInfo(rc).absolutePath()));
+  if (rc.exists())
+    QSKIP("Leave the existing vimrc untouched");
+  QVERIFY(rc.open(QIODevice::NewOnly | QIODevice::WriteOnly));
+  const auto cleanup = qScopeGuard([&]() { rc.remove(); });
+  rc.write("inoremap jk <Esc>\nnnoremap <leader>n :Nvim<CR>\n");
+  rc.close();
+  m_vim->feedKeys(":source $MYVIMRC<CR>");
+  m_vim->feedKeys("iabcjk");
+  QCOMPARE(m_vim->mode(), VimEditMode::Normal);
+  QCOMPARE(m_editor->toPlainText(), QString("abc"));
+  QSignalSpy commands(m_vim, &VimMode::commandExecuted);
+  m_vim->feedKeys("\\n");
+  QCOMPARE(commands.size(), 1);
+  QCOMPARE(commands.first().first().toString(), "Nvim");
 }
 
 void TestVimMode::testMappingEdgeCases() {

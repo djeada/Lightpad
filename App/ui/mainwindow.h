@@ -46,6 +46,7 @@ class QDockWidget;
 class QMenu;
 class QFileSystemWatcher;
 class VimMode;
+struct ShellProfile;
 class LightpadTreeView;
 class DebugPanel;
 class TestPanel;
@@ -436,6 +437,9 @@ private:
   bool saveTabAs(LightpadTabWidget *tabWidget, int tabIndex,
                  const QString &presetPath = QString());
   void openVimSession(bool neovim);
+  void showVimSetup(bool neovim = false, const QString &error = {});
+  void launchVimSession(const ShellProfile &profile, const QString &directory,
+                        const QString &title);
   QString resolveVimPath(const QString &path) const;
   void handleVimEditorCommand(TextArea *textArea, const QString &command);
   bool maybeSaveTab(LightpadTabWidget *tabWidget, int tabIndex);

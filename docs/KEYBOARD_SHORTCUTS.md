@@ -126,6 +126,19 @@ Most of these are also in the **Go** menu.
 | `F3` | Next diff change when diff viewer is focused |
 | `Shift+F3` | Previous diff change when diff viewer is focused |
 
+## Integrated terminal
+
+| Shortcut | Action |
+|----------|--------|
+| `` Ctrl+Shift+` `` | Open another terminal while the panel has focus |
+| `Ctrl+Shift+F` | Find in the current terminal, starting with selected text |
+| `Enter` / `Shift+Enter` | Next / previous match in the search bar |
+| `Esc` | Close terminal search |
+| `Ctrl+Shift+C` / `Ctrl+Insert` | Copy the selection |
+| `Ctrl+Shift+V` / `Shift+Insert` | Paste, including in a full-screen editor |
+| `Shift` + drag | Select locally when a terminal program captures the mouse |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Increase / decrease / reset terminal font size |
+
 ## AI Assistant
 
 See [AI_ASSISTANT.md](AI_ASSISTANT.md).
@@ -176,6 +189,7 @@ When VIM mode is enabled, the editor uses modal editing that follows Vim's behav
 
 | Lightpad Vim command | Action |
 | --- | --- |
+| `:VimSetup` | Choose startup files, try local plugins or edit Lightpad’s vimrc |
 | `:Vim` / `:Nvim` | [Open the installed editor with its own plugins](USER_MANUAL.md#vim-and-neovim-plugins) |
 | `:MarkdownPreview` | Preview the current Markdown document in Lightpad |
 | `:LatexBuild` | Open the LaTeX build panel in Lightpad |

@@ -152,6 +152,7 @@ set(project_headers
     ui/dialogs/queryhistorydialog.h
     ui/dialogs/commandpalette.h
     ui/dialogs/styleddialog.h
+    ui/dialogs/vimsetupdialog.h
     ui/dialogs/gitdialog.h
     ui/gitui.h
     ui/dialogs/styledpopupdialog.h
@@ -311,6 +312,7 @@ set(project_headers
     ui/panels/terminal.h
     ui/panels/terminalcells.h
     ui/panels/vimsession.h
+    ui/panels/vimprofile.h
     ui/panels/terminalpty.h
     ui/panels/terminalview.h
     ui/panels/terminalsearch.h
@@ -497,6 +499,7 @@ set(project_sources
     ui/dialogs/queryhistorydialog.cpp
     ui/dialogs/commandpalette.cpp
     ui/dialogs/styleddialog.cpp
+    ui/dialogs/vimsetupdialog.cpp
     ui/dialogs/styledpopupdialog.cpp
     ui/dialogs/themedmessagebox.cpp
     ui/dialogs/gotolinedialog.cpp
@@ -662,6 +665,7 @@ set(project_sources
     ui/panels/terminal.cpp
     ui/panels/terminalinput.cpp
     ui/panels/vimsession.cpp
+    ui/panels/vimprofile.cpp
     ui/panels/terminalpty.cpp
     ui/panels/terminalview.cpp
     ui/panels/terminalsearch.cpp

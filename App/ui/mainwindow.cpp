@@ -92,6 +92,8 @@ MainWindow::MainWindow(QWidget *parent)
   ui->actionOpen_File->setShortcut(QKeySequence::Open);
   ui->actionQuit->setShortcut(QKeySequence("Ctrl+Q"));
   ui->actionReset_Font_Size->setShortcut(QKeySequence("Ctrl+0"));
+  connect(ui->actionVim_Setup, &QAction::triggered, this,
+          [this]() { showVimSetup(); });
   connect(ui->actionOpen_in_Vim, &QAction::triggered, this,
           [this]() { openVimSession(false); });
   connect(ui->actionOpen_in_Neovim, &QAction::triggered, this,

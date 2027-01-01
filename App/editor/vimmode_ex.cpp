@@ -336,8 +336,8 @@ void VimMode::executeEx(const QString &command) {
     return;
   }
 
-  if (name == "Vim" || name == "Nvim" || name == "MarkdownPreview" ||
-      name == "LatexBuild") {
+  if (name == "Vim" || name == "Nvim" || name == "VimSetup" ||
+      name == "MarkdownPreview" || name == "LatexBuild") {
     if (hasRange)
       emit statusMessage("E481: No range allowed");
     else if (bang)
