@@ -88,10 +88,37 @@ QString editorKey(QPlainTextEdit *editor, const QString &path) {
              ? QStringLiteral("buffer:%1").arg(quintptr(editor), 0, 16)
              : SearchReplace::fileKey(path);
 }
-QString snippet(QString text) {
+constexpr int SnippetLength = 240;
+QString snippet(QStringView input) {
+  // Substituting arrows can only expand the text. Keep one extra character
+  // so we can tell whether to append an ellipsis.
+  QString text = input.mid(0, SnippetLength + 1).toString();
   text.replace('\n', QStringLiteral(" ↵ "));
   text.replace('\t', QStringLiteral(" → "));
-  return text.size() > 240 ? text.left(240) + QChar(0x2026) : text;
+  return text.size() > SnippetLength ? text.left(SnippetLength) + QChar(0x2026)
+                                     : text;
+}
+
+QStringView matchedText(const SearchReplace::FileResult &file,
+                        const SearchReplace::Occurrence &hit) {
+  return QStringView(file.source.content)
+      .mid(hit.location.matchStart, hit.location.matchLength);
+}
+
+// Both the tooltip and the snippet begin at or before the match. Build
+// just their visible ranges, even for a match deep into a minified file.
+QString replacementPreview(const SearchReplace::Occurrence &hit, int start,
+                           int limit) {
+  const QStringView line(hit.location.lineContent);
+  const int offset = hit.location.columnNumber - 1;
+  QString text = line.mid(start, qMin(limit, offset - start)).toString();
+  text.append(QStringView(hit.replacement).mid(0, limit - text.size()));
+  if (text.size() < limit) {
+    const auto tail =
+        qMin(line.size(), qsizetype(offset) + hit.location.matchLength);
+    text.append(line.mid(tail, limit - text.size()));
+  }
+  return text;
 }
 QToolButton *tool(QWidget *parent, const QString &name, const QString &text,
                   const QString &tip, bool checkable = false) {
@@ -815,9 +842,7 @@ void FindReplacePanel::updateApplyButton() {
   int count = 0;
   for (const auto &file : m_results.files)
     for (const auto &hit : file.occurrences)
-      if (hit.selected &&
-          file.source.content.mid(hit.location.matchStart,
-                                  hit.location.matchLength) != hit.replacement)
+      if (hit.selected && matchedText(file, hit) != hit.replacement)
         ++count;
   m_applyButton->setText(count == 1 ? tr("Apply 1 replacement")
                                     : tr("Apply %1 replacements").arg(count));
@@ -863,9 +888,7 @@ void FindReplacePanel::displayResults() {
     if (m_preview) {
       int eligible = 0, selected = 0;
       for (const auto &hit : file.occurrences) {
-        if (file.source.content.mid(hit.location.matchStart,
-                                    hit.location.matchLength) !=
-            hit.replacement) {
+        if (matchedText(file, hit) != hit.replacement) {
           ++eligible;
           selected += hit.selected;
         }
@@ -891,37 +914,30 @@ void FindReplacePanel::displayResults() {
                            .arg(hit.location.columnNumber));
       const int matchOffset = hit.location.columnNumber - 1;
       const int snippetStart = qMax(0, matchOffset - 70);
-      item->setText(1, (snippetStart ? QString(QChar(0x2026)) : QString()) +
-                           snippet(hit.location.lineContent.mid(snippetStart)));
-      const QString matched = file.source.content.mid(hit.location.matchStart,
-                                                      hit.location.matchLength);
+      const QStringView line(hit.location.lineContent);
+      const QString prefix = snippetStart ? QString(QChar(0x2026)) : QString();
+      item->setText(1, prefix + snippet(line.mid(snippetStart)));
+      const auto matched = matchedText(file, hit);
       const int highlightStart =
-          snippet(hit.location.lineContent.mid(snippetStart,
-                                               matchOffset - snippetStart))
-              .size() +
-          (snippetStart ? 1 : 0);
+          snippet(line.mid(snippetStart, matchOffset - snippetStart)).size() +
+          prefix.size();
       item->setData(1, HighlightStartRole, highlightStart);
-      item->setData(1, HighlightLengthRole,
-                    snippet(matched.section('\n', 0, 0)).size());
-      item->setToolTip(
-          1, tr("Matched: %1\n\n%2")
-                 .arg(matched.left(2000), hit.location.lineContent.left(2000)));
-      QString after = hit.location.lineContent;
-      after.replace(
-          matchOffset,
-          qMin(hit.location.matchLength, int(after.size()) - matchOffset),
-          hit.replacement);
+      const auto firstLine =
+          matched.mid(0, SnippetLength + 1).toString().section('\n', 0, 0);
+      item->setData(1, HighlightLengthRole, snippet(firstLine).size());
+      item->setToolTip(1, tr("Matched: %1\n\n%2")
+                              .arg(matched.mid(0, 2000).toString(),
+                                   hit.location.lineContent.left(2000)));
+      const auto after = replacementPreview(hit, snippetStart, SnippetLength + 1);
       item->setText(2, after.isEmpty() ? tr("(empty line)")
-                                       : (snippetStart ? QString(QChar(0x2026))
-                                                       : QString()) +
-                                             snippet(after.mid(snippetStart)));
+                                       : prefix + snippet(after));
       item->setData(2, HighlightStartRole, highlightStart);
       item->setData(2, HighlightLengthRole, snippet(hit.replacement).size());
       item->setToolTip(2, tr("Replacement: %1\n\n%2")
                               .arg(hit.replacement.isEmpty()
                                        ? tr("(delete)")
                                        : hit.replacement.left(2000),
-                                   after.left(2000)));
+                                   replacementPreview(hit, 0, 2000)));
       if (m_preview && matched != hit.replacement) {
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
         item->setCheckState(0, hit.selected ? Qt::Checked : Qt::Unchecked);
@@ -963,9 +979,7 @@ void FindReplacePanel::onItemChanged(QTreeWidgetItem *item, int column) {
     const QSignalBlocker blocker(m_tree);
     int count = 0, eligible = 0;
     for (const auto &hit : file.occurrences) {
-      if (file.source.content.mid(hit.location.matchStart,
-                                  hit.location.matchLength) !=
-          hit.replacement) {
+      if (matchedText(file, hit) != hit.replacement) {
         ++eligible;
         count += hit.selected;
       }
@@ -1284,8 +1298,7 @@ void FindReplacePanel::replaceOne() {
         tr("The editor changed or is read-only. Refresh before replacing."));
     return;
   }
-  if (file.source.content.mid(hit.location.matchStart,
-                              hit.location.matchLength) == hit.replacement) {
+  if (matchedText(file, hit) == hit.replacement) {
     navigate(1);
     return;
   }
