@@ -247,7 +247,10 @@ jobs:
           For more information about Qt licensing: https://www.qt.io/licensing/
           Qt source code: https://www.qt.io/download-open-source
           EOF
-          macdeployqt "$APP_PATH" -verbose=1 -always-overwrite
+          # Use ad hoc signing for the app and its bundled Qt libraries.
+          macdeployqt "$APP_PATH" -verbose=1 -always-overwrite -codesign=-
+          # macdeployqt can log signing errors without returning a failure.
+          codesign --verify --deep --verbose=2 "$APP_PATH"
           ASSET="Lightpad-${LIGHTPAD_VERSION}-macOS-$(uname -m).zip"
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$ASSET"
           echo "ASSET=$ASSET" >> $GITHUB_ENV
