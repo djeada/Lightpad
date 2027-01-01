@@ -1,0 +1,61 @@
+name: Compact build
+
+on:
+  pull_request:
+    paths:
+      - CMakeLists.txt
+      - App/CMakeLists.txt
+      - Makefile
+      - .github/workflows/compact.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        profile: [Release, compact]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential qt6-base-dev qt6-pdf-dev libsqlite3-dev zlib1g-dev
+
+      - name: Build the release app
+        if: matrix.profile == 'Release'
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF
+          cmake --build build --target Lightpad --parallel "$(nproc)"
+
+      - name: Build the compact app
+        if: matrix.profile == 'compact'
+        run: make compact COMPACT_BUILD_DIR=build
+
+      - name: Smoke test and measure the executable
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python3 scripts/package_smoke_test.py build/App/Lightpad
+          cd build/App
+          wc -c Lightpad
+          strip Lightpad
+          tar -cJf Lightpad-${{ matrix.profile }}.tar.xz Lightpad
+          wc -c Lightpad *.tar.xz
+          echo "### ${{ matrix.profile }} with system Qt on Linux" >> "$GITHUB_STEP_SUMMARY"
+          echo "Stripped executable: $(stat -c %s Lightpad) bytes" >> "$GITHUB_STEP_SUMMARY"
+          echo "Archive: $(stat -c %s *.tar.xz) bytes" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.profile == 'compact'
+        with:
+          name: Lightpad-Linux-compact
+          path: build/App/Lightpad-compact.tar.xz
+          if-no-files-found: error
+          retention-days: 7
