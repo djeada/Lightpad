@@ -686,6 +686,8 @@ private:
   bool isTerminalBusy(Terminal *terminal) const;
   void startTerminalLaunch(Terminal *terminal, const TerminalLaunch &launch);
   void stopFollowingLaunches();
+  void detachWorkspaceRuns();
+  QList<QPointer<Terminal>> m_detachedRuns;
 
   RunTarget resolveRunTargetForFile(const QString &filePath);
   void invalidateRunTargetCache();

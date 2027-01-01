@@ -10,12 +10,74 @@
 #include <QTextBlock>
 #include <QWheelEvent>
 
-// Translate Qt input to xterm sequences for the foreground PTY application.
+namespace {
+// Some keyboard layouts produce AltGr as Ctrl+Alt. Prefer the character
+// supplied by the layout (e.g. German AltGr+Q for @) over a control code.
+bool isLayoutText(const QKeyEvent *event) {
+  const auto mods = event->modifiers();
+  const QString text = event->text();
+  if (text.isEmpty() || !text.front().isPrint())
+    return false;
+  if (mods & Qt::GroupSwitchModifier)
+    return true;
+  if (!(mods & Qt::ControlModifier) || !(mods & Qt::AltModifier))
+    return false;
+  const int key = event->key();
+  const bool letterOrDigit = (key >= Qt::Key_A && key <= Qt::Key_Z) ||
+                             (key >= Qt::Key_0 && key <= Qt::Key_9);
+  return !letterOrDigit || text.front().toUpper().unicode() != key;
+}
+} // namespace
+
+// Use the same bindings for ShortcutOverride and KeyPress. Otherwise an
+// application shortcut can consume the key before the terminal sees it.
+bool Terminal::handleLocalShortcut(QKeyEvent *event, bool ptyInput) {
+  auto mods = event->modifiers();
+  mods.setFlag(Qt::KeypadModifier, false);
+  const auto ctrlShift = Qt::ControlModifier | Qt::ShiftModifier;
+  const int key = event->key();
+  const auto dispatch = [this, event](auto action) {
+    if (event->type() == QEvent::KeyPress)
+      (this->*action)();
+    return true;
+  };
+
+  if (!ptyInput && !m_oneShot && isLayoutText(event)) {
+    if (event->type() == QEvent::KeyPress)
+      insertInputText(event->text());
+    return true;
+  }
+
+  if ((mods == ctrlShift && key == Qt::Key_C) ||
+      (mods == Qt::ControlModifier && key == Qt::Key_Insert))
+    return dispatch(&Terminal::copySelectionToClipboard);
+
+  // Ctrl+V starts Visual Block mode. Keep explicit paste bindings in TUIs.
+  const bool fullScreen = ptyInput && (m_alternateScreenActive || m_oneShot);
+  if ((mods == ctrlShift && key == Qt::Key_V) ||
+      (mods == Qt::ShiftModifier && key == Qt::Key_Insert) ||
+      (!fullScreen && event->matches(QKeySequence::Paste)))
+    return dispatch(&Terminal::pasteClipboardText);
+
+  if ((mods == Qt::ControlModifier || mods == ctrlShift) &&
+      (key == Qt::Key_Plus || key == Qt::Key_Equal))
+    return dispatch(&Terminal::zoomIn);
+  if (mods == Qt::ControlModifier && key == Qt::Key_Minus)
+    return dispatch(&Terminal::zoomOut);
+  if (mods == Qt::ControlModifier && key == Qt::Key_0)
+    return dispatch(&Terminal::zoomReset);
+  return false;
+}
+
 bool Terminal::shouldTerminalConsumeShortcut(QKeyEvent *keyEvent) const {
   const Qt::KeyboardModifiers mods =
       keyEvent->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier |
                                Qt::AltModifier | Qt::MetaModifier);
   const int key = keyEvent->key();
+  if (isLayoutText(keyEvent))
+    return true;
+  if (mods == (Qt::ControlModifier | Qt::ShiftModifier) && key == Qt::Key_F)
+    return false;
 
   // Give an editor its mappings even if the IDE has application shortcuts
   // on the same keys. Keep system shortcuts such as Alt+F4 available.
@@ -25,17 +87,20 @@ bool Terminal::shouldTerminalConsumeShortcut(QKeyEvent *keyEvent) const {
        (mods & Qt::ControlModifier && key >= Qt::Key_A && key <= Qt::Key_Z)))
     return true;
 
-  if (mods == Qt::ControlModifier) {
-
-    if (key >= Qt::Key_A && key <= Qt::Key_Z) {
+  if (mods & Qt::ControlModifier && !(mods & Qt::MetaModifier)) {
+    if (mods == Qt::ControlModifier && key >= Qt::Key_A && key <= Qt::Key_Z)
       return true;
-    }
+    if (key >= Qt::Key_2 && key <= Qt::Key_8)
+      return true;
     switch (key) {
+    case Qt::Key_At:
+    case Qt::Key_AsciiCircum:
     case Qt::Key_BracketLeft:
     case Qt::Key_BracketRight:
     case Qt::Key_Backslash:
     case Qt::Key_Underscore:
     case Qt::Key_Slash:
+    case Qt::Key_Question:
     case Qt::Key_Space:
     case Qt::Key_Left:
     case Qt::Key_Right:
@@ -43,21 +108,15 @@ bool Terminal::shouldTerminalConsumeShortcut(QKeyEvent *keyEvent) const {
     case Qt::Key_Down:
     case Qt::Key_Home:
     case Qt::Key_End:
+    case Qt::Key_PageUp:
+    case Qt::Key_PageDown:
+    case Qt::Key_Insert:
     case Qt::Key_Delete:
     case Qt::Key_Backspace:
-
-    case Qt::Key_Plus:
-    case Qt::Key_Equal:
-    case Qt::Key_Minus:
-    case Qt::Key_0:
       return true;
     default:
       return false;
     }
-  }
-
-  if (mods == (Qt::ControlModifier | Qt::ShiftModifier)) {
-    return key == Qt::Key_C || key == Qt::Key_V;
   }
 
   if (mods == Qt::AltModifier ||
@@ -74,6 +133,9 @@ bool Terminal::shouldTerminalConsumeShortcut(QKeyEvent *keyEvent) const {
 }
 
 QByteArray Terminal::ptyKeySequence(QKeyEvent *keyEvent) const {
+  if (isLayoutText(keyEvent))
+    return keyEvent->text().toUtf8();
+
   const Qt::KeyboardModifiers mods = keyEvent->modifiers();
   const bool ctrl = mods & Qt::ControlModifier;
   const bool shift = mods & Qt::ShiftModifier;
@@ -109,6 +171,7 @@ QByteArray Terminal::ptyKeySequence(QKeyEvent *keyEvent) const {
     return QByteArray("\x1bO") + final;
   };
 
+  const QByteArray prefix = alt ? QByteArray("\x1b") : QByteArray();
   switch (key) {
   case Qt::Key_Up:
     return cursorKey('A');
@@ -156,23 +219,19 @@ QByteArray Terminal::ptyKeySequence(QKeyEvent *keyEvent) const {
     return tildeKey(24);
   case Qt::Key_Return:
   case Qt::Key_Enter:
-    return alt ? QByteArray("\x1b\r") : QByteArray("\r");
+    return prefix + '\r';
   case Qt::Key_Backspace:
-    if (ctrl) {
-      return QByteArray("\x08");
-    }
-    return alt ? QByteArray("\x1b\x7f") : QByteArray("\x7f");
+    return prefix + (ctrl ? '\x08' : '\x7f');
   case Qt::Key_Tab:
-    return QByteArray("\t");
+    return shift ? QByteArray("\x1b[Z") : prefix + '\t';
   case Qt::Key_Backtab:
     return QByteArray("\x1b[Z");
   case Qt::Key_Escape:
-    return QByteArray("\x1b");
+    return prefix + '\x1b';
   default:
     break;
   }
 
-  const QByteArray prefix = alt ? QByteArray("\x1b") : QByteArray();
   if (ctrl) {
     if (key >= Qt::Key_A && key <= Qt::Key_Z) {
       return prefix + QByteArray(1, char(key - Qt::Key_A + 1));
@@ -198,6 +257,9 @@ QByteArray Terminal::ptyKeySequence(QKeyEvent *keyEvent) const {
     case Qt::Key_Slash:
     case Qt::Key_7:
       return prefix + QByteArray("\x1f");
+    case Qt::Key_Question:
+    case Qt::Key_8:
+      return prefix + QByteArray("\x7f");
     default:
       break;
     }
@@ -219,39 +281,7 @@ bool Terminal::handlePtyKeyPress(QKeyEvent *keyEvent) {
   const bool shift = mods & Qt::ShiftModifier;
   const int key = keyEvent->key();
 
-  if ((ctrl && shift && key == Qt::Key_C) ||
-      (ctrl && !shift && key == Qt::Key_Insert)) {
-    copySelectionToClipboard();
-    return true;
-  }
-
-  // Ctrl+V starts Visual Block mode. Retain the normal paste shortcut at
-  // a shell prompt, and the explicit terminal paste shortcuts everywhere.
   const bool fullScreen = m_alternateScreenActive || m_oneShot;
-  if ((ctrl && shift && key == Qt::Key_V) ||
-      (shift && !ctrl && key == Qt::Key_Insert) ||
-      (!fullScreen && keyEvent->matches(QKeySequence::Paste))) {
-    pasteClipboardText();
-    return true;
-  }
-
-  if (ctrl && !shift) {
-    switch (key) {
-    case Qt::Key_Plus:
-    case Qt::Key_Equal:
-      zoomIn();
-      return true;
-    case Qt::Key_Minus:
-      zoomOut();
-      return true;
-    case Qt::Key_0:
-      zoomReset();
-      return true;
-    default:
-      break;
-    }
-  }
-
   if (!fullScreen && shift && !ctrl && !(mods & Qt::AltModifier)) {
     QScrollBar *bar = ui->textEdit->verticalScrollBar();
     switch (key) {
@@ -286,13 +316,15 @@ bool Terminal::handlePtyKeyPress(QKeyEvent *keyEvent) {
 void Terminal::setMouseMode(int mode) {
   m_mouseMode = mode;
   m_reportedButtons = {};
+  m_localMiddlePress = false;
   m_lastMouseCell = {};
-  m_wheelRemainder = 0;
+  m_wheelRemainder = {};
   ui->textEdit->viewport()->setMouseTracking(mode == 1003);
 }
 
 void Terminal::resetInputReporting() {
   setMouseMode(0);
+  ui->textEdit->setPreeditText({});
   m_sgrMouse = false;
   m_reportFocus = false;
   m_cursorStyle = 0;
@@ -315,14 +347,26 @@ QPoint Terminal::mouseCell(const QPointF &position) const {
                 qBound(1, row + 1, screenRows()));
 }
 
-int Terminal::wheelSteps(int delta, int stepSize) {
-  if ((delta > 0 && m_wheelRemainder < 0) ||
-      (delta < 0 && m_wheelRemainder > 0))
-    m_wheelRemainder = 0;
-  m_wheelRemainder += delta;
-  const int steps = m_wheelRemainder / stepSize;
-  m_wheelRemainder %= stepSize;
-  return steps;
+QPoint Terminal::wheelSteps(const QWheelEvent *event, int stepSize) {
+  if (event->phase() == Qt::ScrollBegin)
+    m_wheelRemainder = {};
+  QPointF delta = event->angleDelta();
+  if (delta.isNull()) {
+    // Match one line per 40 angle units for pixel-only trackpads.
+    delta = QPointF(event->pixelDelta()) *
+            (40.0 / qMax(1, ui->textEdit->fontMetrics().lineSpacing()));
+  }
+  // Keep one axis per gesture update and accumulate fine wheel movements.
+  const bool horizontal = qAbs(delta.x()) > qAbs(delta.y());
+  int &remainder = horizontal ? m_wheelRemainder.rx() : m_wheelRemainder.ry();
+  const qreal distance = horizontal ? delta.x() : delta.y();
+  if ((distance > 0 && remainder < 0) || (distance < 0 && remainder > 0))
+    remainder = 0;
+  // Bound the number of repeated sequences one event can enqueue.
+  remainder += qRound(qBound(-12000.0, distance, 12000.0));
+  const int steps = remainder / stepSize;
+  remainder %= stepSize;
+  return horizontal ? QPoint(steps, 0) : QPoint(0, steps);
 }
 
 bool Terminal::handlePtyMouse(QEvent *event) {
@@ -359,9 +403,14 @@ bool Terminal::handlePtyMouse(QEvent *event) {
   int code;
   int repeats = 1;
   if (wheel) {
-    const int delta = static_cast<QWheelEvent *>(event)->angleDelta().y();
-    repeats = qAbs(wheelSteps(delta, 120));
-    code = delta > 0 ? 64 : 65;
+    const QPoint steps = wheelSteps(static_cast<QWheelEvent *>(event), 120);
+    if (steps.isNull())
+      return true;
+    repeats = steps.manhattanLength();
+    if (steps.x())
+      code = steps.x() > 0 ? 66 : 67;
+    else
+      code = steps.y() > 0 ? 64 : 65;
   } else {
     const auto buttons = motion ? input->buttons() : Qt::MouseButtons(button);
     if (motion && (m_mouseMode == 1000 || (!buttons && m_mouseMode != 1003) ||

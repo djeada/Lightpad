@@ -2,9 +2,12 @@
 
 #include "settings/theme.h"
 #include "theme/themeengine.h"
+#include "ui/dialogs/themedmessagebox.h"
 #include "ui/panels/terminal.h"
 #include "ui/panels/terminaltabwidget.h"
+#include <QMenu>
 #include <QObject>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QSplitter>
 #include <QTabBar>
@@ -24,6 +27,14 @@ private slots:
   void testTerminalCount();
   void testCurrentTerminal();
   void testSelectNamedTerminalAcrossPanes();
+  void testFocusAndMergeAcrossPanes();
+  void testCloseLastLeftTabKeepsRightSelection();
+  void testProfileMenuAndInvalidProfile();
+#ifndef Q_OS_WIN
+  void testShellPathAndProfileStartup();
+  void testWorkspaceChangePreservesBusySessions();
+  void testCloseRunningTabRequiresConfirmation();
+#endif
 
   void testAvailableShellProfiles();
   void testIsSplit();
@@ -98,6 +109,179 @@ void TestTerminalTabWidget::testSelectNamedTerminalAcrossPanes() {
   QCOMPARE(widget.currentTerminal(), other);
   widget.closeAllTerminals();
 }
+
+void TestTerminalTabWidget::testFocusAndMergeAcrossPanes() {
+  TerminalTabWidget widget;
+  UiTestHelpers::showWidget(widget, QSize(1100, 360));
+  widget.applyTheme(Theme{});
+  Terminal *left = widget.currentTerminal();
+  widget.splitHorizontal();
+  Terminal *right = widget.currentTerminal();
+  QVERIFY(left != right);
+  auto *split = widget.findChild<QTabWidget *>("terminalSplitTabs");
+  QVERIFY(split);
+  QVERIFY(!split->tabBar()->property("inactivePane").toBool());
+  QTRY_VERIFY(right->isAncestorOf(QApplication::focusWidget()));
+
+  left->setFocus();
+  QTRY_COMPARE(widget.currentTerminal(), left);
+  QVERIFY(split->tabBar()->property("inactivePane").toBool());
+  auto *tabs = widget.findChild<QTabWidget *>("terminalTabs");
+  auto *button = widget.findChild<QToolButton *>("newTerminalButton");
+  QVERIFY(tabs && button);
+  QTest::mouseClick(button, Qt::LeftButton);
+  QCOMPARE(tabs->count(), 2);
+  QCOMPARE(widget.currentTerminal(), widget.terminalAt(1));
+
+  right->setFocus();
+  QTRY_COMPARE(widget.currentTerminal(), right);
+  widget.addNewTerminal();
+  QVERIFY(widget.setCurrentTerminal(right));
+  widget.unsplit();
+  QCOMPARE(widget.currentTerminal(), right);
+  QCOMPARE(widget.terminalCount(), 4);
+  QTRY_VERIFY(right->isAncestorOf(QApplication::focusWidget()));
+}
+
+void TestTerminalTabWidget::testCloseLastLeftTabKeepsRightSelection() {
+  TerminalTabWidget widget;
+  Terminal *left = widget.currentTerminal();
+  widget.splitHorizontal();
+  Terminal *right = widget.currentTerminal();
+  widget.addNewTerminal();
+  QVERIFY(widget.setCurrentTerminal(right));
+  QVERIFY(widget.setCurrentTerminal(left));
+  widget.closeTerminal(0);
+  QVERIFY(!widget.isSplit());
+  QCOMPARE(widget.terminalCount(), 2);
+  QCOMPARE(widget.currentTerminal(), right);
+  QVERIFY(!widget.setCurrentTerminal(left));
+}
+
+void TestTerminalTabWidget::testProfileMenuAndInvalidProfile() {
+  TerminalTabWidget widget;
+  auto *button = widget.findChild<QToolButton *>("newTerminalButton");
+  QVERIFY(button && button->menu());
+  QCOMPARE(button->popupMode(), QToolButton::MenuButtonPopup);
+  for (const bool split : {true, false}) {
+    QVERIFY(QMetaObject::invokeMethod(button->menu(), "aboutToShow"));
+    auto *toggle = button->menu()->findChild<QAction *>("toggleTerminalSplit");
+    QVERIFY(toggle);
+    toggle->trigger();
+    QCOMPARE(widget.isSplit(), split);
+  }
+  QSignalSpy errors(&widget, &TerminalTabWidget::errorOccurred);
+  const int count = widget.terminalCount();
+  QVERIFY(!widget.addNewTerminalWithProfile("missing-shell-profile"));
+  QCOMPARE(widget.terminalCount(), count);
+  QCOMPARE(errors.count(), 1);
+}
+
+#ifndef Q_OS_WIN
+void TestTerminalTabWidget::testShellPathAndProfileStartup() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const QString login = directory.filePath("sh");
+  QVERIFY(QFile::link("/bin/sh", login));
+  auto &profiles = ShellProfileManager::instance();
+  const QByteArray oldShell = qgetenv("SHELL");
+  const auto restore = qScopeGuard([&]() {
+    if (oldShell.isNull())
+      qunsetenv("SHELL");
+    else
+      qputenv("SHELL", oldShell);
+    profiles.detectSystemShells();
+  });
+  qputenv("SHELL", login.toLocal8Bit());
+  profiles.detectSystemShells();
+  QCOMPARE(profiles.defaultProfile().command, login);
+
+  TerminalTabWidget widget;
+  ShellProfile profile("Custom Shell", "/bin/sh", {"-i"});
+  profile.environment.insert("LP_PROFILE", "chosen");
+  profiles.addProfile(profile);
+  Terminal *terminal = widget.addNewTerminalWithProfile(profile.name);
+  QVERIFY(terminal);
+  QCOMPARE(terminal->shellProfile().name, profile.name);
+  auto *view = terminal->findChild<QPlainTextEdit *>("textEdit");
+  QVERIFY(view);
+  widget.sendTextToTerminal(R"(printf 'PROFILE-%s\n' "$LP_PROFILE")", true);
+  QTRY_VERIFY(view->toPlainText().contains("PROFILE-chosen"));
+  widget.sendTextToTerminal("exit", true);
+  QTRY_VERIFY(!terminal->isRunning());
+  QTRY_VERIFY(view->toPlainText().contains("Press Enter"));
+}
+
+void TestTerminalTabWidget::testWorkspaceChangePreservesBusySessions() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  TerminalTabWidget widget;
+  Terminal *editor = widget.currentTerminal();
+  // Like exec nvim, this program keeps the login shell's process group.
+  editor->sendText(R"(exec sh -c 'printf "\033[?1049h"; exec sleep 30')", true);
+  QTRY_VERIFY(editor->hasShellJob());
+  widget.executeCommand("sh", {"-c", "exec sleep 30"}, directory.path());
+  Terminal *run = widget.currentTerminal();
+  QVERIFY(run != editor);
+  QTRY_VERIFY(run->hasActiveRunProcess());
+
+  widget.splitHorizontal();
+  widget.resetForWorkspace(directory.path());
+  QCOMPARE(widget.terminalCount(), 3);
+  QVERIFY(!widget.isSplit());
+  QCOMPARE(widget.terminalAt(0), editor);
+  QCOMPARE(widget.terminalAt(1), run);
+  QVERIFY(editor->hasShellJob());
+  QVERIFY(run->hasActiveRunProcess());
+  QCOMPARE(widget.currentTerminal(), widget.terminalAt(2));
+  widget.closeAllTerminals();
+  QCOMPARE(widget.terminalCount(), 0);
+}
+
+void TestTerminalTabWidget::testCloseRunningTabRequiresConfirmation() {
+  TerminalTabWidget widget;
+  UiTestHelpers::showWidget(widget);
+  Terminal *run = widget.currentTerminal();
+  run->executeCommand("sh", {"-c", "exec sleep 30"}, QDir::tempPath());
+  QTRY_VERIFY(run->hasActiveRunProcess());
+  QSignalSpy restarted(run, &Terminal::shellStarted);
+  QSignalSpy finished(run, &Terminal::processFinished);
+  connect(run, &Terminal::processFinished, run, [run](int) {
+    // A configured after-launch command must not start on a closing tab.
+    run->executeCommand("sh", {"-c", "exec sleep 30"}, QDir::tempPath());
+    QVERIFY(!run->hasActiveRunProcess());
+    QVERIFY(!run->startShell());
+  });
+  auto *tabs = widget.findChild<QTabWidget *>("terminalTabs");
+  QVERIFY(tabs);
+  auto *close = qobject_cast<QToolButton *>(
+      tabs->tabBar()->tabButton(0, QTabBar::RightSide));
+  QVERIFY(close);
+
+  for (const auto answer : {ThemedMessageBox::No, ThemedMessageBox::Yes}) {
+    QTimer::singleShot(0, &widget, [answer]() {
+      auto *box =
+          qobject_cast<ThemedMessageBox *>(QApplication::activeModalWidget());
+      QVERIFY(box);
+      auto *button = box->button(answer);
+      if (!button)
+        box->reject();
+      QVERIFY(button);
+      button->click();
+    });
+    QTest::mouseClick(close, Qt::LeftButton);
+    if (answer == ThemedMessageBox::No) {
+      QCOMPARE(widget.currentTerminal(), run);
+      QVERIFY(run->hasActiveRunProcess());
+    }
+  }
+  QCOMPARE(widget.terminalCount(), 1);
+  QVERIFY(widget.currentTerminal() != run);
+  QCOMPARE(finished.count(), 1);
+  QCOMPARE(finished.first().first().toInt(), 130);
+  QCOMPARE(restarted.count(), 0);
+}
+#endif
 
 void TestTerminalTabWidget::testAvailableShellProfiles() {
   TerminalTabWidget widget;
@@ -259,6 +443,15 @@ void TestTerminalTabWidget::testNewTerminalButtonClickAddsTab() {
 
   QTest::mouseClick(newButton, Qt::LeftButton);
   QCOMPARE(widget.terminalCount(), initialCount + 1);
+
+  auto *view =
+      widget.currentTerminal()->findChild<QPlainTextEdit *>("textEdit");
+  QVERIFY(view);
+  view->setFocus();
+  QTRY_VERIFY(view->hasFocus());
+  QTest::keyClick(view, Qt::Key_QuoteLeft,
+                  Qt::ControlModifier | Qt::ShiftModifier);
+  QCOMPARE(widget.terminalCount(), initialCount + 2);
 
   widget.closeAllTerminals();
 }

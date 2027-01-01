@@ -61,6 +61,7 @@ private slots:
   void testCancelledSaveStopsLaunch();
 #ifndef Q_OS_WIN
   void testOpenInNeovim();
+  void testLaunchAfterChangingProject();
 #endif
   void testRenameKeepsEncodingAndLineEndings();
   void testSaveAsRetiresOldPath();
@@ -313,6 +314,31 @@ void TestMainWindow::testCancelledSaveStopsLaunch() {
 }
 
 #ifndef Q_OS_WIN
+void TestMainWindow::testLaunchAfterChangingProject() {
+  const QString root = m_dir->path();
+  QTemporaryDir other;
+  QVERIFY(other.isValid());
+  Terminal *tab = m_window->launchTerminal("Server", root, true);
+  QVERIFY(tab);
+  MainWindow::TerminalLaunch launch;
+  launch.title = "Server";
+  launch.program = "/bin/sh";
+  launch.arguments = {"-c", "read answer"};
+  launch.workingDirectory = root;
+  launch.after = "touch stale-post-command";
+  m_window->startTerminalLaunch(tab, launch);
+  QTRY_VERIFY(tab->hasActiveRunProcess());
+
+  m_window->setProjectRootPath(other.path());
+  QVERIFY(m_window->isTerminalBusy(tab));
+  auto *current = m_window->launchTerminal("Server", other.path(), true);
+  QVERIFY(current && current != tab);
+  QVERIFY(tab->hasActiveRunProcess());
+  tab->stopProcess();
+  QVERIFY(!m_window->isTerminalBusy(tab));
+  QVERIFY(!QFileInfo::exists(m_dir->filePath("stale-post-command")));
+}
+
 void TestMainWindow::testOpenInNeovim() {
   // A stand-in captures the real argv and working directory. No shell
   // expansion is allowed, even for an option-like name with metacharacters.

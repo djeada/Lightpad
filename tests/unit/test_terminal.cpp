@@ -9,7 +9,9 @@
 #include <QClipboard>
 #include <QDeadlineTimer>
 #include <QDir>
+#include <QInputMethodEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QSignalSpy>
@@ -67,7 +69,12 @@ private slots:
   void testErrorsHandleCarriageReturns();
   void testControlClickOpensLocations();
 #ifndef Q_OS_WIN
+  void testPtyComposedTextAndEditorPaste();
   void testPtyMouseAndFocusReports();
+  void testPtyTerminalQueries();
+  void testPtyReplyBackpressure();
+  void testPtyMiddlePasteNeedsLocalPress();
+  void testTerminalFindKeepsShellShortcuts();
   void testPtyMouseModeReset();
   void testProgramRequiresWorkingDirectory();
 #endif
@@ -77,12 +84,14 @@ private slots:
   void testCwdLabelExists();
   void testCwdLabelUpdatesOnDirectoryChange();
   void testContextMenuExists();
+  void testTerminalFindInScrollback();
   void testCopySelectionToClipboard();
   void testFontZoomIn();
   void testFontZoomOut();
   void testFontZoomReset();
   void testFontZoomLimits();
   void testTypingOutsidePromptAppendsToInput();
+  void testInputShortcutsPreserveTranscript();
   void testBackspaceDoesNotDeleteTerminalOutput();
   void testPtyBackspaceErasesEchoedInput();
   void testPtyCarriageReturnCanReplaceLine();
@@ -124,6 +133,8 @@ private slots:
   void testPtyClearScreenKeepsScrollback();
   void testPtyPrivateModeSgrIsIgnored();
   void testPtyTrueColorSgr();
+  void testPtyDiagnosticUnderlines();
+  void testPtyRepeatGraphic();
   void testScrollbackTrimKeepsScreenAddressable();
   void testPtyKeySequences();
   void testFullScreenCursorAndShortcuts();
@@ -599,6 +610,79 @@ void TestTerminal::testContextMenuExists() {
   QVERIFY(hasClear);
 }
 
+void TestTerminal::testTerminalFindInScrollback() {
+  Terminal terminal;
+  terminal.stopShell();
+  terminal.resize(640, 200);
+  terminal.show();
+  auto *edit = terminal.findChild<QPlainTextEdit *>();
+  const QString text =
+      "Trace\n" + QString("log\n").repeated(80) + "trace\nTrace\n$ partial";
+  edit->setPlainText(text);
+  QTextCursor selection(edit->document());
+  selection.setPosition(text.lastIndexOf("Trace"));
+  selection.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+  edit->setTextCursor(selection);
+  edit->setFocus();
+  const auto findKey = Qt::ControlModifier | Qt::ShiftModifier;
+  QKeyEvent shortcut(QEvent::ShortcutOverride, Qt::Key_F, findKey);
+  QApplication::sendEvent(edit, &shortcut);
+  QVERIFY(shortcut.isAccepted());
+  QTest::keyClick(edit, Qt::Key_F, findKey);
+  auto *query = terminal.findChild<QLineEdit *>("terminalFindEdit");
+  auto *matchCase = terminal.findChild<QToolButton *>("terminalFindCase");
+  QVERIFY(query && matchCase);
+  QTRY_VERIFY(query->isVisible());
+  QCOMPARE(query->selectedText(), QString("Trace"));
+  auto match = [&]() {
+    return edit->extraSelections().value(0).cursor.selectionStart();
+  };
+  QCOMPARE(edit->extraSelections().size(), 1);
+  QCOMPARE(match(), selection.selectionStart());
+  QTest::keyClick(query, Qt::Key_Return);
+  QCOMPARE(match(), 0);
+  QTest::keyClick(query, Qt::Key_Return);
+  QCOMPARE(match(), text.indexOf("trace"));
+  matchCase->click();
+  QCOMPARE(match(), selection.selectionStart());
+  QTest::keyClick(query, Qt::Key_Return, Qt::ShiftModifier);
+  QCOMPARE(match(), 0);
+  QTest::keyClick(query, Qt::Key_Return, Qt::ShiftModifier);
+  QCOMPARE(match(), selection.selectionStart());
+  query->setText("absent");
+  QVERIFY(edit->extraSelections().isEmpty());
+  query->setText("partial");
+  QCOMPARE(match(), text.indexOf("partial"));
+  QTest::keyClick(query, Qt::Key_Escape);
+  QVERIFY(!query->isVisible());
+  QCOMPARE(terminal.focusWidget(), edit);
+  QVERIFY(edit->extraSelections().isEmpty());
+  QCOMPARE(edit->textCursor().selectionStart(), selection.selectionStart());
+  QCOMPARE(edit->textCursor().selectedText(), QString("Trace"));
+  QCOMPARE(edit->toPlainText(), text);
+
+  auto *menu = terminal.findChild<QMenu *>();
+  for (auto *action : menu->actions()) {
+    if (action->shortcut() == QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F))
+      action->trigger();
+  }
+  QVERIFY(query->isVisible());
+  query->setText("later");
+  QVERIFY(edit->extraSelections().isEmpty());
+  // Search must refresh while build output continues to arrive.
+  QTimer output;
+  connect(&output, &QTimer::timeout, edit, [edit] {
+    edit->appendPlainText("more output");
+  });
+  edit->appendPlainText("later");
+  output.start(20);
+  QTRY_COMPARE_WITH_TIMEOUT(edit->extraSelections().size(), 1, 2000);
+  output.stop();
+  QCOMPARE(match(), text.size() + 1);
+  edit->clear();
+  QTRY_VERIFY(edit->extraSelections().isEmpty());
+}
+
 void TestTerminal::testCopySelectionToClipboard() {
   Terminal terminal;
   terminal.stopShell();
@@ -695,6 +779,35 @@ void TestTerminal::testTypingOutsidePromptAppendsToInput() {
   QTest::keyClicks(textEdit, "echo");
 
   QCOMPARE(textEdit->toPlainText(), transcript + "echo");
+}
+
+void TestTerminal::testInputShortcutsPreserveTranscript() {
+  Terminal terminal;
+  terminal.stopShell();
+  auto *edit = terminal.findChild<QPlainTextEdit *>();
+  const QString prompt = "printed output\n$ ";
+  edit->setPlainText(prompt + "alpha beta");
+  terminal.m_inputStartPosition = prompt.size();
+  edit->moveCursor(QTextCursor::Start);
+  QTest::keyClick(edit, Qt::Key_K, Qt::ControlModifier);
+  QCOMPARE(edit->toPlainText(), prompt + "alpha beta");
+  edit->selectAll();
+  QTest::keyClick(edit, Qt::Key_W, Qt::ControlModifier);
+  QCOMPARE(edit->toPlainText(), prompt + "alpha ");
+
+  edit->moveCursor(QTextCursor::Start);
+  QApplication::clipboard()->setText("beta");
+  QTest::keyClick(edit, Qt::Key_Insert, Qt::ShiftModifier);
+  QCOMPARE(edit->toPlainText(), prompt + "alpha beta");
+  edit->moveCursor(QTextCursor::Start);
+  QInputMethodEvent commit;
+  commit.setCommitString(QStringLiteral("字"));
+  QApplication::sendEvent(edit, &commit);
+  QCOMPARE(edit->toPlainText(), prompt + QStringLiteral("alpha beta字"));
+  QInputMethodEvent replace;
+  replace.setCommitString("oops", -edit->toPlainText().size(), 5);
+  QApplication::sendEvent(edit, &replace);
+  QCOMPARE(edit->toPlainText(), prompt + QStringLiteral("alpha beta字"));
 }
 
 void TestTerminal::testBackspaceDoesNotDeleteTerminalOutput() {
@@ -1381,6 +1494,46 @@ void TestTerminal::testPtyPrivateModeSgrIsIgnored() {
            QColor(terminal.m_textColor));
 }
 
+void TestTerminal::testPtyDiagnosticUnderlines() {
+  Terminal terminal;
+  terminal.stopShell();
+  terminal.onPtyReadyRead("\033[4:3;58:2::10:20:30mA\0337"
+                          "\033[4:4;58;5;196mB\033[59;4:5mC\033[0mD");
+  QTextCursor cursor(terminal.findChild<QPlainTextEdit *>()->document());
+  cursor.setPosition(1);
+  QCOMPARE(cursor.charFormat().underlineStyle(), QTextCharFormat::WaveUnderline);
+  QCOMPARE(cursor.charFormat().underlineColor(), QColor(10, 20, 30));
+  cursor.setPosition(2);
+  QCOMPARE(cursor.charFormat().underlineStyle(), QTextCharFormat::DotLine);
+  QCOMPARE(cursor.charFormat().underlineColor(), QColor(255, 0, 0));
+  cursor.setPosition(3);
+  QCOMPARE(cursor.charFormat().underlineStyle(), QTextCharFormat::DashUnderline);
+  QVERIFY(!cursor.charFormat().hasProperty(QTextFormat::TextUnderlineColor));
+  cursor.setPosition(4);
+  QCOMPARE(cursor.charFormat().underlineStyle(), QTextCharFormat::NoUnderline);
+  terminal.onPtyReadyRead("\0338");
+  QCOMPARE(terminal.m_ansiUnderline, QTextCharFormat::WaveUnderline);
+  QCOMPARE(terminal.m_ansiUnderlineColor, QColor(10, 20, 30));
+  terminal.onPtyReadyRead("\033[58;2;1;2;3m");
+  QCOMPARE(terminal.m_ansiUnderlineColor, QColor(1, 2, 3));
+  QVERIFY(!terminal.m_ansiBold && !terminal.m_ansiDim && !terminal.m_ansiItalic);
+}
+
+void TestTerminal::testPtyRepeatGraphic() {
+  Terminal terminal;
+  terminal.stopShell();
+  terminal.m_terminalColumns = 12;
+  auto *edit = terminal.findChild<QPlainTextEdit *>();
+  terminal.onPtyReadyRead("\033(0lq\033[");
+  terminal.onPtyReadyRead("3bk\033(Be");
+  terminal.onPtyReadyRead(QStringLiteral("\u0301\033[b界\033[b").toUtf8());
+  QCOMPARE(edit->toPlainText(), QStringLiteral("┌────┐e\u0301e\u0301界界"));
+  QCOMPARE(terminal.m_ansiColumn, 12);
+  terminal.onPtyReadyRead("\r\n\033[3b.\033[2147483647b");
+  QCOMPARE(edit->document()->findBlockByNumber(1).text(), QString(12, '.'));
+  QCOMPARE(edit->document()->findBlockByNumber(2).text(), QString("."));
+}
+
 void TestTerminal::testPtyTrueColorSgr() {
   Terminal terminal;
   terminal.stopShell();
@@ -1432,6 +1585,15 @@ void TestTerminal::testPtyKeySequences() {
   QCOMPARE(sequence(Qt::Key_R, Qt::ControlModifier), QByteArray("\x12"));
   QCOMPARE(sequence(Qt::Key_B, Qt::AltModifier, "b"), QByteArray("\033b"));
   QCOMPARE(sequence(Qt::Key_Backtab, Qt::ShiftModifier), QByteArray("\x1b[Z"));
+  QCOMPARE(sequence(Qt::Key_Tab, Qt::ShiftModifier), QByteArray("\x1b[Z"));
+  QCOMPARE(sequence(Qt::Key_6, Qt::ControlModifier), QByteArray("\x1e"));
+  QCOMPARE(sequence(Qt::Key_8, Qt::ControlModifier), QByteArray("\x7f"));
+  const auto ctrlAlt = Qt::ControlModifier | Qt::AltModifier;
+  QCOMPARE(sequence(Qt::Key_Backspace, ctrlAlt), QByteArray("\x1b\x08"));
+  QCOMPARE(sequence(Qt::Key_Q, ctrlAlt, "@"), QByteArray("@"));
+  QCOMPARE(sequence(Qt::Key_Q, ctrlAlt), QByteArray("\x1b\x11"));
+  QCOMPARE(sequence(Qt::Key_E, Qt::GroupSwitchModifier, QStringLiteral("€")),
+           QStringLiteral("€").toUtf8());
   QCOMPARE(sequence(Qt::Key_Delete, Qt::NoModifier), QByteArray("\x1b[3~"));
   QCOMPARE(sequence(Qt::Key_F5, Qt::NoModifier), QByteArray("\x1b[15~"));
 
@@ -1449,6 +1611,11 @@ void TestTerminal::testFullScreenCursorAndShortcuts() {
   QVERIFY(!terminal.shouldTerminalConsumeShortcut(&build));
   terminal.onPtyReadyRead("\x1b[?1049h\x1b[2 q");
   QVERIFY(terminal.shouldTerminalConsumeShortcut(&build));
+  QKeyEvent alternate(QEvent::ShortcutOverride, Qt::Key_AsciiCircum,
+                      Qt::ControlModifier | Qt::ShiftModifier);
+  QVERIFY(terminal.shouldTerminalConsumeShortcut(&alternate));
+  QKeyEvent close(QEvent::ShortcutOverride, Qt::Key_F4, Qt::AltModifier);
+  QVERIFY(!terminal.shouldTerminalConsumeShortcut(&close));
   QCOMPARE(terminal.m_cursorStyle, 2);
   terminal.onPtyReadyRead("\x1b[?25l\x1b[6 ");
   QVERIFY(!terminal.m_cursorShown);
@@ -1471,6 +1638,11 @@ void TestTerminal::testPtyPasteData() {
 
   QCOMPARE(Terminal::ptyPasteData("a\x1b[201~rm -rf x\n", true),
            QByteArray("\x1b[200~arm -rf x\r\x1b[201~"));
+  QCOMPARE(Terminal::ptyPasteData("\x1b[20\x1b[201~1~\tA\x03\x7f", true),
+           QByteArray("\x1b[200~[201~\tA\x1b[201~"));
+  QCOMPARE(Terminal::ptyPasteData("\x1b\x03\x04", true), QByteArray());
+  QCOMPARE(Terminal::ptyPasteData(QStringLiteral("日\t本\r\n語\u009b"), false),
+           QStringLiteral("日\t本\r語").toUtf8());
 }
 
 void TestTerminal::testPtyControlKeysOverrideApplicationShortcuts() {
@@ -1642,6 +1814,11 @@ void TestTerminal::testPtyOversizedPendingSequenceIsBounded() {
 
   QCOMPARE(textEdit->toPlainText(), QString("visible"));
   QVERIFY(terminal.m_pendingAnsiText.isEmpty());
+  terminal.onPtyReadyRead("\033]52;c;" + payload + "\033");
+  terminal.onPtyReadyRead("\\ text\033[" + QByteArray(5000, '9'));
+  terminal.onPtyReadyRead("2J");
+  QCOMPARE(textEdit->toPlainText(), QString("visible text"));
+  QVERIFY(terminal.m_pendingAnsiText.isEmpty());
 }
 
 void TestTerminal::testPtyHugeCsiCountsAreClamped() {
@@ -1660,6 +1837,9 @@ void TestTerminal::testPtyHugeCsiCountsAreClamped() {
   QCOMPARE(terminal.m_ansiColumn, 19);
   terminal.onPtyReadyRead("\x1b[2147483647Z");
   QCOMPARE(terminal.m_ansiColumn, 0);
+  terminal.onPtyReadyRead("\033[2;2H\033[2147483647B\033[2147483647C");
+  QCOMPARE(terminal.m_ansiRow - terminal.m_screenTop, terminal.screenRows() - 1);
+  QCOMPARE(terminal.m_ansiColumn, 19);
   QVERIFY(timer.elapsed() < 5000);
 }
 
@@ -1915,6 +2095,167 @@ void TestTerminal::testProgramRequiresWorkingDirectory() {
   QCOMPARE(finished.first().first().toInt(), 126);
 }
 
+void TestTerminal::testTerminalFindKeepsShellShortcuts() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("keys");
+  Terminal terminal(
+      nullptr, dir.path(),
+      ShellProfile("capture", "/bin/sh",
+                   {"-c",
+                    "stty raw -echo && printf 'terminal\\033[?2004h' && "
+                    "exec cat > \"$1\"",
+                    "capture", path}));
+  terminal.show();
+  QTRY_VERIFY(terminal.m_bracketedPaste);
+  auto *edit = terminal.findChild<QPlainTextEdit *>();
+  edit->setFocus();
+  QTest::keyClick(edit, Qt::Key_F, Qt::ControlModifier | Qt::ShiftModifier);
+  auto *query = terminal.findChild<QLineEdit *>("terminalFindEdit");
+  QVERIFY(query && query->isVisible());
+  QTest::keyClicks(query, "term");
+  QTest::keyClick(query, Qt::Key_Return);
+  QTest::keyClick(query, Qt::Key_Escape);
+  QTest::keyClick(edit, Qt::Key_F, Qt::ControlModifier);
+  auto captured = [&]() {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+  };
+  QTRY_COMPARE(captured(), QByteArray("\006"));
+}
+
+void TestTerminal::testPtyTerminalQueries() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("replies");
+  Terminal terminal(
+      nullptr, dir.path(),
+      ShellProfile("capture", "/bin/sh",
+                   {"-c",
+                    "stty raw -echo && printf '\\033[?2004h' && "
+                    "exec cat > \"$1\"",
+                    "capture", path}));
+  QTRY_VERIFY(terminal.m_bracketedPaste);
+  terminal.m_textColor = "#2056fe";
+  terminal.m_backgroundColor = "#003c80";
+  terminal.m_terminalColumns = 96;
+  terminal.m_terminalRows = 31;
+  // Neither clipboard probes, color writes, aborted OSCs nor ordinary build
+  // output may feed bytes to the child.
+  terminal.appendOutput("\033]10;?\a\033[18t");
+  terminal.appendOutput("\033]11;?");
+  terminal.onPtyReadyRead("\a\033]52;c;" + QByteArray(5000, 'a'));
+  terminal.onPtyReadyRead("10;?\a");
+  terminal.onPtyReadyRead("\033]52;c;?\a\033]11;#ffffff\a\033]11;?\030"
+                          "\033]4;256;?\a\033]10;?");
+  terminal.onPtyReadyRead("\a\033]11;?\033");
+  terminal.onPtyReadyRead("\\\033]4;196;?\a\033[?2004$p\033[?2004l"
+                          "\033[?2004$p\033[?2026$p\033[>c\033[18t");
+  auto captured = [&]() {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+  };
+  QTRY_COMPARE(captured(), QByteArray("\033]10;rgb:2020/5656/fefe\a"
+                                      "\033]11;rgb:0000/3c3c/8080\033\\"
+                                      "\033]4;196;rgb:ffff/0000/0000\a"
+                                      "\033[?2004;1$y\033[?2004;2$y"
+                                      "\033[?2026;0$y\033[>0;0;0c\033[8;31;96t"));
+  QCOMPARE(terminal.m_backgroundColor, QString("#003c80"));
+}
+
+void TestTerminal::testPtyReplyBackpressure() {
+  Terminal terminal(
+      nullptr, QDir::tempPath(),
+      ShellProfile("no reader", "/bin/sh",
+                   {"-c", "stty raw -echo && printf '\\033[?2004h' && "
+                          "exec sleep 30"}));
+  QTRY_VERIFY(terminal.m_bracketedPaste);
+  const QByteArray queries = QByteArray("\033]10;?\a").repeated(8192);
+  terminal.onPtyReadyRead(queries);
+  terminal.onPtyReadyRead(queries);
+  QVERIFY(terminal.m_shellPty->bytesToWrite() <= 64 * 1024);
+
+  // The pending-reply limit must never truncate a real user's input.
+  terminal.sendText(QString(256 * 1024, 'x'));
+  const auto pending = terminal.m_shellPty->bytesToWrite();
+  QVERIFY(pending > 64 * 1024);
+  terminal.onPtyReadyRead("\033[6n");
+  QCOMPARE(terminal.m_shellPty->bytesToWrite(), pending);
+}
+
+void TestTerminal::testPtyMiddlePasteNeedsLocalPress() {
+  Terminal terminal(
+      nullptr, QDir::tempPath(),
+      ShellProfile("receiver", "/bin/sh",
+                   {"-c", "stty raw -echo && printf '\\033[?1000;1006h' && "
+                          "exec cat >/dev/null"}));
+  QTRY_COMPARE(terminal.m_mouseMode, 1000);
+  auto *edit = terminal.findChild<QPlainTextEdit *>();
+  auto mouse = [&](QEvent::Type type, Qt::KeyboardModifiers mods = {}) {
+    const auto buttons = type == QEvent::MouseButtonPress ? Qt::MiddleButton
+                                                          : Qt::NoButton;
+    QMouseEvent event(type, QPointF(16, 16), QPointF(16, 16), Qt::MiddleButton,
+                      buttons, mods);
+    return terminal.eventFilter(edit->viewport(), &event);
+  };
+
+  QVERIFY(mouse(QEvent::MouseButtonPress));
+  QVERIFY(!terminal.m_localMiddlePress);
+  terminal.onPtyReadyRead("\033[?1000l");
+  QVERIFY(mouse(QEvent::MouseButtonRelease));
+
+  QVERIFY(mouse(QEvent::MouseButtonPress));
+  QVERIFY(terminal.m_localMiddlePress);
+  terminal.onPtyReadyRead("\033[?1000h");
+  QVERIFY(!terminal.m_localMiddlePress);
+  QVERIFY(mouse(QEvent::MouseButtonRelease));
+
+  QVERIFY(mouse(QEvent::MouseButtonPress, Qt::ShiftModifier));
+  QVERIFY(terminal.m_localMiddlePress);
+  QFocusEvent out(QEvent::FocusOut);
+  terminal.eventFilter(edit, &out);
+  QVERIFY(!terminal.m_localMiddlePress);
+  QVERIFY(mouse(QEvent::MouseButtonRelease));
+}
+
+void TestTerminal::testPtyComposedTextAndEditorPaste() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("input");
+  Terminal terminal(
+      nullptr, dir.path(),
+      ShellProfile("capture", "/bin/sh",
+                   {"-c",
+                    "stty raw -echo && printf '\\033[?2004hready' && "
+                    "exec cat > \"$1\"",
+                    "capture", path}));
+  auto *edit = terminal.findChild<QPlainTextEdit *>();
+  QTRY_VERIFY(edit->toPlainText().contains("ready"));
+  QVERIFY(edit->testAttribute(Qt::WA_InputMethodEnabled));
+  QVERIFY(edit->inputMethodQuery(Qt::ImEnabled).toBool());
+  QVERIFY(edit->inputMethodQuery(Qt::ImSurroundingText).toString().isEmpty());
+  const QString before = edit->toPlainText();
+  QInputMethodEvent preedit(QStringLiteral("ni"), {});
+  QApplication::sendEvent(edit, &preedit);
+  QCOMPARE(edit->toPlainText(), before);
+  QInputMethodEvent commit;
+  commit.setCommitString(QStringLiteral("你"));
+  QApplication::sendEvent(edit, &commit);
+  QKeyEvent altGr(QEvent::KeyPress, Qt::Key_Q,
+                  Qt::ControlModifier | Qt::AltModifier, "@");
+  QApplication::sendEvent(edit, &altGr);
+  QApplication::clipboard()->setText("a\nb");
+  QTest::keyClick(edit, Qt::Key_V, Qt::ControlModifier);
+  QTest::keyClick(edit, Qt::Key_Insert, Qt::ShiftModifier);
+  auto captured = [&]() {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+  };
+  QTRY_COMPARE(captured(), QStringLiteral("你@").toUtf8() +
+                               QByteArray("\x16\x1b[200~a\rb\x1b[201~"));
+  QCOMPARE(edit->toPlainText(), before);
+}
+
 void TestTerminal::testPtyMouseAndFocusReports() {
   // Capture what a real TUI receives, including escapes and button releases.
   QTemporaryDir dir;
@@ -1961,6 +2302,17 @@ void TestTerminal::testPtyMouseAndFocusReports() {
   QWheelEvent wheel(next, next, {}, QPoint(0, -120), Qt::NoButton,
                     Qt::NoModifier, Qt::NoScrollPhase, false);
   QVERIFY(terminal.eventFilter(viewport, &wheel));
+  QWheelEvent horizontal(next, next, {}, QPoint(60, 0), Qt::NoButton,
+                         Qt::NoModifier, Qt::NoScrollPhase, false);
+  QVERIFY(terminal.eventFilter(viewport, &horizontal));
+  QVERIFY(terminal.eventFilter(viewport, &horizontal));
+  const QPoint pixels(0, 3 * edit->fontMetrics().lineSpacing());
+  QWheelEvent trackpad(next, next, pixels, {}, Qt::NoButton, Qt::NoModifier,
+                       Qt::ScrollUpdate, false);
+  QVERIFY(terminal.eventFilter(viewport, &trackpad));
+  QWheelEvent local(next, next, pixels, {}, Qt::NoButton, Qt::ShiftModifier,
+                    Qt::ScrollUpdate, false);
+  QVERIFY(!terminal.eventFilter(viewport, &local));
 
   terminal.onPtyReadyRead("\x1b[?1006;1003l\x1b[?1000h");
   QVERIFY(
@@ -1975,6 +2327,7 @@ void TestTerminal::testPtyMouseAndFocusReports() {
   QTRY_COMPARE(captured(), QByteArray("\x1b[O\x1b[I\x1b[<16;1;1M"
                                       "\x1b[<32;3;2M\x1b[<0;3;2m"
                                       "\x1b[<35;1;1M\x1b[<65;3;2M"
+                                      "\x1b[<66;3;2M\x1b[<64;3;2M"
                                       "\x1b[M\"!!\x1b[M#!!"));
 }
 
@@ -1992,6 +2345,12 @@ void TestTerminal::testPtyMouseModeReset() {
     QVERIFY(!terminal.m_sgrMouse);
     QVERIFY(!viewport->hasMouseTracking());
   }
+  terminal.onPtyReadyRead("\033[?1;2004h");
+  QVERIFY(terminal.m_applicationCursorKeys);
+  QVERIFY(terminal.m_bracketedPaste);
+  terminal.onPtyReadyRead("\033c");
+  QVERIFY(!terminal.m_applicationCursorKeys);
+  QVERIFY(!terminal.m_bracketedPaste);
 }
 #endif
 

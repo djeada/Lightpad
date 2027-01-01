@@ -139,6 +139,35 @@ void TerminalView::setCaret(Caret caret) {
   viewport()->update();
 }
 
+void TerminalView::setPreeditText(const QString &text) {
+  if (m_preeditText == text)
+    return;
+  m_preeditText = text;
+  viewport()->update();
+}
+
+QVariant TerminalView::inputMethodQuery(Qt::InputMethodQuery query) const {
+  if (isReadOnly() && testAttribute(Qt::WA_InputMethodEnabled)) {
+    // The PTY owns its buffer. Do not expose scrollback as editable text.
+    switch (query) {
+    case Qt::ImEnabled:
+      return true;
+    case Qt::ImSurroundingText:
+    case Qt::ImTextBeforeCursor:
+    case Qt::ImTextAfterCursor:
+    case Qt::ImCurrentSelection:
+      return QString();
+    case Qt::ImCursorPosition:
+    case Qt::ImAbsolutePosition:
+    case Qt::ImAnchorPosition:
+      return 0;
+    default:
+      break;
+    }
+  }
+  return QPlainTextEdit::inputMethodQuery(query);
+}
+
 void TerminalView::paintEvent(QPaintEvent *event) {
   {
     QPainter backgroundPainter(viewport());
@@ -178,6 +207,19 @@ void TerminalView::paintEvent(QPaintEvent *event) {
     for (int y = r.top(); y < r.bottom(); y += 5) {
       painter.drawLine(r.left(), y, r.right(), y);
     }
+  }
+
+  if (!m_preeditText.isEmpty() && hasFocus()) {
+    QRect box = cursor;
+    box.setWidth(
+        qMin(r.width(), fontMetrics().horizontalAdvance(m_preeditText) + 2));
+    if (box.right() > r.right())
+      box.moveRight(r.right());
+    painter.fillRect(box, m_background);
+    painter.setPen(m_foreground);
+    painter.drawText(box, Qt::AlignVCenter | Qt::TextSingleLine, m_preeditText);
+    painter.setPen(m_accent);
+    painter.drawLine(box.bottomLeft(), box.bottomRight());
   }
 }
 

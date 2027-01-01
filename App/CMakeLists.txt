@@ -313,6 +313,7 @@ set(project_headers
     ui/panels/vimsession.h
     ui/panels/terminalpty.h
     ui/panels/terminalview.h
+    ui/panels/terminalsearch.h
     ui/panels/terminaltabwidget.h
     ui/panels/shellprofile.h
     core/textarea.h
@@ -663,6 +664,7 @@ set(project_sources
     ui/panels/vimsession.cpp
     ui/panels/terminalpty.cpp
     ui/panels/terminalview.cpp
+    ui/panels/terminalsearch.cpp
     ui/panels/terminaltabwidget.cpp
     ui/panels/shellprofile.cpp
     core/textarea.cpp

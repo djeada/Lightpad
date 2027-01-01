@@ -37,10 +37,13 @@ class Terminal : public QWidget {
   friend class TestTerminal;
 
 public:
-  // An explicit program runs once, without starting an interactive shell first.
+  enum class ProfileMode { Program, InteractiveShell };
+
+  // An explicit program runs once by default, without starting a shell first.
   explicit Terminal(QWidget *parent = nullptr,
                     const QString &workingDirectory = QString(),
-                    const ShellProfile &program = {});
+                    const ShellProfile &program = {},
+                    ProfileMode mode = ProfileMode::Program);
   ~Terminal();
 
   void
@@ -58,6 +61,8 @@ public:
   bool startShell(const QString &workingDirectory = QString());
 
   void stopShell();
+  // Shut down a closing tab without starting a replacement shell.
+  void shutdown();
 
   bool isRunning() const;
   bool hasActiveRunProcess() const;
@@ -172,10 +177,11 @@ private:
   void updateStyleSheet();
   void setFontSize(int pointSize);
   void updateCwdLabel();
+  bool handleLocalShortcut(QKeyEvent *keyEvent, bool ptyInput);
   bool handleCommonInputKey(QKeyEvent *keyEvent);
   bool handlePtyMouse(QEvent *event);
   QPoint mouseCell(const QPointF &position) const;
-  int wheelSteps(int delta, int stepSize);
+  QPoint wheelSteps(const QWheelEvent *event, int stepSize);
   void setMouseMode(int mode);
   void resetInputReporting();
   bool handlePtyKeyPress(QKeyEvent *keyEvent);
@@ -196,6 +202,7 @@ private:
   QTextCursor clampedInputCursor(bool moveToEndWhenOutsideInput = false) const;
   void copySelectionToClipboard() const;
   void insertInputText(const QString &text);
+  void pasteText(const QString &text);
   void pasteClipboardText();
   static QByteArray ptyPasteData(const QString &text, bool bracketed);
   void removeInputText(bool backwards);
@@ -234,6 +241,8 @@ private:
   int handleEscapeSequence(const QString &text, int index);
   void handleCsi(const QString &body, QChar finalByte);
   void sendTerminalReply(const QByteArray &reply);
+  void replyToColorQuery(const QString &query, bool bellTerminated);
+  int privateModeStatus(int mode) const;
   void setCursorShown(bool shown);
   void clearDocument();
   void enterAlternateScreen();
@@ -260,6 +269,7 @@ private:
   int m_historyIndex;
   bool m_processRunning;
   bool m_shellStopRequested;
+  bool m_closing = false;
   bool m_restartShellAfterRun;
   const bool m_oneShot;
   bool m_autoRestartEnabled;
@@ -290,7 +300,9 @@ private:
   bool m_ansiBold;
   bool m_ansiDim;
   bool m_ansiItalic;
-  bool m_ansiUnderline;
+  QTextCharFormat::UnderlineStyle m_ansiUnderline = QTextCharFormat::NoUnderline;
+  QColor m_ansiUnderlineColor;
+  QString m_lastGraphic;
   bool m_ansiInverse;
   bool m_ansiStrikeOut;
   bool m_ansiHidden;
@@ -319,7 +331,8 @@ private:
     bool bold = false;
     bool dim = false;
     bool italic = false;
-    bool underline = false;
+    QTextCharFormat::UnderlineStyle underline = QTextCharFormat::NoUnderline;
+    QColor underlineColor;
     bool inverse = false;
     bool strikeOut = false;
     bool hidden = false;
@@ -329,14 +342,16 @@ private:
   bool m_charsetG0Graphics;
   bool m_charsetG1Graphics;
   bool m_shiftOut;
-  int m_wheelRemainder;
+  QPoint m_wheelRemainder;
   int m_mouseMode = 0;
   bool m_sgrMouse = false;
   bool m_reportFocus = false;
+  bool m_localMiddlePress = false;
   QPoint m_lastMouseCell;
   Qt::MouseButtons m_reportedButtons;
   QTextDocumentFragment m_savedPrimaryScreen;
   QString m_pendingAnsiText;
+  bool m_pendingAnsiFromPty = false;
   QStringDecoder m_ptyDecoder;
   int m_savedPrimaryInputStartPosition;
   int m_savedPrimaryScreenTop;

@@ -845,7 +845,7 @@ bool MainWindow::isTerminalBusy(Terminal *terminal) const {
   }
   // A server, a saved configuration or a build that a launch is waiting for.
   // A plain run of the current file may be replaced by the next one.
-  if (terminal == m_backendTerminal.data() ||
+  if (m_detachedRuns.contains(terminal) || terminal == m_backendTerminal.data() ||
       terminal == m_buildTerminal.data()) {
     return true;
   }
@@ -959,6 +959,30 @@ void MainWindow::startTerminalLaunch(Terminal *terminal,
 
   statusBar()->showMessage(tr("Running %1").arg(launch.title), 8000);
   runStage();
+}
+
+void MainWindow::detachWorkspaceRuns() {
+  // A new project can have a launch configuration with the very same name.
+  // Leave the old program running, without launching its next stage or
+  // letting a new Run command replace it in the selected terminal.
+  stopFollowingLaunches();
+  m_launchTerminals.clear();
+  m_backendTerminal.clear();
+  m_backendTerminalRoot.clear();
+  m_lastBuildDirectory.clear();
+  m_detachedRuns.removeAll(nullptr);
+  if (!terminalWidget)
+    return;
+  for (int i = 0; i < terminalWidget->terminalCount(); ++i) {
+    auto *tab = terminalWidget->terminalAt(i);
+    if (!tab || !tab->hasActiveRunProcess() || m_detachedRuns.contains(tab))
+      continue;
+    m_detachedRuns.append(tab);
+    connect(tab, &Terminal::processFinished, this,
+            [this, tab]() { m_detachedRuns.removeAll(tab); },
+            Qt::SingleShotConnection);
+  }
+  // The debugger owns its terminals by session ID until it detaches.
 }
 
 void MainWindow::stopFollowingLaunches() {

@@ -11,7 +11,7 @@ class QToolButton;
 class QHBoxLayout;
 class QSplitter;
 class QMenu;
-class QComboBox;
+struct ShellProfile;
 struct Theme;
 
 class TerminalTabWidget : public QWidget {
@@ -28,7 +28,7 @@ public:
   addNewTerminalWithProfile(const QString &profileName,
                             const QString &workingDirectory = QString());
 
-  Terminal *currentTerminal();
+  Terminal *currentTerminal() const;
   bool setCurrentTerminal(Terminal *terminal);
 
   QString currentRunTranscript() const;
@@ -97,11 +97,15 @@ private:
   void setupToolbar();
   void setupShellProfileMenu();
   QTabWidget *createTabWidget();
+  QTabWidget *paneFor(Terminal *terminal) const;
+  void requestCloseTerminal(Terminal *terminal);
+  void removeTerminal(Terminal *terminal);
   void connectTerminal(Terminal *terminal);
   void installTabCloseButton(QTabWidget *tabWidget, Terminal *terminal);
   Terminal *addTerminalToTabWidget(QTabWidget *tabWidget,
                                    const QString &workingDirectory,
-                                   const QString &tabName);
+                                   const QString &tabName,
+                                   const ShellProfile &profile);
   void applyTabStyle(QTabWidget *tabWidget, const QString &borderColor,
                      const QString &bgColor, const QString &raisedColor,
                      const QString &textColor, const QString &accentColor);
@@ -121,6 +125,8 @@ private:
   int m_terminalCounter;
   QString m_currentWorkingDirectory;
   QString m_tabCloseButtonStyle;
+  QString m_terminalBackground;
+  QString m_terminalForeground;
 };
 
 #endif
