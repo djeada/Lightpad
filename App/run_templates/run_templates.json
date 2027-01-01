@@ -1758,11 +1758,14 @@
       "description": "Compile LaTeX document with pdflatex",
       "language": "LaTeX",
       "extensions": [
-        "tex"
+        "tex",
+        "ltx"
       ],
       "command": "pdflatex",
       "args": [
+        "-synctex=1",
         "-interaction=nonstopmode",
+        "-halt-on-error",
         "-file-line-error",
         "${file}"
       ],
@@ -1775,11 +1778,14 @@
       "description": "Compile LaTeX document with xelatex (Unicode/font support)",
       "language": "LaTeX",
       "extensions": [
-        "tex"
+        "tex",
+        "ltx"
       ],
       "command": "xelatex",
       "args": [
+        "-synctex=1",
         "-interaction=nonstopmode",
+        "-halt-on-error",
         "-file-line-error",
         "${file}"
       ],
@@ -1792,11 +1798,14 @@
       "description": "Compile LaTeX document with lualatex (Lua scripting support)",
       "language": "LaTeX",
       "extensions": [
-        "tex"
+        "tex",
+        "ltx"
       ],
       "command": "lualatex",
       "args": [
+        "-synctex=1",
         "-interaction=nonstopmode",
+        "-halt-on-error",
         "-file-line-error",
         "${file}"
       ],
@@ -1809,12 +1818,15 @@
       "description": "Build LaTeX project with latexmk using pdflatex",
       "language": "LaTeX",
       "extensions": [
-        "tex"
+        "tex",
+        "ltx"
       ],
       "command": "latexmk",
       "args": [
         "-pdf",
+        "-synctex=1",
         "-interaction=nonstopmode",
+        "-halt-on-error",
         "-file-line-error",
         "${file}"
       ],
@@ -1827,12 +1839,15 @@
       "description": "Build LaTeX project with latexmk using xelatex",
       "language": "LaTeX",
       "extensions": [
-        "tex"
+        "tex",
+        "ltx"
       ],
       "command": "latexmk",
       "args": [
         "-xelatex",
+        "-synctex=1",
         "-interaction=nonstopmode",
+        "-halt-on-error",
         "-file-line-error",
         "${file}"
       ],
@@ -1845,12 +1860,15 @@
       "description": "Build LaTeX project with latexmk using lualatex",
       "language": "LaTeX",
       "extensions": [
-        "tex"
+        "tex",
+        "ltx"
       ],
       "command": "latexmk",
       "args": [
         "-lualatex",
+        "-synctex=1",
         "-interaction=nonstopmode",
+        "-halt-on-error",
         "-file-line-error",
         "${file}"
       ],
@@ -1863,11 +1881,13 @@
       "description": "Clean LaTeX auxiliary files with latexmk",
       "language": "LaTeX",
       "extensions": [
-        "tex"
+        "tex",
+        "ltx"
       ],
       "command": "latexmk",
       "args": [
-        "-C",
+        "-norc",
+        "-c",
         "${file}"
       ],
       "workingDirectory": "${fileDir}",

@@ -1,5 +1,9 @@
 #include "deferredrestyle.h"
 #include "mainwindow_internal.h"
+#ifdef HAVE_PDF_SUPPORT
+#include "../latex/latexsynctex.h"
+#include <QPdfPageNavigator>
+#endif
 
 void MainWindow::ensureProblemsPanel() {
   if (!problemsPanel) {
@@ -942,23 +946,73 @@ void MainWindow::previewLatexDocument() {
                   DiagnosticUtils::filePathToUri(path), diags, "latex");
           });
   connect(m_latexPreviewPanel, &LatexPreviewPanel::openPdfRequested, this,
-          [this](const QString &path) { openFileAndAddToNewTab(path); });
+          [this](const QString &path) {
+#ifdef HAVE_PDF_SUPPORT
+            openFileAndAddToNewTab(path);
+#else
+            if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path)) &&
+                m_notificationManager)
+              m_notificationManager->showWarning(tr("LaTeX Build"), tr("Cannot open the PDF viewer."));
+#endif
+          });
+#ifdef HAVE_PDF_SUPPORT
+  connect(m_latexPreviewPanel, &LatexPreviewPanel::syncRequested, this,
+          &MainWindow::syncLatex);
+#endif
   connect(m_latexPreviewPanel, &LatexPreviewPanel::aboutToBuild, this,
           [this](const QString &folder) {
-            QStringList paths;
-            for (auto *tabs : allTabWidgets()) {
-              for (int i = 0; i < tabs->count(); ++i) {
-                auto *page = tabs->getPage(i);
-                const QString path = page ? page->getFilePath() : QString();
-                if (path.startsWith(folder + '/') && page->getTextArea() &&
-                    page->getTextArea()->changesUnsaved() &&
-                    LatexPreviewPanel::isLatexFile(QFileInfo(path).suffix()))
-                  paths << path;
-              }
-            }
-            paths.removeDuplicates();
-            for (const QString &path : std::as_const(paths))
-              save(path);
+            if (!saveModifiedFiles(SaveScope::LatexProject, folder))
+              m_latexPreviewPanel->reportSaveFailure();
           });
   LOG_INFO(QString("Opened LaTeX build panel for: %1").arg(filePath));
 }
+
+#ifdef HAVE_PDF_SUPPORT
+void MainWindow::syncLatex(const QString &pdf) {
+  auto *tabs = currentTabWidget();
+  auto *page = tabs ? tabs->getCurrentPage() : nullptr;
+  if (!page)
+    return;
+  const auto warn = [this](const QString &error) {
+    if (m_notificationManager)
+      m_notificationManager->showWarning(tr("SyncTeX"), error);
+  };
+  const QString folder = m_latexPreviewPanel->basePath();
+  const QString path = page->getFilePath();
+  if (auto *editor = page->getTextArea();
+      editor && LatexTools::isLatexFile(QFileInfo(path).suffix())) {
+    LatexSyncTex::view(
+        this, folder, pdf, path, editor->textCursor().blockNumber() + 1,
+        [this, pdf, warn](int number, QPointF point, QString error) {
+          if (!error.isEmpty())
+            return warn(error);
+          openFileAndAddToNewTab(pdf);
+          auto *current = currentTabWidget()->getCurrentPage();
+          auto *view = current && current->getFilePath() == pdf
+                           ? current->findChild<QPdfView *>()
+                           : nullptr;
+          if (view && number <= view->document()->pageCount())
+            view->pageNavigator()->jump(number - 1, point);
+        });
+    return;
+  }
+  if (auto *view = page->findChild<QPdfView *>(); view && path == pdf) {
+    const auto *navigator = view->pageNavigator();
+    const int number = navigator->currentPage();
+    const QPointF point =
+        navigator->currentLocation().isNull()
+            ? QRectF(QPointF(), view->document()->pagePointSize(number))
+                  .center()
+            : navigator->currentLocation();
+    LatexSyncTex::edit(this, folder, pdf, number + 1, point,
+                       [this, warn](QString source, int line, QString error) {
+                         if (!error.isEmpty())
+                           return warn(error);
+                         if (auto *editor = goToLocation(source, line - 1, 0))
+                           editor->setFocus();
+                       });
+    return;
+  }
+  warn(tr("Select a LaTeX source tab or its built PDF first."));
+}
+#endif

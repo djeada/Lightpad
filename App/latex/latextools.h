@@ -53,7 +53,14 @@ public:
   static QString detectMainFile(const QString &dirPath);
 
   // The document to build for a file: itself, or the one that includes it.
-  static QString mainFileFor(const QString &filePath);
+  // An invalid root directive returns the original path and sets error.
+  static QString mainFileFor(const QString &filePath, QString *error = nullptr);
+
+  // Relative directories where \include will write its chapter .aux files.
+  static QStringList auxiliaryDirectories(const QString &mainFile);
+
+  // The program directive is data. Callers must select a known engine.
+  static QString programFor(const QString &filePath);
 
   static QList<LatexLogEntry> parseLatexLog(const QString &logContent);
 

@@ -238,6 +238,9 @@ private slots:
 
   void on_actionPreview_Markdown_triggered();
   void previewLatexDocument();
+#ifdef HAVE_PDF_SUPPORT
+  void syncLatex(const QString &pdf);
+#endif
 
   void on_actionOpen_To_Side_triggered();
 
@@ -431,8 +434,8 @@ private:
   void redo();
   bool save(const QString &filePath, bool isAutoSave = false);
   bool saveTab(LightpadTabWidget *tabs, int index, bool isAutoSave = false);
-  enum class SaveScope { NamedFiles, AllEditors };
-  bool saveModifiedFiles(SaveScope scope);
+  enum class SaveScope { NamedFiles, AllEditors, LatexProject };
+  bool saveModifiedFiles(SaveScope scope, const QString &folder = {});
   bool saveTabAs(LightpadTabWidget *tabWidget, int tabIndex,
                  const QString &presetPath = QString());
   QString resolveVimPath(const QString &path) const;

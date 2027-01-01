@@ -3218,6 +3218,9 @@ void TextArea::updateLineNumberAreaLayout() {
   const int width = showLineNumberArea ? lineNumberArea->calculateWidth() : 0;
   if (width != m_lineNumberMarginWidth) {
     m_lineNumberMarginWidth = width;
+    // Qt's minimum omits our gutter. If a dock leaves only a glyph or two
+    // for wrapped text, scrollbars can repeatedly appear and disappear.
+    setMinimumWidth(width + QPlainTextEdit::minimumSizeHint().width());
     setViewportMargins(width, 0, 0, 0);
   }
   lineNumberArea->setFixedWidth(width);

@@ -11,6 +11,10 @@ class TestLatexTools : public QObject {
 private slots:
   void testNewFileIsItsOwnDocument();
   void testMainFileForAnIncludedFile();
+  void testRootAndProgramDirectives();
+  void testInvalidRootDirectives();
+  void testNestedIncludesAndBibliography();
+  void testLocalClassAndPackages();
   void testLogNamesTheFile();
   void testExtractSections();
   void testExtractSectionsStarred();
@@ -279,6 +283,7 @@ void TestLatexTools::testParseLatexLogErrors() {
     }
   }
   QVERIFY2(foundError, "Should parse LaTeX error from log");
+  QCOMPARE(entries.first().lineNumber, 3);
 }
 
 void TestLatexTools::testParseLatexLogFileLineErrors() {
@@ -317,6 +322,7 @@ void TestLatexTools::testParseLatexLogOverfull() {
   QVERIFY(!entries.isEmpty());
   QCOMPARE(entries[0].severity, 3);
   QVERIFY(entries[0].message.contains("Overfull"));
+  QCOMPARE(entries[0].lineNumber, 10);
 }
 
 void TestLatexTools::testParseLatexLogPackageWarnings() {
@@ -552,27 +558,123 @@ void TestLatexTools::testResolveIncludePathAddsExtension() {
   QVERIFY(resolved.endsWith("nonexistent.tex"));
 }
 
+static QString writeSource(const QTemporaryDir &dir, const QString &name,
+                           const QByteArray &text) {
+  QFile file(dir.filePath(name));
+  if (!file.open(QIODevice::WriteOnly) || file.write(text) != text.size())
+    qFatal("cannot write test file");
+  return dir.filePath(name);
+}
+
+void TestLatexTools::testRootAndProgramDirectives() {
+  QTemporaryDir dir;
+  QVERIFY(QDir(dir.path()).mkpath("chapters"));
+  const auto main = writeSource(dir, "my book.tex",
+                                "% !TeX TS-program = XeLaTeX  \r\n"
+                                "\\documentclass{book}\n");
+  const auto part = writeSource(dir, "chapters/part.tex",
+                                "% !TeX root = \"../my book.tex\"\n"
+                                "\\documentclass{article}\n");
+  const auto page = writeSource(dir, "chapters/page.tex",
+                                "%!TEX root=part\n\\documentclass{article}\n");
+  QString error = "previous error";
+  QCOMPARE(LatexTools::mainFileFor(page, &error), main);
+  QVERIFY(error.isEmpty());
+  QCOMPARE(LatexTools::programFor(main), QString("xelatex"));
+  QVERIFY(LatexTools::programFor(part).isEmpty());
+
+  const auto chapter =
+      writeSource(dir, "chapters/chapter.tex",
+                  "% !TeX program = LuaLaTeX\n"
+                  "\\documentclass[../my book.tex]{subfiles}\n");
+  QCOMPARE(LatexTools::mainFileFor(chapter), main);
+  QCOMPARE(LatexTools::programFor(chapter), QString("lualatex"));
+  const auto example = writeSource(dir, "example.tex",
+                                   "\\documentclass{book}\n"
+                                   "% !TeX root = my book.tex\n"
+                                   "% !TeX program = pdflatex\n");
+  QCOMPARE(LatexTools::mainFileFor(example), example);
+  QVERIFY(LatexTools::programFor(example).isEmpty());
+}
+
+void TestLatexTools::testInvalidRootDirectives() {
+  QTemporaryDir dir;
+  const auto source = writeSource(dir, "a.tex", "% !TeX root = ./b.tex\n");
+  QString error;
+  QCOMPARE(LatexTools::mainFileFor(source, &error), source);
+  QVERIFY(error.contains("b.tex"));
+  writeSource(dir, "b.tex", "% !TeX root = a.tex\n");
+  QCOMPARE(LatexTools::mainFileFor(source, &error), source);
+  QVERIFY(error.contains("cyclic", Qt::CaseInsensitive));
+  writeSource(dir, "b.tex", "% !TeX root = notes.txt\n");
+  writeSource(dir, "notes.txt", "notes");
+  QCOMPARE(LatexTools::mainFileFor(source, &error), source);
+  QVERIFY(error.contains("notes.txt"));
+  writeSource(dir, "a.tex", "% !TeX root = \n\\documentclass{book}\n");
+  QCOMPARE(LatexTools::mainFileFor(source, &error), source);
+  QVERIFY(!error.isEmpty());
+}
+
+void TestLatexTools::testNestedIncludesAndBibliography() {
+  QTemporaryDir dir;
+  QVERIFY(QDir(dir.path()).mkpath("src/parts/sections"));
+  writeSource(dir, "other.tex", "\\documentclass{article}\n");
+  const auto main = writeSource(
+      dir, "book.ltx",
+      "\\documentclass{book}\n\\include{src/intro}\n"
+      "\\import{src/parts/}{chapter}\n\\bibliography{lit, src/references}\n");
+  writeSource(dir, "src/intro.tex", "\\input{src/intro}\n\\input{src/body}\n");
+  writeSource(dir, "src/parts/chapter.tex", "\\subimport{sections/}{one}\n");
+  const auto section = writeSource(dir, "src/parts/sections/one.tex", "A");
+  const auto body = writeSource(dir, "src/body.tex", "B");
+  const auto bib = writeSource(dir, "src/references.bib", "@book{example}");
+  QCOMPARE(LatexTools::mainFileFor(section), main);
+  QCOMPARE(LatexTools::mainFileFor(body), main);
+  QCOMPARE(LatexTools::mainFileFor(bib), main);
+  const auto unrelated =
+      writeSource(dir, "notes.tex", "% \\documentclass{x}\n");
+  QCOMPARE(LatexTools::mainFileFor(unrelated), unrelated);
+
+  writeSource(dir, "other.tex", "\\documentclass{article}\n\\input{src/body}");
+  QString error;
+  QCOMPARE(LatexTools::mainFileFor(body, &error), body);
+  QVERIFY(error.contains("!TeX root"));
+}
+
+void TestLatexTools::testLocalClassAndPackages() {
+  QTemporaryDir dir;
+  QVERIFY(QDir(dir.path()).mkpath("local"));
+  const auto main = writeSource(dir, "letter.tex",
+                                "% \\documentclass{article}\n"
+                                "\\documentclass[\n12pt\n]{local/letter}\n"
+                                "\\usepackage{amsmath,local/styles}\n");
+  const auto cls = writeSource(dir, "local/letter.cls", "\\LoadClass{letter}");
+  const auto sty = writeSource(dir, "local/styles.sty", "\\ProvidesPackage{x}");
+  const auto other = writeSource(dir, "other.bib", "@book{example}");
+  QCOMPARE(LatexTools::mainFileFor(cls), main);
+  QCOMPARE(LatexTools::mainFileFor(sty), main);
+  QCOMPARE(LatexTools::mainFileFor(other), other);
+}
+
 void TestLatexTools::testMainFileForAnIncludedFile() {
   QTemporaryDir dir;
   QVERIFY(QDir(dir.path()).mkpath("chapters"));
-  const auto write = [&dir](const QString &name, const QByteArray &text) {
-    QFile file(dir.filePath(name));
-    if (!file.open(QIODevice::WriteOnly))
-      qFatal("cannot write test file");
-    file.write(text);
-    return dir.filePath(name);
-  };
-  const QString other = write("a.tex", "\\documentclass{article}\n");
-  const QString thesis =
-      write("thesis.tex", "\\documentclass{book}\n\\input{chapters/one}\n");
+  const QString other = writeSource(dir, "a.tex", "\\documentclass{article}\n");
+  const auto thesis = writeSource(
+      dir, "thesis.tex", "\\documentclass{book}\n\\input{chapters/one}\n");
+  const auto one = writeSource(dir, "chapters/one.tex", "One\n");
+  const auto two =
+      writeSource(dir, "chapters/two.tex", "% !TEX root = ../a.tex\nTwo\n");
   QCOMPARE(LatexTools::mainFileFor(thesis), thesis);
-  QCOMPARE(LatexTools::mainFileFor(write("chapters/one.tex", "One\n")), thesis);
-  QCOMPARE(LatexTools::mainFileFor(
-               write("chapters/two.tex", "% !TEX root = ../a.tex\nTwo\n")),
-           other);
+  QCOMPARE(LatexTools::mainFileFor(one), thesis);
+  QCOMPARE(LatexTools::mainFileFor(two), other);
 }
 
 void TestLatexTools::testLogNamesTheFile() {
+  const auto quoted = LatexTools::parseLatexLog(
+      "(\"./two words.tex\"\nLaTeX Warning: Text on input line 8.\n)\n");
+  QCOMPARE(quoted.size(), 1);
+  QCOMPARE(quoted.first().file, QString("./two words.tex"));
   // From pdfTeX, with a parenthesis left open in the text.
   const QString log =
       "(./main.tex\n"
@@ -601,17 +703,12 @@ void TestLatexTools::testLogNamesTheFile() {
 
 void TestLatexTools::testNewFileIsItsOwnDocument() {
   QTemporaryDir dir;
-  const auto write = [&dir](const QString &name, const QByteArray &text) {
-    QFile file(dir.filePath(name));
-    if (!file.open(QIODevice::WriteOnly))
-      qFatal("cannot write test file");
-    file.write(text);
-    return dir.filePath(name);
-  };
-  const QString letter = write("letter.tex", "\\documentclass{letter}\n");
-  const QString paper = write("paper.tex", "\n");
+  const auto letter =
+      writeSource(dir, "letter.tex", "\\documentclass{letter}\n");
+  const auto paper = writeSource(dir, "paper.tex", "\n");
+  const auto part = writeSource(dir, "part.tex", "Text\n");
   QCOMPARE(LatexTools::mainFileFor(paper), paper);
-  QCOMPARE(LatexTools::mainFileFor(write("part.tex", "Text\n")), letter);
+  QCOMPARE(LatexTools::mainFileFor(part), letter);
 }
 
 QTEST_MAIN(TestLatexTools)
