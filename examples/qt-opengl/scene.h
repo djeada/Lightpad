@@ -2,23 +2,20 @@
 
 #include <QMatrix4x4>
 #include <QOpenGLFramebufferObject>
-#include <QOpenGLFunctions>
+#include <QOpenGLFunctions_3_3_Core>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLVertexArrayObject>
 #include <QOpenGLWindow>
+#include <QSurfaceFormat>
+#include <QVector3D>
 #include <memory>
 
 // Render at a fixed size so the pixel readback is the same on HiDPI screens.
-class Scene : public QOpenGLWindow, protected QOpenGLFunctions {
+class Scene : public QOpenGLWindow, protected QOpenGLFunctions_3_3_Core {
 public:
-  Scene() {
-    QSurfaceFormat format;
-    format.setVersion(3, 3);
-    format.setProfile(QSurfaceFormat::CoreProfile);
-    setFormat(format);
-  }
-
   ~Scene() override {
+    if (!context())
+      return;
     makeCurrent();
     if (vbo)
       glDeleteBuffers(1, &vbo);
@@ -30,7 +27,8 @@ protected:
   static constexpr int Width = 512, Height = 288;
 
   void initializeGL() override {
-    initializeOpenGLFunctions();
+    if (!initializeOpenGLFunctions())
+      qFatal("A desktop OpenGL 3.3 context is required.");
     target = std::make_unique<QOpenGLFramebufferObject>(Width, Height);
     if (!target->isValid() || !vao.create())
       qFatal("OpenGL 3.3 framebuffer or vertex array unavailable");
@@ -41,17 +39,20 @@ protected:
   }
 
   void drawSky() {
-    target->bind();
+    if (!target->bind())
+      qFatal("Could not bind the scene framebuffer.");
     glViewport(0, 0, Width, Height);
     vao.bind();
-    sky.bind();
+    if (!sky.bind())
+      qFatal("Could not bind the sky program.");
     glDrawArrays(GL_TRIANGLES, 0, 3);
   }
 
   template <size_t N, size_t M>
   void drawBoat(const QVector3D (&vertices)[N], const GLushort (&indices)[M],
                 const QMatrix4x4 &mvp) {
-    boat.bind();
+    if (!boat.bind())
+      qFatal("Could not bind the boat program.");
     boat.setUniformValue("mvp", mvp);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);

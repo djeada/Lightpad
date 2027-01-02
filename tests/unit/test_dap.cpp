@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QHeaderView>
 #include <QHostAddress>
+#include <QImage>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QLabel>
@@ -4774,6 +4775,7 @@ void TestDap::testQtOpenGLDraw() {
   matrix->setCurrentCell(0, 3);
   QCOMPARE(matrix->item(0, 4)->text(), QString("2"));
   capture("ruler");
+  const QImage sunset = view->image().copy();
   pin->click();
   QCOMPARE(view->changedPixels(), 0);
   capture("pinned");
@@ -4827,12 +4829,18 @@ void TestDap::testQtOpenGLDraw() {
       QVERIFY(summary->text().contains("2 inside"));
       QVERIFY(summary->text().contains("4 partly clipped"));
       partialPixels = view->changedPixels();
-      QVERIFY(partialPixels > 0);
+      // Allow for subpixel rounding at triangle edges. The right sail
+      // reaches the edge while the center still shows the original sky.
+      QVERIFY(qAbs(partialPixels - 21037) <= 100);
+      QCOMPARE(view->image().pixel(256, 144), sunset.pixel(256, 144));
+      QVERIFY(view->image().pixel(478, 144) != sunset.pixel(478, 144));
       capture("partial");
     }
   }
   QVERIFY(view->changedPixels() > partialPixels);
-  QVERIFY(view->changedPixels() > 10000);
+  QVERIFY(qAbs(view->changedPixels() - 24986) <= 100);
+  QVERIFY(view->image().pixel(256, 144) != sunset.pixel(256, 144));
+  QCOMPARE(view->image().pixel(478, 144), sunset.pixel(478, 144));
   QVERIFY(summary->text().contains("6 inside"));
   QVERIFY(summary->text().contains("M(0, 3)  2 → 0"));
   capture("fixed");
