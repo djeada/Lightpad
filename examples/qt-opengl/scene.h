@@ -35,7 +35,7 @@ protected:
     glGenBuffers(1, &vbo);
     glGenBuffers(1, &ebo);
     compile(sky, skyVertex, skyFragment);
-    compile(boat, boatVertex, boatFragment);
+    compile(boat, boatVertex, boatFragment, boatGeometry);
   }
 
   void drawSky() {
@@ -80,8 +80,10 @@ private:
   GLuint vbo = 0, ebo = 0;
 
   static void compile(QOpenGLShaderProgram &program, const char *vertex,
-                      const char *fragment) {
+                      const char *fragment, const char *geometry = nullptr) {
     if (!program.addShaderFromSourceCode(QOpenGLShader::Vertex, vertex) ||
+        (geometry &&
+         !program.addShaderFromSourceCode(QOpenGLShader::Geometry, geometry)) ||
         !program.addShaderFromSourceCode(QOpenGLShader::Fragment, fragment) ||
         !program.link())
       qFatal("%s", qPrintable(program.log()));
@@ -104,6 +106,21 @@ private:
     );
     void main() {
       color = vec4(paper[gl_PrimitiveID], 1.0);
+    }
+  )glsl";
+
+  // Forward each triangle's ID explicitly. Mesa softpipe can drop the
+  // draw when the fragment shader reads an implicit gl_PrimitiveID.
+  static constexpr auto boatGeometry = R"glsl(#version 330 core
+    layout(triangles) in;
+    layout(triangle_strip, max_vertices = 3) out;
+    void main() {
+      for (int i = 0; i < 3; ++i) {
+        gl_Position = gl_in[i].gl_Position;
+        gl_PrimitiveID = gl_PrimitiveIDIn;
+        EmitVertex();
+      }
+      EndPrimitive();
     }
   )glsl";
 

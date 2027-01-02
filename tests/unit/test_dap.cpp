@@ -12,6 +12,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -4831,14 +4832,19 @@ void TestDap::testQtOpenGLDraw() {
       partialPixels = view->changedPixels();
       // Allow for subpixel rounding at triangle edges. The right sail
       // reaches the edge while the center still shows the original sky.
-      QVERIFY(qAbs(partialPixels - 21037) <= 100);
+      QVERIFY2(
+          qAbs(partialPixels - 21037) <= 100,
+          qPrintable(
+              QString("Clipped boat changed %1 pixels").arg(partialPixels)));
       QCOMPARE(view->image().pixel(256, 144), sunset.pixel(256, 144));
       QVERIFY(view->image().pixel(478, 144) != sunset.pixel(478, 144));
       capture("partial");
     }
   }
   QVERIFY(view->changedPixels() > partialPixels);
-  QVERIFY(qAbs(view->changedPixels() - 24986) <= 100);
+  QVERIFY2(qAbs(view->changedPixels() - 24986) <= 100,
+           qPrintable(QString("Centered boat changed %1 pixels")
+                          .arg(view->changedPixels())));
   QVERIFY(view->image().pixel(256, 144) != sunset.pixel(256, 144));
   QCOMPARE(view->image().pixel(478, 144), sunset.pixel(478, 144));
   QVERIFY(summary->text().contains("6 inside"));
@@ -4875,9 +4881,14 @@ void TestDap::testQtOpenGLDraw() {
   mode->setCurrentIndex(mode->findData(int(DebugGraphicsView::Split)));
   QCOMPARE(mode->currentText(), QString("Split"));
   QSignalSpy probe(view, &DebugGraphicsView::probeChanged);
-  QTest::mouseMove(view,
-                   view->viewportRect().center().toPoint() - QPoint(20, 0));
-  QTRY_VERIFY(!probe.isEmpty());
+  // A scaled offscreen panel can extend beyond the virtual desktop. Deliver
+  // the hover at the intended pixel without moving the system cursor.
+  QVERIFY(view->hasMouseTracking());
+  const QPointF pos = view->viewportRect().center() - QPointF(20, 0);
+  QMouseEvent move(QEvent::MouseMove, pos, view->mapToGlobal(pos), Qt::NoButton,
+                   Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(view, &move);
+  QCOMPARE(probe.size(), 1);
   const auto sample = probe.last().first().toString();
   QVERIFY(sample.contains("Pinned RGBA"));
   QVERIFY(sample.contains("→ current"));
