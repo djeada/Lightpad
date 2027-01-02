@@ -246,6 +246,9 @@ The [Qt paper boat example](../examples/qt-opengl) starts with a clear sky,
 no boat and no OpenGL error. Select the orange sail tip and the **Matrix**
 tab. Its clip-space x value is 2 while w is 1, so it lies beyond the right
 edge. Select a matrix row to see the dot product in the footer.
+[Lesson 11 in the Qt OpenGL course](https://github.com/djeada/OpenGL/tree/main/projects/11_debugging)
+walks through the same breakpoint and includes the images you should see
+when you change `offsetX` to `0.75` and then `0`.
 
 ![Six triangles to the right of the viewport, with the selected sail tip and matrix calculation](images/opengl-clipping.png)
 

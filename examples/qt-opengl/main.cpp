@@ -44,6 +44,13 @@ class PaperBoat : public Scene {
 };
 
 int main(int argc, char **argv) {
+  // Request the desktop core context before Qt creates any shared contexts.
+  QSurfaceFormat format;
+  format.setRenderableType(QSurfaceFormat::OpenGL);
+  format.setVersion(3, 3);
+  format.setProfile(QSurfaceFormat::CoreProfile);
+  QSurfaceFormat::setDefaultFormat(format);
+
   QGuiApplication app(argc, argv);
   PaperBoat window;
   window.setTitle("Paper Boat  /  Space to redraw  /  Esc to close");
